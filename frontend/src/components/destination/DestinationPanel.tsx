@@ -1,7 +1,11 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SystemCapabilities } from '../codec/codecRegistry';
-import { evaluateCodecRecipeStatus } from '../../utils/codecRecipeEvaluator';
+import {
+  evaluateCodecRecipeStatus,
+  getFileContainerAudioPolicy,
+  resolveEffectiveFileContainer,
+} from '../../utils/codecRecipeEvaluator';
 import { HlsVariantsForm, type HlsVariant } from './HlsVariantsForm';
 import { ShieldIcon } from '../Icons';
 import { useTelemetry } from '../../context/TelemetryContext';
@@ -167,9 +171,9 @@ const CONTAINERS = [
 ];
 
 const AUDIO_TASK_CONTAINERS = [
-  { value: 'flac', label: 'FLAC (Lossless)' },
   { value: 'mp3', label: 'MP3' },
   { value: 'ogg', label: 'OGG' },
+  { value: 'flac', label: 'FLAC (Lossless)' },
   { value: 'aac', label: 'AAC' },
   { value: 'mka', label: 'MKA (Matroska Audio)' },
   { value: 'wav', label: 'WAV (PCM)' },
@@ -2946,9 +2950,9 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
           (config.media_source_mode !== 'manual' && Boolean(config.media_folder_id));
 
         const serviceContainers = hasVideo ? RECORDING_CONTAINERS_VIDEO : RECORDING_CONTAINERS_AUDIO;
+        const effectiveContainerVal = resolveEffectiveFileContainer(config.container, hasVideo, Boolean(isTask));
         const activeServiceContainerSpec =
-          serviceContainers.find((c) => c.value === config.container) ||
-          serviceContainers.find((c) => config.container === 'mp4' && c.value === 'mp4_frag') ||
+          serviceContainers.find((c) => c.value === effectiveContainerVal) ||
           serviceContainers[0];
 
         const segDur = Number(config.segment_duration_seconds) || 1800;
@@ -2969,7 +2973,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
 
         const taskContainers = hasVideo ? CONTAINERS : AUDIO_TASK_CONTAINERS;
         const activeContainerVal = isTask
-          ? (config.container || (hasVideo ? 'mp4' : 'flac'))
+          ? effectiveContainerVal
           : activeServiceContainerSpec.value;
 
         const folderDisplay = config.relative_path || (config.media_folder_id ? `#${config.media_folder_id}` : '');
@@ -3149,9 +3153,6 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       ))}
                     </select>
                     <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-brand-lime/15 text-brand-lime border border-brand-lime/30">
-                        ✓ {t('destinations.crashSafeBadge', 'Crash-Safe')}
-                      </span>
                       <span
                         className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
                           activeServiceContainerSpec.browserPlayable
@@ -3220,6 +3221,10 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                         : t('destinations.maxSegmentsLimitHint', 'Deletes oldest closed segment above {{count}}.', { count: maxSegs })}
                     </span>
                   </div>
+                </div>
+
+                <div className="text-[10px] text-[var(--text-secondary)]">
+                  {t('destinations.allContainersCrashSafeNote', 'All selectable recording containers are crash-safe and remain readable on unexpected drops.')}
                 </div>
 
                 {hasVideo && (
@@ -4956,7 +4961,15 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
       })()}
 
       {/* ── Recommended Broadcast Recipe Card ── */}
-      {renderBroadcastRecipe(config.type, codecConfig, hasVideo, hasAudio, t)}
+      {renderBroadcastRecipe(
+        config.type,
+        codecConfig,
+        hasVideo,
+        hasAudio,
+        t,
+        config.type === 'file' ? resolveEffectiveFileContainer(config.container, hasVideo, Boolean(isTask)) : undefined,
+        Boolean(isTask)
+      )}
     </div>
   );
 };
@@ -4966,8 +4979,53 @@ const renderBroadcastRecipe = (
   codecConfig: any,
   hasVideo: boolean,
   hasAudio: boolean,
-  t: any
+  t: any,
+  fileContainer?: string,
+  isTask?: boolean
 ) => {
+  const filePolicy = getFileContainerAudioPolicy(fileContainer);
+  const fileContainerLabelMap: Record<string, string> = {
+    mp4_frag: 'MP4 Fragmentado (empty_moov)',
+    mp4: 'MP4',
+    mkv: 'Matroska (MKV)',
+    mov: 'MOV (QuickTime)',
+    mpegts: 'MPEG-TS',
+    ts: 'MPEG-TS',
+    mp3: 'MP3 Audio (.mp3)',
+    ogg: 'OGG (.ogg)',
+    flac: 'FLAC (.flac)',
+    aac: 'AAC ADTS (.aac)',
+    mka: 'Matroska Audio (.mka)',
+    wav: 'WAV PCM (.wav)',
+  };
+  const resolvedContainerLabel =
+    (fileContainer && fileContainerLabelMap[fileContainer]) ||
+    (hasVideo ? 'MP4 / MKV / MPEG-TS' : 'MP3 / OGG / FLAC / AAC / MKA');
+  const fileRecipe = !hasVideo
+    ? {
+        title: isTask
+          ? t('destinations.recipeFileAudioTaskTitle', 'Grabación de Audio (Tarea)')
+          : t('destinations.recipeFileAudioServiceTitle', 'Grabación Continua 24/7 (Solo Audio)'),
+        video: t('destinations.recipeVideoNone', 'Ninguno (Solo Audio)'),
+        audio: filePolicy?.recommendedAudioLabel || 'MP3 (libmp3lame) / Opus / FLAC / AAC / Copy',
+        container: !isTask ? `${resolvedContainerLabel} — Segmentado` : resolvedContainerLabel,
+        details: t(
+          'destinations.recipeFileAudioDetails',
+          'Grabación local solo audio. Ajusta el códec de audio al contenedor elegido (o usa Stream Copy si la fuente ya viene en ese códec).'
+        ),
+      }
+    : {
+        title: isTask
+          ? t('destinations.recipeFileVideoTaskTitle', 'Grabación Local (Tarea)')
+          : t('destinations.recipeFileVideoServiceTitle', 'Grabación Continua 24/7 (Archivo Segmentado)'),
+        video: isTask ? 'ProRes (edición) / H.264 / H.265 / Copy' : 'H.264 (AVC) / H.265 (HEVC) / Copy',
+        audio: filePolicy?.recommendedAudioLabel || 'AAC-LC / PCM / Copy',
+        container: !isTask ? `${resolvedContainerLabel} — Segmentado` : resolvedContainerLabel,
+        details: t(
+          'destinations.recipeFileVideoDetails',
+          'Muxer local para volcado a disco. En Servicios 24/7 segmenta automáticamente en bloques tolerantes a cortes sin pérdida.'
+        ),
+      };
   const recipes: Record<string, { title: string; video: string; audio: string; details: string; container: string }> = {
     udp: {
       title: "UDP Multicast (MPEG-TS)",
@@ -5011,13 +5069,7 @@ const renderBroadcastRecipe = (
       container: "Dispositivo físico",
       details: "Salida de hardware directa para monitores profesionales o matrices SDI. Los códecs deben ser configurados estrictamente sin compresión en la pestaña de códecs."
     },
-    file: {
-      title: "Grabación Local (Archivo)",
-      video: "ProRes (edición) / H.264 / H.265 (distribución)",
-      audio: "PCM (16/24-bit) / AAC-LC",
-      container: "MP4 / MKV / MOV / TS",
-      details: "Muxer universal para volcado a disco local. Elige ProRes para flujos de edición sin pérdidas o H.264/H.265 para distribución final y compacta."
-    },
+    file: fileRecipe,
     hls: {
       title: "HLS Live Streaming (HTTP Live)",
       video: "H.264 (AVC) / H.265 (HEVC)",
@@ -5062,6 +5114,7 @@ const renderBroadcastRecipe = (
     outputType: type,
     vcodec: codecConfig?.vcodec,
     acodec: codecConfig?.acodec,
+    container: fileContainer,
     hasVideo,
     hasAudio,
   });
