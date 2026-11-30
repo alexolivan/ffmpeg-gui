@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.81.4] - 2026-11-30
+
+### Fixed
+- **CloudHub Proxy Static HTML/JS/CSS 404 Regression (`cloud_tunnel_client.py`)**:
+  - Removed the `accept-ranges: bytes` check from `is_streaming_headers` in `CloudTunnelClient._handle_asgi_http`: Starlette `FileResponse`/`StaticFiles` includes `Accept-Ranges: bytes` on `index.html`, JS, and CSS bundles, which caused `v2.81.3` to send `index.html` as chunked `http_resp_start`/`http_resp_chunk` and skip CloudHub's `/proxy/{node_id}/` asset URL rewriting.
+  - Buffered static responses now return as `http_resp` again while preserving chunked streaming for `audio/*`, `video/*`, `application/octet-stream`, `multipart/x-mixed-replace`, and `Content-Disposition: attachment` downloads.
+
 ## [2.81.3] - 2026-11-30
 
 ### Fixed
