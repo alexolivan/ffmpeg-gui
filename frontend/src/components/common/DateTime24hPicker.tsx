@@ -91,7 +91,7 @@ export const DateTime24hPicker: React.FC<DateTime24hPickerProps> = ({
   };
 
   return (
-    <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+    <div className="flex items-center gap-2 flex-wrap">
       <input
         id={id}
         type="date"
@@ -101,15 +101,15 @@ export const DateTime24hPicker: React.FC<DateTime24hPickerProps> = ({
         max={`${MAX_SCHEDULE_YEAR}-12-31`}
         value={datePart}
         onChange={handleDateChange}
-        className={`${baseControlClass} flex-1 min-w-[140px]`}
+        className={`${baseControlClass} w-[156px] sm:w-[168px] shrink-0`}
       />
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0">
         <select
           aria-label={t('common.hour24', 'Hour (24h)')}
           disabled={disabled}
           value={hour}
           onChange={handleHourChange}
-          className={`${baseControlClass} w-[62px] text-center cursor-pointer`}
+          className={`${baseControlClass} select-compact w-[76px] min-w-[76px] tabular-nums text-left cursor-pointer`}
         >
           {HOURS.map((h) => (
             <option key={h} value={h}>
@@ -123,7 +123,7 @@ export const DateTime24hPicker: React.FC<DateTime24hPickerProps> = ({
           disabled={disabled}
           value={minute}
           onChange={handleMinuteChange}
-          className={`${baseControlClass} w-[62px] text-center cursor-pointer`}
+          className={`${baseControlClass} select-compact w-[76px] min-w-[76px] tabular-nums text-left cursor-pointer`}
         >
           {MINUTES.map((m) => (
             <option key={m} value={m}>
@@ -131,7 +131,7 @@ export const DateTime24hPicker: React.FC<DateTime24hPickerProps> = ({
             </option>
           ))}
         </select>
-        <span className="text-[10px] font-mono font-bold px-1.5 py-1 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-secondary)] select-none">
+        <span className="text-[10px] font-mono font-bold px-2 py-1 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-secondary)] select-none">
           24h
         </span>
       </div>

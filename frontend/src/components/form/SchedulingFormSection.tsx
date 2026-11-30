@@ -75,8 +75,8 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
       </div>
 
       {/* Trigger Mechanism */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-0.5">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+        <div className="md:col-span-5 space-y-0.5">
           <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block mb-0.5">Trigger Mechanism</label>
           <select
             className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
@@ -91,7 +91,7 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
 
         {/* Cron Expression (Recurring) */}
         {schedule_type === 'recurring' && (
-          <div className="space-y-0.5">
+          <div className="md:col-span-7 space-y-0.5">
             <label className="text-[9px] uppercase font-bold text-brand-lime tracking-wider block mb-0.5">
               {t('tasks.cronExpressionLabel', 'Cron Expression')}
             </label>
@@ -110,7 +110,7 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
 
         {/* One-shot DateTime */}
         {schedule_type === 'one_shot' && (
-          <div className="space-y-0.5">
+          <div className="md:col-span-7 space-y-0.5">
             <label className="text-[9px] uppercase font-bold text-brand-orange tracking-wider block mb-0.5">
               {t('tasks.targetDateLabel', 'Target Date & Time')}
             </label>
@@ -127,8 +127,8 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
       </div>
 
       {/* Task duration limit */}
-      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5">
-        <div className="space-y-0.5">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-white/5">
+        <div className="md:col-span-5 space-y-0.5">
           <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block mb-0.5">Duration Type</label>
           <select
             className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
@@ -142,7 +142,7 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
         </div>
 
         {duration_type === 'timer' && (
-          <div className="space-y-0.5">
+          <div className="md:col-span-7 space-y-0.5">
             <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block mb-0.5">Duration Limit (Seconds)</label>
             <input
               type="number" min="1"
@@ -154,7 +154,7 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
         )}
 
         {duration_type === 'end_time' && (
-          <div className="space-y-0.5">
+          <div className="md:col-span-7 space-y-0.5">
             <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block mb-0.5">Target Stop Datetime</label>
             <DateTime24hPicker
               required

@@ -214,6 +214,13 @@ select {
   padding-right: 2.5rem !important;
 }
 
+select.select-compact {
+  background-position: right 0.45rem center;
+  background-size: 0.9rem;
+  padding-left: 0.65rem !important;
+  padding-right: 1.75rem !important;
+}
+
 input:focus, select:focus {
   border-color: var(--accent-lime) !important;
   box-shadow: 0 0 15px rgba(212, 255, 91, 0.1);

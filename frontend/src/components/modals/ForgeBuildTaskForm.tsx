@@ -435,8 +435,8 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="space-y-1">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div className="md:col-span-5 space-y-1">
             <label className="text-[11px] font-bold uppercase text-[var(--text-secondary)] tracking-wider">
               {t('tasks.triggerMechanism', 'Trigger Mechanism')}
             </label>
@@ -455,7 +455,7 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
           </div>
 
           {scheduleType === 'recurring' && (
-            <div className="space-y-1">
+            <div className="md:col-span-7 space-y-1">
               <label className="text-[11px] font-bold uppercase text-brand-lime tracking-wider">
                 {t('tasks.cronExpressionLabel', 'Cron Expression')} *
               </label>
@@ -474,7 +474,7 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
           )}
 
           {scheduleType === 'one_shot' && (
-            <div className="space-y-1">
+            <div className="md:col-span-7 space-y-1">
               <label className="text-[11px] font-bold uppercase text-brand-orange tracking-wider block">
                 {t('tasks.targetDateLabel', 'Target Date & Time')} *
               </label>
