@@ -1,0 +1,246 @@
+export interface MediaFolderPermissions {
+  can_read: boolean;
+  can_upload: boolean;
+  can_manage: boolean;
+  can_delete: boolean;
+  can_set_visibility: boolean;
+}
+
+export interface MediaFolderItem {
+  id: number;
+  storage_id: number;
+  parent_id: number | null;
+  name: string;
+  relative_dir: string;
+  is_system: boolean;
+  is_owner_folder: boolean;
+  owner_username: string | null;
+  visibility: 'private' | 'shared_read' | 'shared_write';
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+  asset_count?: number | null;
+  permissions: MediaFolderPermissions;
+}
+
+export interface MediaAssetReference {
+  entity_type: 'service' | 'task';
+  id: number;
+  name: string;
+  status: string;
+  is_running: boolean;
+}
+
+export interface MediaAssetItem {
+  id: number;
+  storage_id: number;
+  folder_id: number;
+  folder_name?: string | null;
+  folder_relative_dir?: string | null;
+  relative_path: string;
+  filename: string;
+  media_kind: 'video' | 'audio' | 'image' | 'other';
+  status: 'ingesting' | 'recording' | 'ready' | 'missing' | 'error';
+  origin: 'upload' | 'ffmpeg_output' | 'discovered';
+  size_bytes: number;
+  mtime_ns: number;
+  mime_type: string | null;
+  container_format: string | null;
+  duration_sec: number | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  audio_channels: number | null;
+  sample_rate: number | null;
+  bitrate_kbps: number | null;
+  has_alpha: boolean;
+  browser_playable: boolean;
+  probe_error: string | null;
+  source_service_id: number | null;
+  source_task_id: number | null;
+  created_by: string;
+  created_channel: string;
+  notes: string | null;
+  used_by: MediaAssetReference[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface MediaStorageInfo {
+  id: number;
+  name: string;
+  path: string;
+  is_default: boolean;
+  stats: {
+    total: number;
+    used: number;
+    free: number;
+    percent: number;
+  };
+  asset_count: number;
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || Number.isNaN(bytes) || bytes < 0) {
+    return '0 B';
+  }
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = bytes / 1024;
+  let unitIdx = 0;
+  while (val >= 1024 && unitIdx < units.length - 1) {
+    val /= 1024;
+    unitIdx += 1;
+  }
+  return `${val >= 100 ? Math.round(val) : val.toFixed(1)} ${units[unitIdx]}`;
+}
+
+export function formatDurationSec(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || Number.isNaN(sec) || sec <= 0) {
+    return '—';
+  }
+  const total = Math.round(sec);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const mm = String(mins).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${mm}:${ss}`;
+  }
+  return `${mm}:${ss}`;
+}
+
+export function formatAssetSpecs(asset: Partial<MediaAssetItem>): string {
+  const parts: string[] = [];
+  if (asset.width && asset.height) {
+    parts.push(`${asset.width}×${asset.height}`);
+  }
+  if (asset.video_codec) {
+    parts.push(asset.video_codec.toUpperCase());
+  }
+  if (asset.audio_codec) {
+    parts.push(asset.audio_codec.toUpperCase());
+  }
+  if (asset.fps) {
+    parts.push(`${asset.fps}fps`);
+  }
+  if (asset.duration_sec && asset.duration_sec > 0) {
+    parts.push(formatDurationSec(asset.duration_sec));
+  }
+  if (asset.has_alpha) {
+    parts.push('Alpha');
+  }
+  return parts.join(' · ') || '—';
+}
+
+export interface ChunkedUploadParams {
+  API: string;
+  storageId: number;
+  folderId: number;
+  file: File;
+  overwrite?: boolean;
+  chunkSizeBytes?: number;
+  signal?: AbortSignal;
+  onProgress?: (uploadedBytes: number, totalBytes: number) => void;
+}
+
+export function toErrorMessage(err: unknown, fallback = 'Unexpected error'): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'string' && err) return err;
+  return fallback;
+}
+
+export async function uploadFileChunked({
+  API,
+  storageId,
+  folderId,
+  file,
+  overwrite = false,
+  chunkSizeBytes = 2 * 1024 * 1024,
+  signal,
+  onProgress,
+}: ChunkedUploadParams): Promise<MediaAssetItem> {
+  const initRes = await fetch(`${API}/api/media/uploads/init`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      storage_id: storageId,
+      folder_id: folderId,
+      filename: file.name,
+      total_size_bytes: file.size,
+      chunk_size_bytes: chunkSizeBytes,
+      overwrite,
+    }),
+  });
+  if (!initRes.ok) {
+    const errData = await initRes.json().catch(() => ({}));
+    throw new Error(errData.detail || `Upload init failed (${initRes.status})`);
+  }
+
+  const initData = await initRes.json();
+  const uploadId: string = initData.upload_id;
+  const effectiveChunkSize: number = Math.max(64 * 1024, Number(initData.chunk_size_bytes) || chunkSizeBytes);
+
+  try {
+    let offset = 0;
+    let index = 0;
+
+    while (offset < file.size || (file.size === 0 && index === 0)) {
+      if (signal?.aborted) {
+        throw new DOMException('Upload aborted', 'AbortError');
+      }
+      const end = Math.min(file.size, offset + effectiveChunkSize);
+      const slice = file.slice(offset, end);
+
+      let attempt = 0;
+      let chunkOk = false;
+      let lastErr: Error | null = null;
+      while (attempt < 3 && !chunkOk) {
+        attempt += 1;
+        try {
+          const chunkRes = await fetch(
+            `${API}/api/media/uploads/${uploadId}/chunk?index=${index}`,
+            {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/octet-stream' },
+              body: slice,
+              signal,
+            }
+          );
+          if (!chunkRes.ok) {
+            const errData = await chunkRes.json().catch(() => ({}));
+            throw new Error(errData.detail || `Chunk ${index} failed (${chunkRes.status})`);
+          }
+          chunkOk = true;
+        } catch (err: unknown) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          lastErr = err instanceof Error ? err : new Error(String(err));
+          if (attempt >= 3) throw lastErr;
+        }
+      }
+
+      offset = end;
+      index += 1;
+      onProgress?.(offset, file.size);
+      if (file.size === 0) break;
+    }
+
+    const completeRes = await fetch(`${API}/api/media/uploads/${uploadId}/complete`, {
+      method: 'POST',
+      signal,
+    });
+    if (!completeRes.ok) {
+      const errData = await completeRes.json().catch(() => ({}));
+      throw new Error(errData.detail || `Upload completion failed (${completeRes.status})`);
+    }
+    return await completeRes.json();
+  } catch (err) {
+    // Best-effort abort cleanup on server staging
+    fetch(`${API}/api/media/uploads/${uploadId}`, { method: 'DELETE' }).catch(() => {});
+    throw err;
+  }
+}

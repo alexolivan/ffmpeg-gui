@@ -8,6 +8,7 @@ import {
   ForgeIcon,
   LogoutIcon,
   SlidersIcon,
+  MediaLibraryIcon,
 } from './Icons';
 import {
   canAccessDomain,
@@ -58,6 +59,12 @@ const Sidebar: React.FC<SidebarProps> = ({
       icon: <CalendarIcon size={20} />,
       label: t('nav.tasks'),
       allowed: hasAnyTaskAccess(permissions, 'monitor'),
+    },
+    {
+      id: 'media',
+      icon: <MediaLibraryIcon size={20} />,
+      label: t('nav.media', 'Media'),
+      allowed: canAccessDomain(permissions, 'media', 'monitor'),
     },
     {
       id: 'hardware',
