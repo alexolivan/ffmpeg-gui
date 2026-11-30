@@ -839,3 +839,71 @@ class AuditLog(Base):
     changes = Column(Text, nullable=True)  # Concise semantic delta
     details = Column(Text, nullable=True)
 
+
+class MediaFolder(Base):
+    """Directory node inside a Media Storage carrying ownership and CloudHub visibility."""
+    __tablename__ = 'media_folders'
+    __table_args__ = (
+        UniqueConstraint('storage_id', 'relative_dir', name='uq_media_folders_storage_dir'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    storage_id = Column(Integer, ForeignKey('storages.id'), nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey('media_folders.id'), nullable=True, index=True)
+    name = Column(String, nullable=False)
+    relative_dir = Column(String, nullable=False, default="")
+    is_system = Column(Boolean, default=False)
+    is_owner_folder = Column(Boolean, default=False)
+    owner_username = Column(String, nullable=True)
+    visibility = Column(String, default='shared_write')  # 'private', 'shared_read', 'shared_write'
+    created_by = Column(String, default='system', nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    storage = relationship("Storage")
+    assets = relationship("MediaAsset", back_populates="folder", cascade="all, delete-orphan")
+
+
+class MediaAsset(Base):
+    """Catalogued media file inside a MediaFolder with ffprobe technical metadata."""
+    __tablename__ = 'media_assets'
+    __table_args__ = (
+        UniqueConstraint('storage_id', 'relative_path', name='uq_media_assets_storage_path'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    storage_id = Column(Integer, ForeignKey('storages.id'), nullable=False, index=True)
+    folder_id = Column(Integer, ForeignKey('media_folders.id'), nullable=False, index=True)
+    relative_path = Column(String, nullable=False)
+    filename = Column(String, nullable=False)
+    media_kind = Column(String, default='other', nullable=False)  # 'video', 'audio', 'image', 'other'
+    status = Column(String, default='ingesting', nullable=False)  # 'ingesting', 'recording', 'ready', 'missing', 'error'
+    origin = Column(String, default='upload', nullable=False)     # 'upload', 'ffmpeg_output', 'discovered'
+    size_bytes = Column(BigInteger, default=0)
+    mtime_ns = Column(BigInteger, default=0)
+    mime_type = Column(String, nullable=True)
+    container_format = Column(String, nullable=True)
+    duration_sec = Column(Float, nullable=True)
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
+    fps = Column(Float, nullable=True)
+    video_codec = Column(String, nullable=True)
+    audio_codec = Column(String, nullable=True)
+    audio_channels = Column(Integer, nullable=True)
+    sample_rate = Column(Integer, nullable=True)
+    bitrate_kbps = Column(Integer, nullable=True)
+    has_alpha = Column(Boolean, default=False)
+    browser_playable = Column(Boolean, default=False)
+    probe_error = Column(Text, nullable=True)
+    source_service_id = Column(Integer, nullable=True)
+    source_task_id = Column(Integer, nullable=True)
+    created_by = Column(String, default='system', nullable=False)
+    created_channel = Column(String, default='local_gui', nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    storage = relationship("Storage")
+    folder = relationship("MediaFolder", back_populates="assets")
+
+
