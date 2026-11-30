@@ -3,7 +3,9 @@ import {
   formatAssetSpecs,
   formatBytes,
   formatDurationSec,
+  resolveNextSelectedFolderId,
   uploadFileChunked,
+  type MediaFolderItem,
 } from '../mediaHelpers';
 
 describe('mediaHelpers formatting', () => {
@@ -71,7 +73,7 @@ describe('uploadFileChunked', () => {
     });
 
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = fetchMock as any;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
     const progressCalls: number[] = [];
     try {
       const asset = await uploadFileChunked({
@@ -97,5 +99,66 @@ describe('uploadFileChunked', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+function makeFolder(overrides: Partial<MediaFolderItem> & { id: number; name: string }): MediaFolderItem {
+  return {
+    storage_id: 1,
+    parent_id: null,
+    relative_dir: overrides.name,
+    is_system: false,
+    is_owner_folder: false,
+    owner_username: null,
+    visibility: 'shared_write',
+    created_by: 'admin',
+    created_at: null,
+    updated_at: null,
+    asset_count: 0,
+    permissions: {
+      can_read: true,
+      can_upload: true,
+      can_manage: true,
+      can_delete: true,
+      can_set_visibility: true,
+    },
+    ...overrides,
+  };
+}
+
+describe('resolveNextSelectedFolderId', () => {
+  const rootOwner = makeFolder({ id: 1, name: 'Local / Owner', relative_dir: '', is_system: true });
+  const rootCloud = makeFolder({ id: 2, name: 'Shared / CloudHub', relative_dir: '_cloudhub', is_system: true });
+  const child = makeFolder({ id: 10, parent_id: 2, name: 'broadcast', relative_dir: '_cloudhub/broadcast' });
+  const sibling = makeFolder({ id: 11, parent_id: 2, name: 'overlays', relative_dir: '_cloudhub/overlays' });
+
+  it('falls back to parent_id when the currently selected folder is deleted', () => {
+    const remaining = [rootOwner, rootCloud, sibling];
+    expect(resolveNextSelectedFolderId(remaining, 10, { fallbackFolderId: child.parent_id })).toBe(2);
+  });
+
+  it('falls back to parent_id when an ancestor of a deleted subtree is deleted', () => {
+    const remaining = [rootOwner, rootCloud];
+    // Selected was grandchild 12 whose subtree under 10 (parent_id=2) was removed
+    expect(resolveNextSelectedFolderId(remaining, 12, { fallbackFolderId: 2 })).toBe(2);
+  });
+
+  it('falls back to the first available folder if neither current nor fallback exists', () => {
+    const remaining = [rootOwner, rootCloud];
+    expect(resolveNextSelectedFolderId(remaining, 99, { fallbackFolderId: 88 })).toBe(1);
+  });
+
+  it('preserves currentFolderId when deleting an unrelated sibling folder', () => {
+    const remaining = [rootOwner, rootCloud, child];
+    expect(resolveNextSelectedFolderId(remaining, 10, { fallbackFolderId: sibling.parent_id })).toBe(10);
+  });
+
+  it('prefers preferredFolderId when creating a new folder', () => {
+    const folders = [rootOwner, rootCloud, child];
+    expect(resolveNextSelectedFolderId(folders, 2, { preferredFolderId: 10 })).toBe(10);
+  });
+
+  it('returns null when folder list is empty', () => {
+    expect(resolveNextSelectedFolderId([], 10, { preferredFolderId: 2, fallbackFolderId: 1 })).toBeNull();
   });
 });
