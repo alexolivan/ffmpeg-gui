@@ -112,6 +112,32 @@ class Scheduler:
             )
 
             for task in due_tasks:
+                # Overlap Guard: never launch parallel executions of the same scheduled task
+                active_exec = (
+                    session.query(TaskExecution)
+                    .filter(
+                        TaskExecution.task_id == task.id,
+                        TaskExecution.status.in_(("pending", "running", "retrying")),
+                    )
+                    .first()
+                )
+                if active_exec:
+                    self.logger.warning(
+                        f"Scheduler Overlap Guard: skipping due run for task '{task.name}' "
+                        f"(id={task.id}) because execution #{active_exec.id} is still '{active_exec.status}'."
+                    )
+                    if task.schedule_type == 'one_shot':
+                        task.next_run = None
+                    elif task.schedule_type == 'recurring' and task.schedule_cron:
+                        try:
+                            task.next_run = CronHelper.get_next_run(task.schedule_cron, now)
+                        except Exception as e:
+                            self.logger.error(f"Failed to calculate next run for task {task.name}: {e}")
+                            task.next_run = None
+                            task.is_active = False
+                    session.commit()
+                    continue
+
                 self.logger.info(f"Triggering scheduled task: {task.name} (due at {task.next_run})")
                 
                 # Create execution record

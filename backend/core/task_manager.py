@@ -28,6 +28,7 @@ class TaskManager:
         self._active_forge_exec_id: Optional[int] = None
         self._last_log_cleanup_ts = 0.0
         self._log_monitor_task = None
+        self.execution_output_paths = {}
 
     def notify_task_failure(self, execution_id: int, task_name: str, error_msg: Optional[str] = None):
         if execution_id in self._notified_failed_executions:
@@ -118,6 +119,7 @@ class TaskManager:
 
             # Resolve and validate paths before starting
             import copy
+            from types import SimpleNamespace
             val_input = copy.deepcopy(task.input_config)
             val_output = copy.deepcopy(task.output_config)
             val_filter = copy.deepcopy(task.filter_config or {})
@@ -131,7 +133,29 @@ class TaskManager:
                 session.commit()
                 raise val_err
 
-            cmd = self._build_ffmpeg_cmd(task, ffmpeg_bin, limit_sec, execution_id=execution_id)
+            cmd_task = task
+            if isinstance(val_output, dict) and val_output.get("type") == "file":
+                from core.media_recording import resolve_task_output_path
+                exec_out_path = resolve_task_output_path(
+                    val_output,
+                    schedule_type=getattr(task, "schedule_type", "manual") or "manual",
+                )
+                os.makedirs(os.path.dirname(os.path.abspath(exec_out_path)), exist_ok=True)
+                self.execution_output_paths[execution_id] = exec_out_path
+                val_output["_resolved_execution_path"] = exec_out_path
+                cmd_task = SimpleNamespace(
+                    id=task.id,
+                    name=getattr(task, "name", f"Task {task.id}"),
+                    type="task",
+                    schedule_type=getattr(task, "schedule_type", "manual"),
+                    input_config=val_input,
+                    output_config=val_output,
+                    codec_config=copy.deepcopy(task.codec_config or {}),
+                    filter_config=val_filter,
+                    ffmpeg_build_id=getattr(task, "ffmpeg_build_id", None),
+                )
+
+            cmd = self._build_ffmpeg_cmd(cmd_task, ffmpeg_bin, limit_sec, execution_id=execution_id)
             task_id = task.id
             task_name = getattr(task, 'name', f"Task {task_id}")
             allow_start = getattr(task, 'allow_auto_start_deps', True)
@@ -225,6 +249,7 @@ class TaskManager:
             asyncio.create_task(self._watchdog(execution_id, proc, limit_sec))
             
         except Exception as e:
+            self.execution_output_paths.pop(execution_id, None)
             self.logger.exception(f"Failed to start task execution {execution_id}")
             with self.db_session_factory() as session:
                 execution = session.query(TaskExecution).get(execution_id)
@@ -254,34 +279,10 @@ class TaskManager:
         return None
 
     def _resolve_config_paths(self, input_cfg: dict, output_cfg: dict, filter_cfg: dict):
-        # Resolve input_cfg paths
-        if 'input1' in input_cfg:
-            for key in ['input1', 'input2']:
-                if key in input_cfg and isinstance(input_cfg[key], dict):
-                    inp = input_cfg[key]
-                    if inp.get('storage_id'):
-                        resolved = self._resolve_storage_path(inp.get('storage_id'), inp.get('relative_path'))
-                        if resolved:
-                            inp['path'] = resolved
-        else:
-            if input_cfg.get('storage_id'):
-                resolved = self._resolve_storage_path(input_cfg.get('storage_id'), input_cfg.get('relative_path'))
-                if resolved:
-                    input_cfg['path'] = resolved
-
-        # Resolve output_cfg paths
-        if output_cfg.get('storage_id'):
-            resolved = self._resolve_storage_path(output_cfg.get('storage_id'), output_cfg.get('relative_path'))
-            if resolved:
-                output_cfg['path'] = resolved
-
-        # Resolve filter_cfg overlays paths
-        overlays = filter_cfg.get('overlays', [])
-        for overlay in overlays:
-            if isinstance(overlay, dict) and overlay.get('storage_id'):
-                resolved = self._resolve_storage_path(overlay.get('storage_id'), overlay.get('relative_path'))
-                if resolved:
-                    overlay['path'] = resolved
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        FFmpegCommandBuilder._resolve_config_paths(
+            input_cfg, output_cfg, filter_cfg, db_session_factory=self.db_session_factory
+        )
 
     def _validate_paths(self, input_cfg: dict, output_cfg: dict, filter_cfg: dict):
         inputs = []
@@ -302,10 +303,14 @@ class TaskManager:
 
         out_type = output_cfg.get('type')
         if out_type == 'file':
-            path = output_cfg.get('path')
-            if not path:
-                raise ValueError("Output file path is required")
-            out_dir = os.path.dirname(os.path.abspath(path))
+            resolved_dir = (output_cfg.get('_resolved_dir') or '').strip()
+            if resolved_dir:
+                out_dir = os.path.abspath(resolved_dir)
+            else:
+                path = output_cfg.get('path')
+                if not path:
+                    raise ValueError("Output file path is required")
+                out_dir = os.path.dirname(os.path.abspath(path))
             if not os.path.exists(out_dir):
                 try:
                     os.makedirs(out_dir, exist_ok=True)
@@ -560,6 +565,22 @@ class TaskManager:
                 self.process_manager.notify_pipewire_matrix_change()
             
             if not should_retry:
+                out_path = self.execution_output_paths.pop(execution_id, None)
+                if out_path and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                    try:
+                        from core.media_recording import upsert_and_ingest_media_file
+                        await upsert_and_ingest_media_file(
+                            self.db_session_factory,
+                            out_path,
+                            origin="ffmpeg_output",
+                            status="ingesting",
+                            source_task_id=task_id,
+                            created_by="scheduler",
+                            created_channel="ffmpeg",
+                            run_probe=True,
+                        )
+                    except Exception as ing_err:
+                        self.logger.warning(f"Post-task media ingestion failed for '{out_path}': {ing_err}")
                 from core.resource_lock_manager import resource_lock_manager
                 resource_lock_manager.release_lock('task', execution_id)
                 if task_id:
