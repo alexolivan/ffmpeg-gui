@@ -5,6 +5,7 @@ import { ServiceRestartTaskForm } from './modals/ServiceRestartTaskForm';
 import { ForgeBuildTaskForm } from './modals/ForgeBuildTaskForm';
 import { TaskTypePickerModal, type TaskCategory } from './modals/TaskTypePickerModal';
 import { formatInputDesc, formatOutputDesc } from '../utils/formatters';
+import { formatDateTime24h, formatTime24h } from '../utils/dateTimeFormat';
 import { 
   ImportIcon, 
   PlusIcon, 
@@ -592,26 +593,37 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           <p className="truncate">
                             {t('tasks.systemActionLabel', 'System Action:')} <strong className="text-brand-orange font-medium">{t('tasks.systemLogTaskRoutine', 'Log Retention & Cleanup Routine')}</strong>
                           </p>
-                        ) : isServiceRestart ? (
-                          <p className="truncate text-xs">
-                            <span className="text-text-secondary font-medium">
-                              {t('tasks.serviceRestart.cardTargetServicesLabel', 'Target Services:')}{' '}
-                            </span>
-                            <strong className="text-cyan-400 font-bold font-mono">
-                              {(task.input_config?.service_ids || []).length === 1
-                                ? t('tasks.serviceRestart.cardServicesCount_one', '1 service')
-                                : t('tasks.serviceRestart.cardServicesCount', '{{count}} services', { count: (task.input_config?.service_ids || []).length })}
-                            </strong>
-                            <span className="text-text-secondary text-[11px] ml-1.5 font-medium">
-                              ({task.input_config?.stagger_delay_seconds ? t('tasks.serviceRestart.cardStaggerDelay', '{{delay}}s delay', { delay: task.input_config.stagger_delay_seconds }) : t('tasks.serviceRestart.cardConcurrent', 'concurrent')})
-                            </span>
-                            {task.input_config?.only_if_running && (
-                              <span className="text-text-secondary text-[11px] ml-1.5 opacity-80">
-                                · {t('tasks.serviceRestart.onlyRunningFilter', 'only active')}
+                        ) : isServiceRestart ? (() => {
+                          const restartSids: number[] = Array.isArray(task.input_config?.service_ids) ? task.input_config.service_ids : [];
+                          const restartAllPending = task.input_config?.target_mode === 'all_pending_restart' || restartSids.length === 0;
+                          return (
+                            <p className="truncate text-xs">
+                              <span className="text-text-secondary font-medium">
+                                {t('tasks.serviceRestart.cardTargetServicesLabel', 'Target Services:')}{' '}
                               </span>
-                            )}
-                          </p>
-                        ) : isForgeBuild ? (
+                              <strong className="text-cyan-400 font-bold font-mono">
+                                {restartAllPending
+                                  ? t('tasks.serviceRestart.cardAllPending', 'All Pending Restart Services')
+                                  : restartSids.length === 1
+                                    ? t('tasks.serviceRestart.cardServicesCount_one', '1 service')
+                                    : t('tasks.serviceRestart.cardServicesCount', '{{count}} services', { count: restartSids.length })}
+                              </strong>
+                              <span className="text-text-secondary text-[11px] ml-1.5 font-medium">
+                                ({task.input_config?.stagger_delay_seconds ? t('tasks.serviceRestart.cardStaggerDelay', '{{delay}}s delay', { delay: task.input_config.stagger_delay_seconds }) : t('tasks.serviceRestart.cardConcurrent', 'concurrent')})
+                              </span>
+                              {task.input_config?.only_if_running && (
+                                <span className="text-text-secondary text-[11px] ml-1.5 opacity-80">
+                                  · {t('tasks.serviceRestart.onlyRunningFilter', 'only active')}
+                                </span>
+                              )}
+                              {!restartAllPending && task.input_config?.only_if_pending_restart && (
+                                <span className="text-brand-orange text-[11px] ml-1.5 font-semibold">
+                                  · {t('tasks.serviceRestart.onlyPendingBadge', 'only pending restart')}
+                                </span>
+                              )}
+                            </p>
+                          );
+                        })() : isForgeBuild ? (
                           <p className="truncate text-xs">
                             <span className="text-text-secondary font-medium">
                               {t('tasks.forgeBuild.cardTargetLabel', 'Forge Targets:')}{' '}
@@ -670,12 +682,12 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             )}
                             {task.schedule_type === 'one_shot' && (
                               <p>
-                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-[var(--text-primary)]">{new Date(task.schedule_datetime).toLocaleString()}</strong>
+                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-[var(--text-primary)] font-mono">{formatDateTime24h(task.schedule_datetime, { includeSeconds: true })}</strong>
                               </p>
                             )}
                             {task.next_run && (
                               <p>
-                                {t('tasks.nextExecutionLabel', 'Next execution:')} <strong className="text-brand-orange">{new Date(task.next_run).toLocaleString()}</strong>
+                                {t('tasks.nextExecutionLabel', 'Next execution:')} <strong className="text-brand-orange font-mono">{formatDateTime24h(task.next_run, { includeSeconds: true })}</strong>
                               </p>
                             )}
                             {exec && !isRunning && (
@@ -944,26 +956,37 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           <p className="truncate">
                             {t('tasks.systemActionLabel', 'System Action:')} <strong className="text-text-secondary font-medium">{t('tasks.systemLogTaskRoutine', 'Log Retention & Cleanup Routine')}</strong>
                           </p>
-                        ) : isServiceRestart ? (
-                          <p className="truncate text-xs">
-                            <span className="text-text-secondary font-medium">
-                              {t('tasks.serviceRestart.cardTargetServicesLabel', 'Target Services:')}{' '}
-                            </span>
-                            <strong className="text-cyan-400 font-bold font-mono">
-                              {(task.input_config?.service_ids || []).length === 1
-                                ? t('tasks.serviceRestart.cardServicesCount_one', '1 service')
-                                : t('tasks.serviceRestart.cardServicesCount', '{{count}} services', { count: (task.input_config?.service_ids || []).length })}
-                            </strong>
-                            <span className="text-text-secondary text-[11px] ml-1.5 font-medium">
-                              ({task.input_config?.stagger_delay_seconds ? t('tasks.serviceRestart.cardStaggerDelay', '{{delay}}s delay', { delay: task.input_config.stagger_delay_seconds }) : t('tasks.serviceRestart.cardConcurrent', 'concurrent')})
-                            </span>
-                            {task.input_config?.only_if_running && (
-                              <span className="text-text-secondary text-[11px] ml-1.5 opacity-80">
-                                · {t('tasks.serviceRestart.onlyRunningFilter', 'only active')}
+                        ) : isServiceRestart ? (() => {
+                          const restartSids: number[] = Array.isArray(task.input_config?.service_ids) ? task.input_config.service_ids : [];
+                          const restartAllPending = task.input_config?.target_mode === 'all_pending_restart' || restartSids.length === 0;
+                          return (
+                            <p className="truncate text-xs">
+                              <span className="text-text-secondary font-medium">
+                                {t('tasks.serviceRestart.cardTargetServicesLabel', 'Target Services:')}{' '}
                               </span>
-                            )}
-                          </p>
-                        ) : isForgeBuild ? (
+                              <strong className="text-cyan-400 font-bold font-mono">
+                                {restartAllPending
+                                  ? t('tasks.serviceRestart.cardAllPending', 'All Pending Restart Services')
+                                  : restartSids.length === 1
+                                    ? t('tasks.serviceRestart.cardServicesCount_one', '1 service')
+                                    : t('tasks.serviceRestart.cardServicesCount', '{{count}} services', { count: restartSids.length })}
+                              </strong>
+                              <span className="text-text-secondary text-[11px] ml-1.5 font-medium">
+                                ({task.input_config?.stagger_delay_seconds ? t('tasks.serviceRestart.cardStaggerDelay', '{{delay}}s delay', { delay: task.input_config.stagger_delay_seconds }) : t('tasks.serviceRestart.cardConcurrent', 'concurrent')})
+                              </span>
+                              {task.input_config?.only_if_running && (
+                                <span className="text-text-secondary text-[11px] ml-1.5 opacity-80">
+                                  · {t('tasks.serviceRestart.onlyRunningFilter', 'only active')}
+                                </span>
+                              )}
+                              {!restartAllPending && task.input_config?.only_if_pending_restart && (
+                                <span className="text-brand-orange text-[11px] ml-1.5 font-semibold">
+                                  · {t('tasks.serviceRestart.onlyPendingBadge', 'only pending restart')}
+                                </span>
+                              )}
+                            </p>
+                          );
+                        })() : isForgeBuild ? (
                           <p className="truncate text-xs">
                             <span className="text-text-secondary font-medium">
                               {t('tasks.forgeBuild.cardTargetLabel', 'Forge Targets:')}{' '}
@@ -1018,6 +1041,11 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             {task.schedule_type === 'recurring' && (
                               <p>
                                 {t('tasks.cronExpressionLabel', 'Cron Expression:')} <code className="text-text-secondary font-mono">{task.schedule_cron}</code>
+                              </p>
+                            )}
+                            {task.schedule_type === 'one_shot' && task.schedule_datetime && (
+                              <p>
+                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-text-secondary font-mono">{formatDateTime24h(task.schedule_datetime, { includeSeconds: true })}</strong>
                               </p>
                             )}
                             {exec && !isRunning && (
@@ -1212,6 +1240,8 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                 const isDetailsRestart = selectedTaskDetails.task.command === 'system://service_restart' || selectedTaskDetails.task.input_config?.type === 'service_restart';
                 if (!isDetailsRestart) return null;
                 const inputCfg = selectedTaskDetails.task.input_config || {};
+                const sids: number[] = Array.isArray(inputCfg.service_ids) ? inputCfg.service_ids : [];
+                const isAllPendingMode = inputCfg.target_mode === 'all_pending_restart' || sids.length === 0;
                 return (
                   <div className="p-4 rounded-xl bg-cyan-500/5 border border-cyan-500/20 text-xs space-y-2">
                     <div className="flex items-center gap-2 text-cyan-400 font-bold uppercase tracking-wider text-[11px]">
@@ -1220,12 +1250,12 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                     <div>
                       <span className="text-text-secondary">{t('tasks.serviceRestart.sequenceTitle', 'Ordered Restart Sequence')}: </span>
                       <span className="font-mono text-cyan-400 font-bold">
-                        {Array.isArray(inputCfg.service_ids) && inputCfg.service_ids.length > 0
-                          ? inputCfg.service_ids.map((id: number) => {
+                        {isAllPendingMode
+                          ? t('tasks.serviceRestart.cardAllPending', 'All Pending Restart Services')
+                          : sids.map((id: number) => {
                               const s = allServices.find((svc: any) => svc.id === id);
                               return s ? `${s.name} (#${id})` : `Svc #${id}`;
-                            }).join(' → ')
-                          : '—'}
+                            }).join(' → ')}
                       </span>
                     </div>
                     <div className="flex items-center gap-6 flex-wrap">
@@ -1241,6 +1271,14 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           {inputCfg.only_if_running ? t('common.enabled', 'Active') : t('common.disabled', 'Disabled')}
                         </strong>
                       </div>
+                      {!isAllPendingMode && (
+                        <div>
+                          <span className="text-text-secondary">{t('tasks.serviceRestart.onlyIfPendingRestart', 'Only restart if pending changes')}: </span>
+                          <strong className="text-[var(--text-primary)]">
+                            {inputCfg.only_if_pending_restart ? t('common.enabled', 'Active') : t('common.disabled', 'Disabled')}
+                          </strong>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1270,8 +1308,8 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               {exec.status}
                             </span>
                           </td>
-                          <td className="py-3 text-xs">{exec.started_at ? new Date(exec.started_at).toLocaleString() : 'N/A'}</td>
-                          <td className="py-3 text-xs">{exec.stopped_at ? new Date(exec.stopped_at).toLocaleString() : 'N/A'}</td>
+                          <td className="py-3 text-xs font-mono">{exec.started_at ? formatDateTime24h(exec.started_at, { includeSeconds: true }) : 'N/A'}</td>
+                          <td className="py-3 text-xs font-mono">{exec.stopped_at ? formatDateTime24h(exec.stopped_at, { includeSeconds: true }) : 'N/A'}</td>
                           <td className="py-3 font-mono text-xs">{exec.exit_code !== null ? exec.exit_code : '-'}</td>
                           <td className="py-3">
                             <div className="flex gap-2">
@@ -1434,7 +1472,9 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               {t('common.services', 'Services')}
                             </div>
                             <div className="font-bold font-mono text-sm text-cyan-400">
-                              {(taskConfig?.input_config?.service_ids || []).length}
+                              {(taskConfig?.input_config?.target_mode === 'all_pending_restart' || !(taskConfig?.input_config?.service_ids || []).length)
+                                ? t('tasks.serviceRestart.modeAllPendingShort', 'Auto (Pending)')
+                                : (taskConfig?.input_config?.service_ids || []).length}
                             </div>
                           </div>
                           <div className="bg-white/5 border border-white/5 rounded-2xl p-4 text-center">
@@ -1461,12 +1501,12 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           <div className="p-3 bg-white/[0.02] border border-white/5 rounded-xl flex items-center justify-between text-xs text-text-secondary flex-wrap gap-2 font-mono">
                             {exec.started_at && (
                               <span>
-                                {t('tasks.startedAtLabel', 'Started At')}: <strong className="text-[var(--text-primary)]">{new Date(exec.started_at).toLocaleString()}</strong>
+                                {t('tasks.startedAtLabel', 'Started At')}: <strong className="text-[var(--text-primary)]">{formatDateTime24h(exec.started_at, { includeSeconds: true })}</strong>
                               </span>
                             )}
                             {exec.stopped_at && (
                               <span>
-                                {t('tasks.stoppedAtLabel', 'Stopped At')}: <strong className="text-[var(--text-primary)]">{new Date(exec.stopped_at).toLocaleString()}</strong>
+                                {t('tasks.stoppedAtLabel', 'Stopped At')}: <strong className="text-[var(--text-primary)]">{formatDateTime24h(exec.stopped_at, { includeSeconds: true })}</strong>
                               </span>
                             )}
                             {exec.exit_code !== null && (
@@ -1487,11 +1527,19 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               </h4>
                             </div>
                             <span className="text-[11px] text-text-secondary font-mono">
-                              {(taskConfig?.input_config?.service_ids || []).length} {t('common.services', 'services')} · {taskConfig?.input_config?.stagger_delay_seconds ?? 5}s {t('tasks.serviceRestart.staggerDelayShort', 'delay')}
+                              {(taskConfig?.input_config?.target_mode === 'all_pending_restart' || !(taskConfig?.input_config?.service_ids || []).length)
+                                ? t('tasks.serviceRestart.cardAllPending', 'All Pending Restart Services')
+                                : `${(taskConfig?.input_config?.service_ids || []).length} ${t('common.services', 'services')}`}
+                              {' · '}
+                              {taskConfig?.input_config?.stagger_delay_seconds ?? 5}s {t('tasks.serviceRestart.staggerDelayShort', 'delay')}
                             </span>
                           </div>
 
-                          {(taskConfig?.input_config?.service_ids || []).length === 0 ? (
+                          {(taskConfig?.input_config?.target_mode === 'all_pending_restart' || !(taskConfig?.input_config?.service_ids || []).length) ? (
+                            <div className="py-4 px-3 text-center text-xs text-cyan-400 bg-cyan-500/5 border border-cyan-500/20 rounded-xl">
+                              {t('tasks.serviceRestart.allPendingInfo', 'Automatically detects all services with pending restart changes at runtime and restarts them sequentially by startup order.')}
+                            </div>
+                          ) : (taskConfig?.input_config?.service_ids || []).length === 0 ? (
                             <div className="py-6 text-center text-xs text-text-secondary italic">
                               {t('tasks.serviceRestart.emptySequence', 'No services added yet.')}
                             </div>
@@ -1572,7 +1620,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               {t('tasks.startedAtLabel', 'Started At')}
                             </div>
                             <div className="font-mono text-xs text-[var(--text-primary)]">
-                              {exec?.started_at ? new Date(exec.started_at).toLocaleTimeString() : 'N/A'}
+                              {exec?.started_at ? formatTime24h(exec.started_at, { includeSeconds: true }) : 'N/A'}
                             </div>
                           </div>
                           <div className="bg-white/5 border border-white/5 rounded-2xl p-4 text-center">
@@ -1580,7 +1628,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               {t('tasks.stoppedAtLabel', 'Stopped At')}
                             </div>
                             <div className="font-mono text-xs text-[var(--text-primary)]">
-                              {exec?.stopped_at ? new Date(exec.stopped_at).toLocaleTimeString() : (isRunning ? t('common.running', 'Running...') : 'N/A')}
+                              {exec?.stopped_at ? formatTime24h(exec.stopped_at, { includeSeconds: true }) : (isRunning ? t('common.running', 'Running...') : 'N/A')}
                             </div>
                           </div>
                         </div>
@@ -1666,13 +1714,13 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               <div className="bg-white/5 border border-white/5 rounded-2xl p-4 text-center">
                                 <div className="text-[10px] uppercase font-bold text-text-secondary mb-1">Started At</div>
                                 <div className="font-mono text-xs text-[var(--text-primary)]">
-                                  {exec?.started_at ? new Date(exec.started_at).toLocaleTimeString() : 'N/A'}
+                                  {exec?.started_at ? formatTime24h(exec.started_at, { includeSeconds: true }) : 'N/A'}
                                 </div>
                               </div>
                               <div className="bg-white/5 border border-white/5 rounded-2xl p-4 text-center">
                                 <div className="text-[10px] uppercase font-bold text-text-secondary mb-1">Stopped At</div>
                                 <div className="font-mono text-xs text-[var(--text-primary)]">
-                                  {exec?.stopped_at ? new Date(exec.stopped_at).toLocaleTimeString() : 'N/A'}
+                                  {exec?.stopped_at ? formatTime24h(exec.stopped_at, { includeSeconds: true }) : 'N/A'}
                                 </div>
                               </div>
                             </div>
@@ -1706,7 +1754,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                         ) : (
                           logs.map((log) => (
                             <div key={log.id} className="leading-relaxed whitespace-pre-wrap flex gap-4">
-                              <span className="text-text-secondary select-none">[{new Date(log.timestamp).toLocaleTimeString()}]</span>
+                              <span className="text-text-secondary select-none">[{formatTime24h(log.timestamp, { includeSeconds: true })}]</span>
                               <span className={log.level === 'error' ? 'text-red-400 font-bold' : log.level === 'warning' ? 'text-brand-orange' : 'text-[var(--text-primary)]'}>
                                 {log.message}
                               </span>

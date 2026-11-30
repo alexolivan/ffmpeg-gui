@@ -1,8 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EngineLogo } from '../common/EngineLogo';
 import { SearchableSelect } from '../common/SearchableSelect';
+import { DateTime24hPicker } from '../common/DateTime24hPicker';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
+import { getNextNightlyDatetimeLocal } from '../../utils/forgeBuildHelpers';
+import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../../utils/dateTimeFormat';
 
 export interface ServiceRestartTaskFormProps {
   API: string;
@@ -17,7 +20,19 @@ interface ServiceOption {
   name: string;
   service_type?: string;
   status?: string;
+  pending_changes?: boolean;
+  pending_change_mode?: string;
+  startup_order?: number;
 }
+
+const SERVICE_TYPE_LABELS: Record<string, string> = {
+  ffmpeg_stream: 'FFmpeg',
+  mediamtx_hub: 'MediaMTX',
+  icecast_server: 'Icecast',
+  pipewire_hub: 'PipeWire',
+  desktop: 'Desktop',
+  kiosk_browser: 'Kiosk',
+};
 
 export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
   API,
@@ -31,10 +46,20 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
   const isEditing = Boolean(initialConfig && initialConfig.id);
   const inputCfg = initialConfig?.input_config || {};
 
+  const initialTargetMode: 'all_pending_restart' | 'selected' =
+    inputCfg.target_mode === 'all_pending_restart' || inputCfg.target_mode === 'selected'
+      ? inputCfg.target_mode
+      : Array.isArray(inputCfg.service_ids) && inputCfg.service_ids.length > 0
+        ? 'selected'
+        : isEditing
+          ? 'selected'
+          : 'all_pending_restart';
+
   const [name, setName] = useState<string>(initialConfig?.name || '');
   const [alias, setAlias] = useState<string>(initialConfig?.alias || '');
+  const [targetMode, setTargetMode] = useState<'all_pending_restart' | 'selected'>(initialTargetMode);
   const [serviceIds, setServiceIds] = useState<number[]>(
-    Array.isArray(inputCfg.service_ids) ? inputCfg.service_ids : []
+    Array.isArray(inputCfg.service_ids) ? inputCfg.service_ids.map(Number) : []
   );
   const [staggerDelaySeconds, setStaggerDelaySeconds] = useState<number>(
     inputCfg.stagger_delay_seconds !== undefined ? inputCfg.stagger_delay_seconds : 5
@@ -42,6 +67,15 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
   const [onlyIfRunning, setOnlyIfRunning] = useState<boolean>(
     inputCfg.only_if_running !== undefined ? Boolean(inputCfg.only_if_running) : true
   );
+  const [onlyIfPendingRestart, setOnlyIfPendingRestart] = useState<boolean>(
+    inputCfg.only_if_pending_restart !== undefined
+      ? Boolean(inputCfg.only_if_pending_restart)
+      : initialTargetMode === 'all_pending_restart'
+  );
+
+  // Filter state for selected mode
+  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [onlyPendingFilter, setOnlyPendingFilter] = useState<boolean>(false);
 
   // Scheduling state
   const [isActive, setIsActive] = useState<boolean>(
@@ -53,11 +87,12 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
   const [scheduleCron, setScheduleCron] = useState<string>(
     initialConfig?.schedule_cron || '0 4 * * *'
   );
-  const [scheduleDatetime, setScheduleDatetime] = useState<string>(
-    initialConfig?.schedule_datetime
-      ? new Date(initialConfig.schedule_datetime).toISOString().slice(0, 16)
-      : ''
-  );
+  const [scheduleDatetime, setScheduleDatetime] = useState<string>(() => {
+    if (initialConfig?.schedule_datetime) {
+      return utcIsoToLocalDatetimeInput(initialConfig.schedule_datetime);
+    }
+    return getNextNightlyDatetimeLocal(4, 0);
+  });
 
   // Available services list
   const [availableServices, setAvailableServices] = useState<ServiceOption[]>([]);
@@ -90,6 +125,47 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
     };
   }, [API, permissions]);
 
+  const distinctServiceTypes = useMemo(() => {
+    const types = new Set<string>();
+    for (const s of availableServices) {
+      types.add(s.service_type || 'ffmpeg_stream');
+    }
+    return Array.from(types);
+  }, [availableServices]);
+
+  const pendingServicesSorted = useMemo(() => {
+    return availableServices
+      .filter((s) => Boolean(s.pending_changes))
+      .slice()
+      .sort((a, b) => (a.startup_order ?? 999) - (b.startup_order ?? 999) || a.id - b.id);
+  }, [availableServices]);
+
+  const filteredServices = useMemo(() => {
+    return availableServices.filter((s) => {
+      const sType = s.service_type || 'ffmpeg_stream';
+      if (typeFilter !== 'all' && sType !== typeFilter) return false;
+      if (onlyPendingFilter && !s.pending_changes) return false;
+      return true;
+    });
+  }, [availableServices, typeFilter, onlyPendingFilter]);
+
+  useEffect(() => {
+    if (filteredServices.length === 0) {
+      setSelectedServiceToAdd('');
+      return;
+    }
+    const stillVisible = filteredServices.some((s) => String(s.id) === selectedServiceToAdd);
+    if (!stillVisible) {
+      setSelectedServiceToAdd(String(filteredServices[0].id));
+    }
+  }, [filteredServices, selectedServiceToAdd]);
+
+  const missingFilteredPendingIds = useMemo(() => {
+    return filteredServices
+      .filter((s) => Boolean(s.pending_changes) && !serviceIds.includes(s.id))
+      .map((s) => s.id);
+  }, [filteredServices, serviceIds]);
+
   const handleAddService = () => {
     if (!selectedServiceToAdd) return;
     const sid = parseInt(selectedServiceToAdd, 10);
@@ -97,6 +173,12 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
       setServiceIds((prev) => [...prev, sid]);
       setValidationError(null);
     }
+  };
+
+  const handleAddAllFilteredPending = () => {
+    if (missingFilteredPendingIds.length === 0) return;
+    setServiceIds((prev) => [...prev, ...missingFilteredPendingIds]);
+    setValidationError(null);
   };
 
   const handleMoveUp = (index: number) => {
@@ -131,11 +213,22 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
       setValidationError(t('common.nameRequired', 'Task name is required.'));
       return;
     }
-    if (serviceIds.length === 0) {
+    if (targetMode === 'selected' && serviceIds.length === 0) {
       setValidationError(
         t('tasks.serviceRestart.noServicesSelectedError', 'Please add at least one service to the restart sequence.')
       );
       return;
+    }
+
+    let normalizedScheduleIso: string | null = null;
+    if (scheduleType === 'one_shot') {
+      normalizedScheduleIso = localDatetimeInputToUtcIso(scheduleDatetime);
+      if (!normalizedScheduleIso) {
+        setValidationError(
+          t('tasks.invalidScheduleDateTime', 'Enter a valid target date (year 2024–2099) and 24-hour time.')
+        );
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -148,9 +241,11 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
       command: 'system://service_restart',
       input_config: {
         type: 'service_restart',
-        service_ids: serviceIds,
+        target_mode: targetMode,
+        service_ids: targetMode === 'selected' ? serviceIds : [],
         stagger_delay_seconds: Math.max(0, parseInt(String(staggerDelaySeconds), 10) || 0),
         only_if_running: onlyIfRunning,
+        only_if_pending_restart: targetMode === 'all_pending_restart' ? true : onlyIfPendingRestart,
       },
       output_config: {},
       codec_config: {},
@@ -158,7 +253,7 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
       ffmpeg_build_id: null,
       schedule_type: scheduleType,
       schedule_cron: scheduleType === 'recurring' ? scheduleCron.trim() : null,
-      schedule_datetime: scheduleType === 'one_shot' && scheduleDatetime ? new Date(scheduleDatetime).toISOString() : null,
+      schedule_datetime: normalizedScheduleIso,
       duration_type: 'input_dependent',
       duration_seconds: null,
       duration_end_time: null,
@@ -224,116 +319,258 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
         </div>
       </div>
 
-      {/* Ordered Service Queue */}
-      <div className="glass-card p-3 rounded-xl border border-[var(--glass-border)] bg-white/2 space-y-3">
+      {/* Target Mode & Service Queue */}
+      <div className="glass-card p-3 rounded-xl border border-[var(--glass-border)] space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-brand-orange" />
             <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-              {t('tasks.serviceRestart.sequenceTitle', 'Ordered Restart Sequence')}
+              {t('tasks.serviceRestart.targetSectionTitle', 'Restart Targets')}
             </h4>
           </div>
 
-          {/* Add service bar */}
-          <div className="flex items-center gap-2">
-            <SearchableSelect
-              accent="lime"
-              wrapLabels
-              maxDropdownWidth={420}
-              className="min-w-[220px]"
-              buttonClassName="px-2.5 py-1.5"
-              value={selectedServiceToAdd}
-              onChange={(val) => setSelectedServiceToAdd(val)}
-              disabled={availableServices.length === 0}
-              placeholder={t('common.noData', 'No services found')}
-              options={availableServices.map((svc) => ({
-                value: String(svc.id),
-                label: `${svc.name} (#${svc.id}) [${svc.service_type || 'ffmpeg_stream'}]`,
-              }))}
-            />
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)]">
             <button
               type="button"
-              onClick={handleAddService}
-              disabled={availableServices.length === 0}
-              className="px-3 py-1.5 rounded-lg bg-brand-lime/10 hover:bg-brand-lime/20 text-brand-lime border border-brand-lime/30 text-xs font-bold transition-all disabled:opacity-50"
+              onClick={() => {
+                setTargetMode('all_pending_restart');
+                setOnlyIfPendingRestart(true);
+                setValidationError(null);
+              }}
+              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                targetMode === 'all_pending_restart'
+                  ? 'bg-brand-lime text-black'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
             >
-              + {t('tasks.serviceRestart.addService', 'Add to Sequence')}
+              {t('tasks.serviceRestart.modeAllPending', 'All Pending Restart Services')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTargetMode('selected');
+                setValidationError(null);
+              }}
+              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                targetMode === 'selected'
+                  ? 'bg-brand-lime text-black'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {t('tasks.serviceRestart.modeSelected', 'Selected Services')}
             </button>
           </div>
         </div>
 
-        {/* Sequence List */}
-        {serviceIds.length === 0 ? (
-          <div className="p-6 border border-dashed border-white/10 rounded-xl text-center text-xs text-[var(--text-secondary)] italic">
-            {t('tasks.serviceRestart.emptySequence', 'No services added yet. Select a service above and click "Add to Sequence".')}
+        {targetMode === 'all_pending_restart' ? (
+          <div className="space-y-2.5">
+            <div className="p-3 rounded-xl bg-brand-lime/10 border border-brand-lime/25 text-xs text-[var(--text-primary)]">
+              {t(
+                'tasks.serviceRestart.allPendingInfo',
+                'Automatically detects all services with pending restart changes at runtime and restarts them sequentially by startup order.'
+              )}
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                <span>{t('tasks.serviceRestart.currentPendingPreview', 'Currently pending restart')}</span>
+                <span className="font-mono text-brand-orange">{pendingServicesSorted.length}</span>
+              </div>
+              {pendingServicesSorted.length === 0 ? (
+                <p className="text-[11px] text-[var(--text-secondary)] italic">
+                  {t('tasks.serviceRestart.noPendingCurrently', 'No services currently have pending changes. Any service edited before execution runs will be restarted automatically.')}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {pendingServicesSorted.map((svc) => (
+                    <span
+                      key={svc.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-orange/15 border border-brand-orange/30 text-[11px] font-semibold text-[var(--text-primary)]"
+                    >
+                      <EngineLogo softwareType={svc.service_type || 'ffmpeg_stream'} size={13} API={API} />
+                      <span>{svc.name}</span>
+                      <span className="font-mono text-[10px] text-[var(--text-secondary)]">#{svc.id}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         ) : (
-          <div className="space-y-1.5">
-            {serviceIds.map((sid, index) => {
-              const svc = availableServices.find((s) => s.id === sid);
-              const svcName = svc ? svc.name : `Service #${sid}`;
-              const svcType = svc?.service_type || 'ffmpeg_stream';
-              const isRunning = svc?.status === 'running';
-
-              return (
-                <div
-                  key={`${sid}-${index}`}
-                  className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-white/5 border border-white/5 hover:border-white/10 transition-all text-xs"
+          <>
+            {/* Quick Filters Bar (by service type & pending restart state) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setTypeFilter('all')}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer ${
+                    typeFilter === 'all'
+                      ? 'bg-brand-lime/15 text-brand-lime border-brand-lime/40'
+                      : 'bg-transparent text-[var(--text-secondary)] border-[var(--glass-border)] hover:text-[var(--text-primary)]'
+                  }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-5 h-5 rounded-full bg-black/40 text-[10px] font-mono font-bold flex items-center justify-center text-[var(--text-secondary)] flex-shrink-0">
-                      {index + 1}
-                    </span>
-                    <EngineLogo softwareType={svcType} size={16} API={API} />
-                    <strong className="truncate text-[var(--text-primary)]">{svcName}</strong>
-                    <span className="text-[10px] text-[var(--text-secondary)] font-mono">#{sid}</span>
-                    <span
-                      className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider ${
-                        isRunning
-                          ? 'bg-brand-lime/10 text-brand-lime border border-brand-lime/20'
-                          : 'bg-white/5 text-[var(--text-secondary)] border border-white/5'
-                      }`}
-                    >
-                      {svc?.status || 'unknown'}
-                    </span>
-                  </div>
+                  {t('tasks.serviceRestart.filterAllTypes', 'All Types')}
+                </button>
+                {distinctServiceTypes.map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setTypeFilter(st)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer flex items-center gap-1 ${
+                      typeFilter === st
+                        ? 'bg-brand-lime/15 text-brand-lime border-brand-lime/40'
+                        : 'bg-transparent text-[var(--text-secondary)] border-[var(--glass-border)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <EngineLogo softwareType={st} size={12} API={API} />
+                    <span>{SERVICE_TYPE_LABELS[st] || st}</span>
+                  </button>
+                ))}
+              </div>
 
-                  <div className="flex items-center gap-1 flex-shrink-0">
-                    <button
-                      type="button"
-                      disabled={index === 0}
-                      onClick={() => handleMoveUp(index)}
-                      className="w-7 h-7 rounded bg-white/5 hover:bg-white/10 text-[var(--text-primary)] disabled:opacity-20 flex items-center justify-center font-bold"
-                      title={t('tasks.serviceRestart.stepMoveUp', 'Move up')}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOnlyPendingFilter((prev) => !prev)}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer ${
+                    onlyPendingFilter
+                      ? 'bg-brand-orange/20 text-brand-orange border-brand-orange/40'
+                      : 'bg-transparent text-[var(--text-secondary)] border-[var(--glass-border)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  ⚡ {t('tasks.serviceRestart.filterPendingOnly', 'Pending only')} ({pendingServicesSorted.length})
+                </button>
+                {missingFilteredPendingIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleAddAllFilteredPending}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-brand-orange/15 hover:bg-brand-orange/25 text-brand-orange border border-brand-orange/30 transition-all cursor-pointer"
+                  >
+                    + {t('tasks.serviceRestart.addAllPending', 'Add pending ({{count}})', { count: missingFilteredPendingIds.length })}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Add service bar */}
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                {t('tasks.serviceRestart.sequenceTitle', 'Ordered Restart Sequence')}
+              </span>
+              <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
+                <SearchableSelect
+                  accent="lime"
+                  wrapLabels
+                  maxDropdownWidth={440}
+                  className="min-w-[230px]"
+                  buttonClassName="px-2.5 py-1.5"
+                  value={selectedServiceToAdd}
+                  onChange={(val) => setSelectedServiceToAdd(val)}
+                  disabled={filteredServices.length === 0}
+                  placeholder={t('common.noData', 'No services match filter')}
+                  options={filteredServices.map((svc) => {
+                    const typeTag = SERVICE_TYPE_LABELS[svc.service_type || 'ffmpeg_stream'] || svc.service_type || 'ffmpeg_stream';
+                    const pendingTag = svc.pending_changes
+                      ? ` · ⚡ ${t('tasks.serviceRestart.pendingBadge', 'Pending')}`
+                      : '';
+                    return {
+                      value: String(svc.id),
+                      label: `${svc.name} (#${svc.id}) [${typeTag}${pendingTag}]`,
+                    };
+                  })}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddService}
+                  disabled={filteredServices.length === 0 || !selectedServiceToAdd}
+                  className="px-3 py-1.5 rounded-lg bg-brand-lime/10 hover:bg-brand-lime/20 text-brand-lime border border-brand-lime/30 text-xs font-bold transition-all disabled:opacity-50"
+                >
+                  + {t('tasks.serviceRestart.addService', 'Add to Sequence')}
+                </button>
+              </div>
+            </div>
+
+            {/* Sequence List */}
+            {serviceIds.length === 0 ? (
+              <div className="p-6 border border-dashed border-[var(--glass-border)] rounded-xl text-center text-xs text-[var(--text-secondary)] italic">
+                {t('tasks.serviceRestart.emptySequence', 'No services added yet. Select a service above and click "Add to Sequence".')}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {serviceIds.map((sid, index) => {
+                  const svc = availableServices.find((s) => s.id === sid);
+                  const svcName = svc ? svc.name : `Service #${sid}`;
+                  const svcType = svc?.service_type || 'ffmpeg_stream';
+                  const isRunning = svc?.status === 'running';
+                  const hasPending = Boolean(svc?.pending_changes);
+
+                  return (
+                    <div
+                      key={`${sid}-${index}`}
+                      className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] hover:border-brand-lime/30 transition-all text-xs"
                     >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      disabled={index === serviceIds.length - 1}
-                      onClick={() => handleMoveDown(index)}
-                      className="w-7 h-7 rounded bg-white/5 hover:bg-white/10 text-[var(--text-primary)] disabled:opacity-20 flex items-center justify-center font-bold"
-                      title={t('tasks.serviceRestart.stepMoveDown', 'Move down')}
-                    >
-                      ↓
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemove(index)}
-                      className="w-7 h-7 rounded bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 flex items-center justify-center font-bold ml-1"
-                      title={t('tasks.serviceRestart.stepRemove', 'Remove')}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-5 h-5 rounded-full bg-brand-lime/15 text-brand-lime text-[10px] font-mono font-bold flex items-center justify-center flex-shrink-0">
+                          {index + 1}
+                        </span>
+                        <EngineLogo softwareType={svcType} size={16} API={API} />
+                        <strong className="truncate text-[var(--text-primary)]">{svcName}</strong>
+                        <span className="text-[10px] text-[var(--text-secondary)] font-mono">#{sid}</span>
+                        <span
+                          className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider ${
+                            isRunning
+                              ? 'bg-brand-lime/10 text-brand-lime border border-brand-lime/20'
+                              : 'bg-[var(--glass-border)]/40 text-[var(--text-secondary)] border border-[var(--glass-border)]'
+                          }`}
+                        >
+                          {svc?.status || 'unknown'}
+                        </span>
+                        {hasPending && (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
+                            ⚡ {t('tasks.serviceRestart.pendingBadge', 'Pending')}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 flex-shrink-0">
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => handleMoveUp(index)}
+                          className="w-7 h-7 rounded bg-[var(--glass-border)]/30 hover:bg-[var(--glass-border)]/60 text-[var(--text-primary)] disabled:opacity-20 flex items-center justify-center font-bold"
+                          title={t('tasks.serviceRestart.stepMoveUp', 'Move up')}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === serviceIds.length - 1}
+                          onClick={() => handleMoveDown(index)}
+                          className="w-7 h-7 rounded bg-[var(--glass-border)]/30 hover:bg-[var(--glass-border)]/60 text-[var(--text-primary)] disabled:opacity-20 flex items-center justify-center font-bold"
+                          title={t('tasks.serviceRestart.stepMoveDown', 'Move down')}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemove(index)}
+                          className="w-7 h-7 rounded bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 flex items-center justify-center font-bold ml-1"
+                          title={t('tasks.serviceRestart.stepRemove', 'Remove')}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
 
-        {/* Options Row: Stagger Delay & only_if_running */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-white/5">
+        {/* Options Row: Stagger Delay, only_if_running, and only_if_pending_restart */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-[var(--glass-border)]">
           <div className="space-y-1">
             <label className="text-[11px] font-bold uppercase text-[var(--text-secondary)] tracking-wider block">
               {t('tasks.serviceRestart.staggerDelay', 'Stagger Delay Between Restarts')}
@@ -355,24 +592,48 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center justify-between p-2.5 bg-white/5 rounded-xl border border-white/5">
-            <div className="flex flex-col gap-0.5 pr-2">
-              <span className="text-xs font-semibold text-[var(--text-primary)]">
-                {t('tasks.serviceRestart.onlyIfRunning', 'Only restart if currently running')}
-              </span>
-              <span className="text-[10px] text-[var(--text-secondary)]">
-                {t('tasks.serviceRestart.onlyIfRunningDesc', 'Safeguard: Skips services that are stopped or disabled.')}
-              </span>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between p-2.5 bg-[var(--input-bg)] rounded-xl border border-[var(--glass-border)]">
+              <div className="flex flex-col gap-0.5 pr-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  {t('tasks.serviceRestart.onlyIfRunning', 'Only restart if currently running')}
+                </span>
+                <span className="text-[10px] text-[var(--text-secondary)]">
+                  {t('tasks.serviceRestart.onlyIfRunningDesc', 'Safeguard: Skips services that are stopped or disabled.')}
+                </span>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                <input
+                  type="checkbox"
+                  checked={onlyIfRunning}
+                  onChange={(e) => setOnlyIfRunning(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-9 h-5 bg-[var(--glass-border)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime" />
+              </label>
             </div>
-            <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
-              <input
-                type="checkbox"
-                checked={onlyIfRunning}
-                onChange={(e) => setOnlyIfRunning(e.target.checked)}
-                className="sr-only peer"
-              />
-              <div className="w-9 h-5 bg-white/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime" />
-            </label>
+
+            {targetMode === 'selected' && (
+              <div className="flex items-center justify-between p-2.5 bg-[var(--input-bg)] rounded-xl border border-[var(--glass-border)]">
+                <div className="flex flex-col gap-0.5 pr-2">
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                    {t('tasks.serviceRestart.onlyIfPendingRestart', 'Only restart if pending changes')}
+                  </span>
+                  <span className="text-[10px] text-[var(--text-secondary)]">
+                    {t('tasks.serviceRestart.onlyIfPendingRestartDesc', 'Skips selected services whose running config already matches saved settings.')}
+                  </span>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={onlyIfPendingRestart}
+                    onChange={(e) => setOnlyIfPendingRestart(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-[var(--glass-border)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-orange" />
+                </label>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -434,26 +695,27 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
                 required
                 value={scheduleCron}
                 onChange={(e) => setScheduleCron(e.target.value)}
-                placeholder="e.g. 0 4 * * * (Daily at 04:00 AM)"
+                placeholder={t('tasks.serviceRestart.cronPlaceholder', 'e.g. 0 4 * * * (04:00 UTC daily)')}
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-xs font-mono text-brand-lime focus:border-brand-lime outline-none"
               />
               <span className="text-[10px] text-[var(--text-secondary)]">
-                Default: <code>0 4 * * *</code> (daily at 04:00 AM).
+                {t('tasks.serviceRestart.cronDefaultHint', 'Default: 0 4 * * * (04:00 UTC daily)')}
               </span>
             </div>
           )}
 
           {scheduleType === 'one_shot' && (
             <div className="space-y-1">
-              <label className="text-[11px] font-bold uppercase text-brand-orange tracking-wider">
+              <label className="text-[11px] font-bold uppercase text-brand-orange tracking-wider block">
                 {t('tasks.targetDateLabel', 'Target Date & Time')} *
               </label>
-              <input
-                type="datetime-local"
+              <DateTime24hPicker
                 required
+                accent="lime"
+                defaultHour={4}
+                defaultMinute={0}
                 value={scheduleDatetime}
-                onChange={(e) => setScheduleDatetime(e.target.value)}
-                className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] focus:border-brand-lime outline-none"
+                onChange={setScheduleDatetime}
               />
             </div>
           )}

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BuildProfile } from '../BuildProfileCard';
 import { EngineLogo } from '../common/EngineLogo';
+import { DateTime24hPicker } from '../common/DateTime24hPicker';
 import { PlayIcon, CalendarIcon } from '../Icons';
 import {
   formatRecipeChangeLabel,
@@ -155,12 +156,13 @@ export const CompileConfirmModal: React.FC<CompileConfirmModalProps> = ({
                 >
                   {t('forge.scheduleDateTimeLabel', 'Scheduled Date & Time (off-peak window)')}
                 </label>
-                <input
+                <DateTime24hPicker
                   id="forge-schedule-datetime"
-                  type="datetime-local"
+                  accent="orange"
+                  defaultHour={3}
+                  defaultMinute={0}
                   value={scheduleDatetime}
-                  onChange={(e) => setScheduleDatetime(e.target.value)}
-                  className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] focus:border-brand-orange outline-none"
+                  onChange={setScheduleDatetime}
                 />
               </div>
               <label className="flex items-start gap-2.5 cursor-pointer">

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { BuildProfile } from '../components/BuildProfileCard';
 import type { BuildFormData } from '../components/BuildFormModal';
 import { datetimeLocalToDailyCron } from '../utils/forgeBuildHelpers';
+import { localDatetimeInputToUtcIso } from '../utils/dateTimeFormat';
 
 const API = '';
 
@@ -171,7 +172,7 @@ export function useBuilds(activeView: string) {
         schedule_cron: isRecurring ? datetimeLocalToDailyCron(opts.scheduleDatetime) : null,
         schedule_datetime:
           !isRecurring && opts.scheduleDatetime
-            ? new Date(opts.scheduleDatetime).toISOString()
+            ? localDatetimeInputToUtcIso(opts.scheduleDatetime)
             : null,
         duration_type: 'input_dependent',
         duration_seconds: null,
