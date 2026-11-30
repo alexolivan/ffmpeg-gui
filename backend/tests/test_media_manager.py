@@ -14,6 +14,7 @@ from core.cloud_tunnel_client import CloudTunnelClient
 from core.media_ingestor import parse_ffprobe_output
 from core.media_manager import (
     CLOUDHUB_ROOT_DIR,
+    CLOUDHUB_SAFE_CHUNK_SIZE,
     ensure_storage_system_folders,
     resolve_safe_path,
     sanitize_name,
@@ -451,3 +452,56 @@ class TestMediaManagerAPIAndRBAC(unittest.TestCase):
 
         del_used = self.client.delete(f"/api/media/assets/{ready_asset.id}?force=true")
         self.assertEqual(del_used.status_code, 409)
+
+    def test_cloudhub_tunnel_clamps_upload_chunk_size_and_reassembles_900kb(self):
+        """Regression test for CloudHub 502/1009 on ~900 KB upload: init clamps chunks to 512 KiB."""
+        payload_bytes = (b"FLAC_AUDIO_FRAME_SAMPLE_" * 40000)[:900 * 1024]  # 900 KiB > 512 KiB
+        sc_init, init_data, _ = self._tunnel_http(
+            "POST",
+            "/api/media/uploads/init",
+            "ana",
+            "operate",
+            body=json.dumps({
+                "storage_id": self.storage.id,
+                "folder_id": self.cloudhub_root.id,
+                "filename": "intro1.flac",
+                "total_size_bytes": len(payload_bytes),
+                "chunk_size_bytes": 2 * 1024 * 1024,
+            }).encode(),
+        )
+        self.assertEqual(sc_init, 200)
+        self.assertEqual(init_data["chunk_size_bytes"], CLOUDHUB_SAFE_CHUNK_SIZE)
+
+        upload_id = init_data["upload_id"]
+        chunk_size = init_data["chunk_size_bytes"]
+        idx = 0
+        offset = 0
+        while offset < len(payload_bytes):
+            end = min(len(payload_bytes), offset + chunk_size)
+            sc_c, chunk_resp, _ = self._tunnel_http(
+                "PUT",
+                f"/api/media/uploads/{upload_id}/chunk",
+                "ana",
+                "operate",
+                query=f"index={idx}",
+                body=payload_bytes[offset:end],
+            )
+            self.assertEqual(sc_c, 200)
+            self.assertEqual(chunk_resp["received_bytes"], end)
+            offset = end
+            idx += 1
+
+        self.assertEqual(idx, 2)  # 900 KiB = 512 KiB + 388 KiB
+        sc_done, asset_data, _ = self._tunnel_http(
+            "POST",
+            f"/api/media/uploads/{upload_id}/complete",
+            "ana",
+            "operate",
+        )
+        self.assertEqual(sc_done, 200)
+        self.assertEqual(asset_data["status"], "ready")
+        self.assertEqual(asset_data["size_bytes"], len(payload_bytes))
+
+        stored_path = resolve_safe_path(self.tmp_dir, asset_data["relative_path"])
+        with open(stored_path, "rb") as f:
+            self.assertEqual(f.read(), payload_bytes)

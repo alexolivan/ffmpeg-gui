@@ -680,6 +680,10 @@ def media_upload_init(
         raise HTTPException(status_code=404, detail="Target folder not found")
 
     try:
+        via_cloudhub = (
+            ctx.channel == "cloudhub"
+            or request.scope.get("server") == ("cloudhub-tunnel", 0)
+        )
         return init_chunked_upload(
             db=db,
             storage=storage,
@@ -689,6 +693,7 @@ def media_upload_init(
             chunk_size_bytes=payload.chunk_size_bytes,
             overwrite=payload.overwrite,
             ctx=ctx,
+            via_cloudhub=via_cloudhub,
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
