@@ -72,7 +72,9 @@
     "aliasOptional": "Àlies Personalitzat (Opcional)",
     "aliasTooLong": "L'àlies no pot superar els 12 caràcters",
     "aliasInvalidChars": "Només es permeten lletres, xifres, espais, guions (-) i guions baixos (_)",
-    "aliasRequired": "L'àlies és obligatori (màx. 12 caràcters)"
+    "aliasRequired": "L'àlies és obligatori (màx. 12 caràcters)",
+    "recommended": "Recomanat",
+    "select": "Seleccionar"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -628,7 +630,6 @@
       "backup": "Còpia i Restauració",
       "audit": "Registre d'Auditoria"
     },
-
     "alsa": {
       "title": "MESCLADOR ALSA",
       "subtitle": "Encaminament Broadcast en 4 Quadrants i Control de Guany",
@@ -1012,7 +1013,6 @@
       "col_changes": "Detalls i Diferències Semàntiques",
       "pagination_summary": "Mostrant {{start}}-{{end}} de {{total}} esdeveniments"
     },
-
     "decklink": {
       "title": "CONTROL DE MAQUINARI BLACKMAGIC DECKLINK",
       "subtitle": "Mapeig de connectors SDI/HDMI headless, telemetria de senyal en directe i gestió de microprogramari",
@@ -1709,7 +1709,15 @@
     "hlsMediaMtxHub": "Integració amb Hub MediaMTX",
     "enableRtmps": "Pull RTMPS xifrat (TLS)",
     "enableHttpsIcecast": "Pull HTTPS segur (TLS)",
-    "enableHttpsHls": "Pull HLS HTTPS xifrat (TLS)"
+    "enableHttpsHls": "Pull HLS HTTPS xifrat (TLS)",
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Ruta Manual",
+    "noMediaAssetSelected": "Encara no hi ha cap fitxer seleccionat del Media Manager.",
+    "browseMediaManager": "Explorar Media Manager",
+    "manualFilePath": "Ruta de fitxer / Ruta relativa",
+    "taskFileSingleHint": "Tasca programada: el fitxer es reprodueix un sol cop sense bucle; s'eviten execucions solapades automàticament.",
+    "serviceFileLoopHint": "Servei 24/7: el fitxer es reprodueix en bucle infinit en temps real (-stream_loop -1 -re).",
+    "taskDurationCronWarning": "La durada del fitxer ({{fileDur}}) supera l'interval cron (~{{cronSec}}s). El planificador ometrà nous trets mentre hi hagi una execució activa."
   },
   "destinations": {
     "destination": "Destinació",
@@ -1919,7 +1927,32 @@
       "transport": "Protocol de transport",
       "transportTcpRecommended": "TCP (Recomanat - Baixa fluctuació)",
       "transportUdp": "UDP"
-    }
+    },
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Ruta Manual",
+    "taskOutputBadge": "Sortida de Tasca (Acotada)",
+    "serviceRecordingBadge": "Gravador Segmentat 24/7",
+    "targetFolderLabel": "Carpeta Multimèdia Destinació",
+    "noFolderSelected": "Selecciona una carpeta escrivible...",
+    "selectFolderBtn": "Triar Carpeta",
+    "filenamePrefix": "Prefix de Fitxer",
+    "manualOutputPath": "Ruta / Prefix de Sortida",
+    "crashSafeBadge": "Tolerant a talls",
+    "webPreviewYes": "Preview Web",
+    "downloadOnlyBadge": "Només descàrrega",
+    "segmentDuration": "Durada de Segment",
+    "maxSegmentsRetention": "Màx. Segments Retinguts (FIFO)",
+    "maxSegmentsUnlimitedHint": "0 = Conservar tots (gestionat per tasca Media Cleanup).",
+    "maxSegmentsLimitHint": "Elimina el segment tancat més antic en superar {{count}}.",
+    "copyKeyframeCutHint": "Còdec de vídeo en Copy: el tall es produeix al següent keyframe entrant sense pèrdua de fotogrames.",
+    "reencodeKeyframeCutHint": "En recodificar es forcen keyframes exactes al límit de cada segment (-force_key_frames).",
+    "outputPatternPreview": "Patró",
+    "outputCollisionMode": "Nomenclatura / Col·lisió",
+    "collisionTimestamp": "Afegir Timestamp",
+    "collisionOverwrite": "Sobreescriure (-y)",
+    "taskContinuousAntipatternBanner": "Aquesta tasca periòdica sembla configurada per a gravació gairebé contínua. Considera usar un Servei 24/7 amb sortida a fitxer: ofereix segmentació tolerant a talls i retenció FIFO automàtica.",
+    "mediaFolderRequired": "La carpeta de destinació del Media Manager és obligatòria",
+    "filenamePrefixRequired": "El prefix de fitxer és obligatori"
   },
   "filters": {
     "filtersNotAvailable": "Els filtres només estan disponibles quan els fluxos de vídeo o àudio estan habilitats.",
@@ -2033,8 +2066,17 @@
       "realtimeOff": "Sempre OFF",
       "realtimeLiveWarning": "Activat manualment sobre una font en viu (NDI/SRT/DeckLink/ALSA). Limitar lectura amb -re sobre rellotges externs pot provocar pèrdua de frames o desincronització.",
       "realtimeResetAuto": "Passar a Auto",
-      "threadQueueFfmpeg9Note": "FFmpeg 9+ va eliminar -thread_queue_size per a entrades; aquest valor s'ignora automàticament en compilacions FFmpeg 9+."
-    }
+      "threadQueueFfmpeg9Note": "FFmpeg 9+ va eliminar -thread_queue_size per a entrades; aquest valor s'ignora automàticament en compilacions FFmpeg 9+.",
+      "streamLoopPolicyTitle": "Política de Bucle en Fitxer",
+      "streamLoopTaskDesc": "Les tasques executen el fitxer un cop sense bucle.",
+      "streamLoopServiceDesc": "Els serveis 24/7 reprodueixen fitxers sempre en bucle continu en temps real.",
+      "loopOffBadge": "1× Sense Bucle",
+      "loopInfiniteBadge": "∞ Bucle Continu"
+    },
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Ruta Manual",
+    "noOverlayImageSelected": "Cap imatge d'overlay seleccionada",
+    "browseOverlayImages": "Explorar Imatges"
   },
   "codecs": {
     "videoCodecOutput": "Còdec de Vídeo (Eixida)",
@@ -2503,6 +2545,15 @@
     "lockedMoveHint": "No es pot reanomenar ni moure mentre el fitxer s'està gravant, ingerint o en ús actiu.",
     "filenameLabel": "Nom de fitxer",
     "filenameRequired": "El nom de fitxer és obligatori.",
-    "destinationFolderLabel": "Carpeta"
+    "destinationFolderLabel": "Carpeta",
+    "pickerSelectAssetTitle": "Seleccionar Fitxer Multimèdia",
+    "pickerSelectFolderTitle": "Seleccionar Carpeta de Destinació",
+    "pickerAssetHint": "Tria un medi catalogat o puja'n un directament a una carpeta autoritzada.",
+    "pickerFolderHint": "Només es mostren carpetes amb permís d'escriptura. Pots crear una subcarpeta al vol.",
+    "pickerNoWritableFolders": "No hi ha carpetes autoritzades disponibles en aquest emmagatzematge.",
+    "pickerUploadHere": "Pujar aquí",
+    "pickerNoCompatibleAssets": "No s'han trobat medis compatibles en aquesta carpeta.",
+    "pickerSelectedFolderLabel": "Carpeta de destinació",
+    "pickerUseFolder": "Usar aquesta carpeta"
   }
 }

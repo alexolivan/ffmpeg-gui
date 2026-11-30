@@ -23,6 +23,26 @@ export interface MediaFolderItem {
   permissions: MediaFolderPermissions;
 }
 
+export interface MediaAssetSummary {
+  id: number;
+  storage_id: number;
+  folder_id: number;
+  relative_path: string;
+  filename: string;
+  media_kind: 'video' | 'audio' | 'image' | 'other';
+  status: string;
+  size_bytes: number;
+  duration_sec: number | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  has_alpha: boolean;
+  browser_playable: boolean;
+  can_preview: boolean;
+}
+
 export interface MediaAssetReference {
   entity_type: 'service' | 'task';
   id: number;
@@ -113,7 +133,9 @@ export function formatDurationSec(sec: number | null | undefined): string {
   return `${mm}:${ss}`;
 }
 
-export function formatAssetSpecs(asset: Partial<MediaAssetItem>): string {
+export function formatAssetSpecs(
+  asset: Partial<Omit<MediaAssetItem, 'status'>>
+): string {
   const parts: string[] = [];
   if (asset.width && asset.height) {
     parts.push(`${asset.width}×${asset.height}`);
@@ -288,4 +310,189 @@ export function resolveNextSelectedFolderId(
     return options.fallbackFolderId;
   }
   return folders[0]?.id ?? null;
+}
+
+export interface RecordingContainerOption {
+  value: string;
+  ext: string;
+  label: string;
+  crashSafe: boolean;
+  browserPlayable: boolean;
+  recommended?: boolean;
+}
+
+export const RECORDING_CONTAINERS_VIDEO: RecordingContainerOption[] = [
+  {
+    value: 'mp4_frag',
+    ext: 'mp4',
+    label: 'MP4 Fragmentado (empty_moov)',
+    crashSafe: true,
+    browserPlayable: true,
+    recommended: true,
+  },
+  {
+    value: 'mkv',
+    ext: 'mkv',
+    label: 'Matroska (MKV)',
+    crashSafe: true,
+    browserPlayable: false,
+  },
+  {
+    value: 'mpegts',
+    ext: 'ts',
+    label: 'MPEG-TS (Broadcast)',
+    crashSafe: true,
+    browserPlayable: false,
+  },
+];
+
+export const RECORDING_CONTAINERS_AUDIO: RecordingContainerOption[] = [
+  {
+    value: 'mka',
+    ext: 'mka',
+    label: 'Matroska Audio (MKA)',
+    crashSafe: true,
+    browserPlayable: false,
+    recommended: true,
+  },
+  {
+    value: 'mp3',
+    ext: 'mp3',
+    label: 'MP3 Audio',
+    crashSafe: true,
+    browserPlayable: true,
+  },
+  {
+    value: 'ogg',
+    ext: 'ogg',
+    label: 'OGG (Vorbis / Opus)',
+    crashSafe: true,
+    browserPlayable: true,
+  },
+  {
+    value: 'flac',
+    ext: 'flac',
+    label: 'FLAC Lossless',
+    crashSafe: true,
+    browserPlayable: true,
+  },
+  {
+    value: 'aac',
+    ext: 'aac',
+    label: 'AAC ADTS',
+    crashSafe: true,
+    browserPlayable: true,
+  },
+];
+
+export const SEGMENT_DURATION_PRESETS = [
+  { seconds: 300, label: '5m' },
+  { seconds: 900, label: '15m' },
+  { seconds: 1800, label: '30m' },
+  { seconds: 3600, label: '60m' },
+];
+
+export type MediaPickerKindFilter = 'image' | 'audio_compatible' | 'video_compatible' | 'any';
+
+export function filterAssetsForPicker(
+  assets: MediaAssetItem[],
+  kindFilter: MediaPickerKindFilter
+): MediaAssetItem[] {
+  if (kindFilter === 'any') return assets;
+  if (kindFilter === 'image') {
+    return assets.filter((a) => a.media_kind === 'image');
+  }
+  if (kindFilter === 'audio_compatible') {
+    return assets.filter((a) => a.media_kind === 'audio' || Boolean(a.audio_codec));
+  }
+  if (kindFilter === 'video_compatible') {
+    return assets.filter((a) => a.media_kind === 'video');
+  }
+  return assets;
+}
+
+/**
+ * Estimates minimum interval in seconds between consecutive triggers of a standard
+ * 5-field cron expression (minute hour day month weekday) for UI overlap warnings.
+ */
+export function estimateCronIntervalSeconds(cronExpr?: string | null): number | null {
+  const parts = String(cronExpr || '').trim().split(/\s+/);
+  if (parts.length !== 5) return null;
+  const [minF, hourF, domF, monF, dowF] = parts;
+
+  const countStep = (field: string, span: number): number => {
+    if (field === '*') return span;
+    if (field.startsWith('*/')) {
+      const step = parseInt(field.slice(2), 10);
+      if (!isNaN(step) && step > 0) return Math.max(1, Math.ceil(span / step));
+    }
+    if (field.includes(',')) {
+      return Math.max(1, field.split(',').filter(Boolean).length);
+    }
+    return 1;
+  };
+
+  const minsPerHour = countStep(minF, 60);
+  const hoursPerDay = countStep(hourF, 24);
+
+  if (minF === '*') return 60;
+  if (minF.startsWith('*/')) {
+    const step = parseInt(minF.slice(2), 10);
+    if (!isNaN(step) && step > 0) return step * 60;
+  }
+  if (minsPerHour > 1 && hourF === '*') {
+    return Math.round(3600 / minsPerHour);
+  }
+  if (hourF === '*') return 3600;
+  if (hourF.startsWith('*/')) {
+    const stepH = parseInt(hourF.slice(2), 10);
+    if (!isNaN(stepH) && stepH > 0) return stepH * 3600;
+  }
+  if (hoursPerDay > 1 && domF === '*' && monF === '*' && dowF === '*') {
+    return Math.round(86400 / hoursPerDay);
+  }
+  if (domF === '*' && monF === '*' && dowF === '*') return 86400;
+  if (dowF !== '*' && domF === '*' && monF === '*') {
+    const daysPerWeek = countStep(dowF, 7);
+    return Math.round((7 * 86400) / daysPerWeek);
+  }
+  return 86400 * 30;
+}
+
+export function buildOutputPatternPreview(opts: {
+  folderRelativeDir?: string | null;
+  filenamePrefix?: string | null;
+  container?: string | null;
+  isTask?: boolean;
+  collisionMode?: string | null;
+}): string {
+  const folder = (opts.folderRelativeDir || '').trim().replace(/^\/+|\/+$/g, '');
+  const prefixRaw = (opts.filenamePrefix || '').trim() || (opts.isTask ? 'task_output' : 'recording');
+  const c = (opts.container || '').trim().toLowerCase();
+  const extMap: Record<string, string> = {
+    mp4: 'mp4',
+    mp4_frag: 'mp4',
+    mkv: 'mkv',
+    mov: 'mov',
+    ts: 'ts',
+    mpegts: 'ts',
+    mka: 'mka',
+    mp3: 'mp3',
+    ogg: 'ogg',
+    flac: 'flac',
+    aac: 'aac',
+    wav: 'wav',
+  };
+  const ext = extMap[c] || 'mp4';
+
+  let filename: string;
+  if (!opts.isTask) {
+    filename = `${prefixRaw}_YYYY-MM-DD_HH-MM-SS.${ext}`;
+  } else if (opts.collisionMode === 'overwrite') {
+    filename = `${prefixRaw}.${ext}`;
+  } else {
+    filename = `${prefixRaw}_YYYY-MM-DD_HH-MM-SS.${ext}`;
+  }
+
+  return folder ? `${folder}/${filename}` : filename;
 }

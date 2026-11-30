@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildOutputPatternPreview,
+  estimateCronIntervalSeconds,
+  filterAssetsForPicker,
   formatAssetSpecs,
   formatBytes,
   formatDurationSec,
   resolveNextSelectedFolderId,
   uploadFileChunked,
+  type MediaAssetItem,
   type MediaFolderItem,
 } from '../mediaHelpers';
 
@@ -160,5 +164,96 @@ describe('resolveNextSelectedFolderId', () => {
 
   it('returns null when folder list is empty', () => {
     expect(resolveNextSelectedFolderId([], 10, { preferredFolderId: 2, fallbackFolderId: 1 })).toBeNull();
+  });
+});
+
+function makeAsset(overrides: Partial<MediaAssetItem> & { id: number; media_kind: MediaAssetItem['media_kind'] }): MediaAssetItem {
+  return {
+    storage_id: 1,
+    folder_id: 1,
+    relative_path: 'clip.mp4',
+    filename: 'clip.mp4',
+    status: 'ready',
+    origin: 'upload',
+    size_bytes: 1024,
+    mtime_ns: 0,
+    mime_type: null,
+    container_format: null,
+    duration_sec: 10,
+    width: null,
+    height: null,
+    fps: null,
+    video_codec: null,
+    audio_codec: null,
+    audio_channels: null,
+    sample_rate: null,
+    bitrate_kbps: null,
+    has_alpha: false,
+    browser_playable: true,
+    probe_error: null,
+    source_service_id: null,
+    source_task_id: null,
+    created_by: 'admin',
+    created_channel: 'local_gui',
+    notes: null,
+    used_by: [],
+    created_at: null,
+    updated_at: null,
+    ...overrides,
+  };
+}
+
+describe('Phase 2 picker & scheduling helpers', () => {
+  it('filters assets appropriately by picker kindFilter', () => {
+    const img = makeAsset({ id: 1, media_kind: 'image', filename: 'logo.png', has_alpha: true });
+    const aud = makeAsset({ id: 2, media_kind: 'audio', filename: 'jingle.mp3', audio_codec: 'mp3' });
+    const vidWithAudio = makeAsset({ id: 3, media_kind: 'video', filename: 'promo.mp4', video_codec: 'h264', audio_codec: 'aac' });
+    const vidMute = makeAsset({ id: 4, media_kind: 'video', filename: 'silent.mp4', video_codec: 'h264', audio_codec: null });
+
+    expect(filterAssetsForPicker([img, aud, vidWithAudio, vidMute], 'image').map((a) => a.id)).toEqual([1]);
+    expect(filterAssetsForPicker([img, aud, vidWithAudio, vidMute], 'audio_compatible').map((a) => a.id)).toEqual([2, 3]);
+    expect(filterAssetsForPicker([img, aud, vidWithAudio, vidMute], 'video_compatible').map((a) => a.id)).toEqual([3, 4]);
+    expect(filterAssetsForPicker([img, aud, vidWithAudio, vidMute], 'any').map((a) => a.id)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('estimates cron intervals cleanly for overlap warnings', () => {
+    expect(estimateCronIntervalSeconds('* * * * *')).toBe(60);
+    expect(estimateCronIntervalSeconds('*/5 * * * *')).toBe(300);
+    expect(estimateCronIntervalSeconds('0,30 * * * *')).toBe(1800);
+    expect(estimateCronIntervalSeconds('0 * * * *')).toBe(3600);
+    expect(estimateCronIntervalSeconds('0 */4 * * *')).toBe(14400);
+    expect(estimateCronIntervalSeconds('0 3 * * *')).toBe(86400);
+    expect(estimateCronIntervalSeconds('invalid')).toBeNull();
+  });
+
+  it('builds live filename pattern previews for Service segments and Task collision modes', () => {
+    expect(
+      buildOutputPatternPreview({
+        folderRelativeDir: '_cloudhub/rec',
+        filenamePrefix: 'studio_a',
+        container: 'mp4_frag',
+        isTask: false,
+      })
+    ).toBe('_cloudhub/rec/studio_a_YYYY-MM-DD_HH-MM-SS.mp4');
+
+    expect(
+      buildOutputPatternPreview({
+        folderRelativeDir: '_cloudhub/exports',
+        filenamePrefix: 'report',
+        container: 'mkv',
+        isTask: true,
+        collisionMode: 'overwrite',
+      })
+    ).toBe('_cloudhub/exports/report.mkv');
+
+    expect(
+      buildOutputPatternPreview({
+        folderRelativeDir: '_cloudhub/exports',
+        filenamePrefix: 'report',
+        container: 'flac',
+        isTask: true,
+        collisionMode: 'timestamp',
+      })
+    ).toBe('_cloudhub/exports/report_YYYY-MM-DD_HH-MM-SS.flac');
   });
 });

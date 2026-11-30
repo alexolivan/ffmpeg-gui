@@ -72,7 +72,9 @@
     "aliasOptional": "Alias Personalizado (Opcional)",
     "aliasTooLong": "El alias no puede superar los 12 caracteres",
     "aliasInvalidChars": "Solo se permiten letras, números, espacios, guiones (-) y guiones bajos (_)",
-    "aliasRequired": "El alias es obligatorio (máx. 12 caracteres)"
+    "aliasRequired": "El alias es obligatorio (máx. 12 caracteres)",
+    "recommended": "Recomendado",
+    "select": "Seleccionar"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -628,7 +630,6 @@
       "backup": "Copia y Restauración",
       "audit": "Registro de Auditoría"
     },
-
     "alsa": {
       "title": "MEZCLADOR ALSA",
       "subtitle": "Enrutado Broadcast en 4 Cuadrantes y Control de Ganancia",
@@ -1012,7 +1013,6 @@
       "col_changes": "Detalles y Diferencias Semánticas",
       "pagination_summary": "Mostrando {{start}}-{{end}} de {{total}} eventos"
     },
-
     "decklink": {
       "title": "CONTROL DE HARDWARE BLACKMAGIC DECKLINK",
       "subtitle": "Mapeo de conectores SDI/HDMI headless, telemetría de señal en vivo y gestión de firmware",
@@ -1709,7 +1709,15 @@
     "hlsMediaMtxHub": "Integración con Hub MediaMTX",
     "enableRtmps": "Pull RTMPS cifrado (TLS)",
     "enableHttpsIcecast": "Pull HTTPS seguro (TLS)",
-    "enableHttpsHls": "Pull HLS HTTPS cifrado (TLS)"
+    "enableHttpsHls": "Pull HLS HTTPS cifrado (TLS)",
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Ruta Manual",
+    "noMediaAssetSelected": "Aún no hay ningún archivo seleccionado del Media Manager.",
+    "browseMediaManager": "Explorar Media Manager",
+    "manualFilePath": "Ruta de archivo / Ruta relativa",
+    "taskFileSingleHint": "Tarea programada: el archivo se reproduce una sola vez sin bucle; se evitan ejecuciones solapadas automáticamente.",
+    "serviceFileLoopHint": "Servicio 24/7: el archivo se reproduce en bucle infinito en tiempo real (-stream_loop -1 -re).",
+    "taskDurationCronWarning": "La duración del archivo ({{fileDur}}) supera el intervalo cron (~{{cronSec}}s). El planificador omitirá nuevos disparos mientras haya una ejecución en curso."
   },
   "destinations": {
     "destination": "Destino",
@@ -1919,7 +1927,32 @@
       "transport": "Protocolo de transporte",
       "transportTcpRecommended": "TCP (Recomendado - Baja fluctuación)",
       "transportUdp": "UDP"
-    }
+    },
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Ruta Manual",
+    "taskOutputBadge": "Salida de Tarea (Acotada)",
+    "serviceRecordingBadge": "Grabador Segmentado 24/7",
+    "targetFolderLabel": "Carpeta Multimedia Destino",
+    "noFolderSelected": "Selecciona una carpeta escribible...",
+    "selectFolderBtn": "Elegir Carpeta",
+    "filenamePrefix": "Prefijo de Archivo",
+    "manualOutputPath": "Ruta / Prefijo de Salida",
+    "crashSafeBadge": "Tolerante a cortes",
+    "webPreviewYes": "Preview Web",
+    "downloadOnlyBadge": "Solo descarga",
+    "segmentDuration": "Duración de Segmento",
+    "maxSegmentsRetention": "Máx. Segmentos Retenidos (FIFO)",
+    "maxSegmentsUnlimitedHint": "0 = Conservar todos (gestionado por tarea Media Cleanup).",
+    "maxSegmentsLimitHint": "Elimina el segmento cerrado más antiguo al superar {{count}}.",
+    "copyKeyframeCutHint": "Códec de vídeo en Copy: el corte ocurre en el siguiente keyframe entrante sin pérdida de frames.",
+    "reencodeKeyframeCutHint": "Al recodificar se fuerzan keyframes exactos al límite de cada segmento (-force_key_frames).",
+    "outputPatternPreview": "Patrón",
+    "outputCollisionMode": "Nomenclatura / Colisión",
+    "collisionTimestamp": "Añadir Timestamp",
+    "collisionOverwrite": "Sobreescribir (-y)",
+    "taskContinuousAntipatternBanner": "Esta tarea periódica parece configurada para grabación casi continua. Considera usar un Servicio 24/7 con salida a archivo: ofrece segmentación tolerante a cortes y retención FIFO automática.",
+    "mediaFolderRequired": "La carpeta destino de Media Manager es obligatoria",
+    "filenamePrefixRequired": "El prefijo de archivo es obligatorio"
   },
   "filters": {
     "filtersNotAvailable": "Los filtros solo están disponibles cuando los flujos de vídeo o audio están habilitados.",
@@ -2033,8 +2066,17 @@
       "realtimeOff": "Siempre OFF",
       "realtimeLiveWarning": "Activado manualmente sobre una fuente en vivo (NDI/SRT/DeckLink/ALSA). Limitar lectura con -re sobre relojes externos puede provocar pérdida de frames o desincronización.",
       "realtimeResetAuto": "Pasar a Auto",
-      "threadQueueFfmpeg9Note": "FFmpeg 9+ eliminó -thread_queue_size para entradas; este valor se ignora automáticamente en compilaciones FFmpeg 9+."
-    }
+      "threadQueueFfmpeg9Note": "FFmpeg 9+ eliminó -thread_queue_size para entradas; este valor se ignora automáticamente en compilaciones FFmpeg 9+.",
+      "streamLoopPolicyTitle": "Política de Bucle en Archivo",
+      "streamLoopTaskDesc": "Las tareas ejecutan el archivo una vez sin bucle.",
+      "streamLoopServiceDesc": "Los servicios 24/7 reproducen archivos siempre en bucle continuo a tiempo real.",
+      "loopOffBadge": "1× Sin Bucle",
+      "loopInfiniteBadge": "∞ Bucle Continuo"
+    },
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Ruta Manual",
+    "noOverlayImageSelected": "Ninguna imagen de overlay seleccionada",
+    "browseOverlayImages": "Explorar Imágenes"
   },
   "codecs": {
     "videoCodecOutput": "Códec de Vídeo (Salida)",
@@ -2503,6 +2545,15 @@
     "lockedMoveHint": "No se puede renombrar ni mover mientras el archivo se está grabando, ingiriendo o en uso activo.",
     "filenameLabel": "Nombre de archivo",
     "filenameRequired": "El nombre de archivo es obligatorio.",
-    "destinationFolderLabel": "Carpeta"
+    "destinationFolderLabel": "Carpeta",
+    "pickerSelectAssetTitle": "Seleccionar Archivo Multimedia",
+    "pickerSelectFolderTitle": "Seleccionar Carpeta de Destino",
+    "pickerAssetHint": "Elige un medio catalogado o sube uno directamente a una carpeta autorizada.",
+    "pickerFolderHint": "Solo se muestran carpetas con permiso de escritura. Puedes crear una subcarpeta al vuelo.",
+    "pickerNoWritableFolders": "No hay carpetas autorizadas disponibles en este almacenamiento.",
+    "pickerUploadHere": "Subir aquí",
+    "pickerNoCompatibleAssets": "No se encontraron medios compatibles en esta carpeta.",
+    "pickerSelectedFolderLabel": "Carpeta de destino",
+    "pickerUseFolder": "Usar esta carpeta"
   }
 }
