@@ -1267,6 +1267,135 @@ class TestCommandGenerator(unittest.TestCase):
         srt_proc_on = {**srt_proc, "filter_config": {"advanced": {"flush_packets": True}}}
         self.assertIn("-flush_packets 1", " ".join(FFmpegCommandBuilder.build_cmd(srt_proc_on, "ffmpeg")))
 
+    def test_file_input_service_always_loops_and_task_never_loops(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+
+        # Service with file input: ALWAYS -stream_loop -1 -re -i <path> (even when stream_loop=0 in legacy config)
+        svc = {
+            "id": 701,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/media/loop.mp4"}},
+            "codec_config": {"vcodec": "copy", "acodec": "copy"},
+            "filter_config": {"advanced": {"stream_loop": 0}},
+            "output_config": {"type": "srt", "url": "srt://127.0.0.1:9000"},
+        }
+        cmd_svc = FFmpegCommandBuilder.build_cmd(svc, "ffmpeg")
+        cmd_svc_str = " ".join(cmd_svc)
+        self.assertIn("-re", cmd_svc)
+        self.assertIn("-stream_loop -1 -i /media/loop.mp4", cmd_svc_str)
+
+        # Task with file input -> file output: NO -stream_loop and NO -re (full speed transcode)
+        task_f2f = {
+            "id": 801,
+            "type": "task",
+            "schedule_type": "manual",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/media/src.mp4"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {"type": "file", "path": "/media/dst.mp4", "output_collision_mode": "overwrite"},
+        }
+        cmd_task_f2f = FFmpegCommandBuilder.build_cmd(task_f2f, "ffmpeg", execution_id=12)
+        self.assertNotIn("-stream_loop", cmd_task_f2f)
+        self.assertNotIn("-re", cmd_task_f2f)
+
+        # Task with file input -> live SRT output: NO -stream_loop, YES -re
+        task_live = {
+            **task_f2f,
+            "output_config": {"type": "srt", "url": "srt://127.0.0.1:9000"},
+        }
+        cmd_task_live = FFmpegCommandBuilder.build_cmd(task_live, "ffmpeg", execution_id=13)
+        self.assertNotIn("-stream_loop", cmd_task_live)
+        self.assertIn("-re", cmd_task_live)
+
+    def test_service_file_output_segmented_recording_and_audio_only_safety(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+
+        # 1. Service video recording -> fragmented MP4 segmenter + keyframe alignment + segment_list
+        svc_rec = {
+            "id": 710,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "url": "srt://0.0.0.0:9001?mode=listener"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/_cloudhub/rec",
+                "filename_prefix": "cam_live",
+                "container": "mp4_frag",
+                "segment_duration_seconds": 900,
+            },
+        }
+        cmd = FFmpegCommandBuilder.build_cmd(svc_rec, "ffmpeg")
+        cmd_str = " ".join(cmd)
+        self.assertIn("-force_key_frames expr:gte(t,n_forced*900)", cmd_str)
+        self.assertIn("-f segment -segment_time 900 -strftime 1 -reset_timestamps 1", cmd_str)
+        self.assertIn("-segment_format mp4", cmd_str)
+        self.assertIn("movflags=+frag_keyframe+empty_moov+default_base_moof", cmd_str)
+        self.assertIn("-segment_list_type flat", cmd_str)
+        self.assertIn("/media_vol/_cloudhub/rec/cam_live_%Y-%m-%d_%H-%M-%S.mp4", cmd_str)
+
+        # 2. Stream copy omits -force_key_frames
+        svc_copy = {**svc_rec, "codec_config": {"vcodec": "copy", "acodec": "copy"}, "output_config": {**svc_rec["output_config"], "container": "mpegts"}}
+        cmd_copy_str = " ".join(FFmpegCommandBuilder.build_cmd(svc_copy, "ffmpeg"))
+        self.assertNotIn("-force_key_frames", cmd_copy_str)
+        self.assertIn("-segment_format mpegts", cmd_copy_str)
+        self.assertIn("cam_live_%Y-%m-%d_%H-%M-%S.ts", cmd_copy_str)
+
+        # 3. Audio-only recording NEVER maps video or preview image stream (Rule XIII)
+        svc_audio = {
+            "id": 711,
+            "type": "service",
+            "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "alsa", "device": "hw:0,0"}},
+            "codec_config": {"vcodec": "none", "acodec": "flac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/audio",
+                "filename_prefix": "radio_aircheck",
+                "container": "flac",
+                "segment_duration_seconds": 1800,
+            },
+        }
+        cmd_audio = FFmpegCommandBuilder.build_cmd(svc_audio, "ffmpeg")
+        cmd_audio_str = " ".join(cmd_audio)
+        self.assertNotIn("-map 0:v", cmd_audio_str)
+        self.assertNotIn("fps=1,scale=480:-1", cmd_audio_str)
+        self.assertNotIn("-force_key_frames", cmd_audio_str)
+        self.assertIn("-segment_format flac", cmd_audio_str)
+        self.assertIn("/media_vol/audio/radio_aircheck_%Y-%m-%d_%H-%M-%S.flac", cmd_audio_str)
+
+    def test_task_file_output_collision_modes(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        import re
+
+        base_task = {
+            "id": 820,
+            "type": "task",
+            "schedule_type": "recurring",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/media/in.mp4"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/_cloudhub",
+                "filename_prefix": "daily_clip",
+                "container": "mp4",
+                "output_collision_mode": "timestamp",
+            },
+        }
+        cmd_ts = FFmpegCommandBuilder.build_cmd(base_task, "ffmpeg", execution_id=50)
+        self.assertTrue(
+            any(re.search(r"/media_vol/_cloudhub/daily_clip_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4$", arg) for arg in cmd_ts),
+            f"Expected timestamped output path in {cmd_ts}",
+        )
+
+        overwrite_task = {
+            **base_task,
+            "output_config": {**base_task["output_config"], "output_collision_mode": "overwrite"},
+        }
+        cmd_ow = FFmpegCommandBuilder.build_cmd(overwrite_task, "ffmpeg", execution_id=51)
+        self.assertIn("/media_vol/_cloudhub/daily_clip.mp4", cmd_ow)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -47,6 +47,7 @@ class ProcessManager:
         self.auxiliary_pids: Dict[int, List[int]] = {}
         self.pipewire_supervisors: Dict[int, Any] = {}
         self.aoip_discovery_supervisors: Dict[int, Any] = {}
+        self.segment_watchers: Dict[int, Any] = {}
         self.mediamtx_stats_cache: Dict[int, Dict[str, Any]] = {}
 
     def get_mediamtx_telemetry_cached(self, process_id: int) -> Dict[str, Any]:
@@ -348,6 +349,7 @@ class ProcessManager:
             pw_runtime_dir = None
             pw_config_path = None
             pw_root = None
+            segment_watcher = None
             
             # 1. Fetch config and prepare snap in a quick database transaction
             with self.db_session_factory() as session:
@@ -538,6 +540,32 @@ class ProcessManager:
                     val_filter = copy.deepcopy(cfg.get("filter_config", {}) or {})
                     self._resolve_config_paths(val_input, val_output, val_filter)
                     self._validate_paths(val_input, val_output, val_filter)
+
+                    if val_output.get("type") == "file":
+                        from core.authz import is_video_stream_enabled
+                        from core.media_recording import (
+                            ServiceSegmentWatcher,
+                            build_service_segment_pattern,
+                            get_segment_list_path,
+                        )
+                        val_codec = cfg.get("codec_config", {}) or {}
+                        eff_has_video = is_video_stream_enabled(val_input, val_codec)
+                        _pat, out_dir, prefix, spec = build_service_segment_pattern(
+                            val_output,
+                            has_video=eff_has_video,
+                        )
+                        seg_list_path = get_segment_list_path(process_id)
+                        max_segs = int(val_output.get("max_segments") or 0)
+                        segment_watcher = ServiceSegmentWatcher(
+                            service_id=process_id,
+                            db_session_factory=self.db_session_factory,
+                            out_dir=out_dir,
+                            prefix=prefix,
+                            ext=spec["ext"],
+                            segment_list_path=seg_list_path,
+                            max_segments=max_segs,
+                        )
+                        segment_watcher.prepare()
 
                     cmd = self._build_ffmpeg_cmd(media_proc, ffmpeg_bin)
 
@@ -963,6 +991,15 @@ class ProcessManager:
                     self.processes[process_id] = proc
                     # Start log reader IMMEDIATELY to capture early startup errors or exit messages
                     asyncio.create_task(self._log_reader(process_id, proc, log_path=log_path))
+                    if segment_watcher is not None:
+                        old_watcher = self.segment_watchers.pop(process_id, None)
+                        if old_watcher:
+                            try:
+                                await old_watcher.stop_and_finalize()
+                            except Exception:
+                                pass
+                        segment_watcher.start()
+                        self.segment_watchers[process_id] = segment_watcher
                 
                 # Short hardware initialization grace gap to allow CUDA / DeckLink / NVENC drivers to bind
                 await asyncio.sleep(1.0)
@@ -1170,6 +1207,13 @@ class ProcessManager:
                 if process_id in self.processes:
                     del self.processes[process_id]
                 self.mediamtx_stats_cache.pop(process_id, None)
+
+            seg_watcher = self.segment_watchers.pop(process_id, None)
+            if seg_watcher:
+                try:
+                    await seg_watcher.stop_and_finalize()
+                except Exception as sw_err:
+                    self.logger.warning(f"Failed finalizing segment watcher for service {process_id}: {sw_err}")
 
             # Terminate any auxiliary child processes (e.g. x11vnc for desktop services)
             aux_procs = self.auxiliary_processes.pop(process_id, [])
@@ -1598,34 +1642,10 @@ class ProcessManager:
         return None
 
     def _resolve_config_paths(self, input_cfg: dict, output_cfg: dict, filter_cfg: dict):
-        # Resolve input_cfg paths
-        if 'input1' in input_cfg:
-            for key in ['input1', 'input2']:
-                if key in input_cfg and isinstance(input_cfg[key], dict):
-                    inp = input_cfg[key]
-                    if inp.get('storage_id'):
-                        resolved = self._resolve_storage_path(inp.get('storage_id'), inp.get('relative_path'))
-                        if resolved:
-                            inp['path'] = resolved
-        else:
-            if input_cfg.get('storage_id'):
-                resolved = self._resolve_storage_path(input_cfg.get('storage_id'), input_cfg.get('relative_path'))
-                if resolved:
-                    input_cfg['path'] = resolved
-
-        # Resolve output_cfg paths
-        if output_cfg.get('storage_id'):
-            resolved = self._resolve_storage_path(output_cfg.get('storage_id'), output_cfg.get('relative_path'))
-            if resolved:
-                output_cfg['path'] = resolved
-
-        # Resolve filter_cfg overlays paths
-        overlays = filter_cfg.get('overlays', [])
-        for overlay in overlays:
-            if isinstance(overlay, dict) and overlay.get('storage_id'):
-                resolved = self._resolve_storage_path(overlay.get('storage_id'), overlay.get('relative_path'))
-                if resolved:
-                    overlay['path'] = resolved
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        FFmpegCommandBuilder._resolve_config_paths(
+            input_cfg, output_cfg, filter_cfg, db_session_factory=self.db_session_factory
+        )
 
     def _validate_paths(self, input_cfg: dict, output_cfg: dict, filter_cfg: dict):
         inputs = []
@@ -1646,10 +1666,14 @@ class ProcessManager:
 
         out_type = output_cfg.get('type')
         if out_type == 'file':
-            path = output_cfg.get('path')
-            if not path:
-                raise ValueError("Output file path is required")
-            out_dir = os.path.dirname(os.path.abspath(path))
+            resolved_dir = (output_cfg.get('_resolved_dir') or '').strip()
+            if resolved_dir:
+                out_dir = os.path.abspath(resolved_dir)
+            else:
+                path = output_cfg.get('path')
+                if not path:
+                    raise ValueError("Output file path is required")
+                out_dir = os.path.abspath(path) if path.endswith(('/', '\\')) or os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
             if not os.path.exists(out_dir):
                 try:
                     os.makedirs(out_dir, exist_ok=True)
@@ -4961,6 +4985,13 @@ class ProcessManager:
             if is_intentional_stop:
                 self.logger.info(f"Watchdog for process {process_id} (PID {pid}) exiting cleanly without DB update (replaced or stopped).")
                 return
+
+            seg_watcher = self.segment_watchers.pop(process_id, None)
+            if seg_watcher:
+                try:
+                    await seg_watcher.stop_and_finalize()
+                except Exception as sw_err:
+                    self.logger.warning(f"Watchdog failed finalizing segment watcher for service {process_id}: {sw_err}")
 
             was_unexpected = True
 

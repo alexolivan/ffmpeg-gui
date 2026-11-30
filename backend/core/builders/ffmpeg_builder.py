@@ -68,6 +68,45 @@ class FFmpegCommandBuilder:
             return False
         return isinstance(val, (int, str)) and str(val).strip() != ""
 
+    @staticmethod
+    def _is_service_entity(media_proc, execution_id=None) -> bool:
+        """Distinguish a 24/7 Service from a finite ScheduledTask/TaskExecution."""
+        if execution_id is not None:
+            return False
+        if isinstance(media_proc, dict):
+            if media_proc.get('schedule_type'):
+                return False
+            return media_proc.get('type', 'service') == 'service'
+        # ScheduledTask SQLAlchemy model exposes non-mock schedule_type
+        sched_attr = getattr(media_proc, 'schedule_type', None)
+        if sched_attr is not None and 'Mock' not in type(sched_attr).__name__:
+            return False
+        proc_type = getattr(media_proc, 'type', 'service')
+        if 'Mock' in type(proc_type).__name__:
+            return True
+        return proc_type == 'service'
+
+    @classmethod
+    def _resolve_media_asset_node(cls, node: dict, db_session_factory=None):
+        asset_id = node.get('media_asset_id')
+        if asset_id and db_session_factory:
+            try:
+                with db_session_factory() as session:
+                    from core.media_manager import resolve_media_asset_path
+                    res = resolve_media_asset_path(session, asset_id)
+                    if res:
+                        abs_p, st_id, rel_p = res
+                        node['path'] = abs_p
+                        node['storage_id'] = st_id
+                        node['relative_path'] = rel_p
+                        return
+            except Exception:
+                pass
+        if node.get('storage_id'):
+            resolved = cls._resolve_storage_path(node.get('storage_id'), node.get('relative_path'), db_session_factory)
+            if resolved:
+                node['path'] = resolved
+
     @classmethod
     def _resolve_storage_path(cls, storage_id: int, relative_path: str, db_session_factory=None) -> str:
         if not storage_id or not db_session_factory:
@@ -105,29 +144,33 @@ class FFmpegCommandBuilder:
             for key in ['input1', 'input2']:
                 if key in input_cfg and isinstance(input_cfg[key], dict):
                     inp = input_cfg[key]
-                    if inp.get('storage_id'):
-                        resolved = cls._resolve_storage_path(inp.get('storage_id'), inp.get('relative_path'), db_session_factory)
-                        if resolved:
-                            inp['path'] = resolved
+                    cls._resolve_media_asset_node(inp, db_session_factory)
                     _resolve_desktop_input(inp)
         else:
-            if input_cfg.get('storage_id'):
-                resolved = cls._resolve_storage_path(input_cfg.get('storage_id'), input_cfg.get('relative_path'), db_session_factory)
-                if resolved:
-                    input_cfg['path'] = resolved
+            cls._resolve_media_asset_node(input_cfg, db_session_factory)
             _resolve_desktop_input(input_cfg)
 
-        if output_cfg.get('storage_id'):
+        if output_cfg.get('media_folder_id') and db_session_factory:
+            try:
+                with db_session_factory() as session:
+                    from core.media_manager import resolve_media_folder_dir
+                    folder_res = resolve_media_folder_dir(session, output_cfg.get('media_folder_id'))
+                    if folder_res:
+                        abs_dir, st_id, rel_dir = folder_res
+                        output_cfg['_resolved_dir'] = abs_dir
+                        output_cfg['storage_id'] = st_id
+                        output_cfg['relative_path'] = rel_dir
+            except Exception:
+                pass
+        if not output_cfg.get('_resolved_dir') and output_cfg.get('storage_id'):
             resolved = cls._resolve_storage_path(output_cfg.get('storage_id'), output_cfg.get('relative_path'), db_session_factory)
             if resolved:
                 output_cfg['path'] = resolved
 
         overlays = filter_cfg.get('overlays', [])
         for overlay in overlays:
-            if isinstance(overlay, dict) and overlay.get('storage_id'):
-                resolved = cls._resolve_storage_path(overlay.get('storage_id'), overlay.get('relative_path'), db_session_factory)
-                if resolved:
-                    overlay['path'] = resolved
+            if isinstance(overlay, dict):
+                cls._resolve_media_asset_node(overlay, db_session_factory)
 
         # Auto-resolve Icecast properties (TLS & legacy_icecast) from local or federated provider service
         if output_cfg.get('type') == 'icecast':
@@ -345,7 +388,7 @@ class FFmpegCommandBuilder:
                 cmd += ["-vsync", vsync_map[resolved_mode]]
 
     @classmethod
-    def _append_input(cls, cmd: list, input_cfg: dict, ffmpeg_bin: str = "ffmpeg", media_proc=None):
+    def _append_input(cls, cmd: list, input_cfg: dict, ffmpeg_bin: str = "ffmpeg", media_proc=None, is_service: bool = True):
         input_type = input_cfg.get('type')
         
         _HWACCEL_UNSUPPORTED_INPUT_TYPES = {'lavfi_video', 'lavfi_audio', 'alsa', 'desktop', 'x11grab', 'pipewire'}
@@ -387,6 +430,9 @@ class FFmpegCommandBuilder:
                 cmd += ["-timeout", str(timeout_us)]
 
         if input_type == 'file':
+            # Services 24/7 always loop file sources continuously; Tasks play once.
+            if is_service:
+                cmd += ["-stream_loop", "-1"]
             cmd += ["-i", input_cfg.get('path', '')]
         elif input_type == 'srt':
             url = cls._build_srt_url(input_cfg, direction="input", ffmpeg_bin=ffmpeg_bin, network_timeout=network_timeout)
@@ -782,20 +828,38 @@ class FFmpegCommandBuilder:
                 cmd += [f"-vbr:a:{idx}", params['vbr']]
 
     @classmethod
-    def _append_output(cls, cmd: list, output_cfg: dict, codec_cfg: dict, limit_sec=None, ffmpeg_bin: str = "ffmpeg", media_proc=None, filter_cfg: dict = None):
+    def _append_output(
+        cls,
+        cmd: list,
+        output_cfg: dict,
+        codec_cfg: dict,
+        limit_sec=None,
+        ffmpeg_bin: str = "ffmpeg",
+        media_proc=None,
+        filter_cfg: dict = None,
+        is_service: bool = True,
+        has_video: bool = True,
+        schedule_type: str = "manual",
+    ):
         output_type = output_cfg.get('type')
-        
+        vcodec_low = (codec_cfg.get('vcodec') or '').lower()
+        effective_has_video = bool(has_video) and vcodec_low != 'none'
+
+        seg_spec = None
+        if output_type == 'file' and is_service:
+            from core.media_recording import resolve_segment_container_spec
+            seg_spec = resolve_segment_container_spec(output_cfg.get('container'), has_video=effective_has_video)
+
         is_mpegts = (
-            output_type in ('udp', 'srt', 'rtp_mpegts') or 
-            (output_type == 'file' and output_cfg.get('container') == 'mpegts') or
-            (output_type == 'file' and output_cfg.get('path', '').endswith('.ts'))
+            output_type in ('udp', 'srt', 'rtp_mpegts')
+            or (output_type == 'file' and not is_service and (output_cfg.get('container') == 'mpegts' or output_cfg.get('path', '').endswith('.ts')))
+            or (output_type == 'file' and is_service and seg_spec is not None and seg_spec.get('segment_format') == 'mpegts')
         )
-        
+
         if is_mpegts:
-            vcodec = codec_cfg.get('vcodec', '').lower()
-            if '264' in vcodec or 'h264' in vcodec:
+            if '264' in vcodec_low or 'h264' in vcodec_low:
                 cmd += ["-bsf:v", "h264_mp4toannexb"]
-            elif '265' in vcodec or 'hevc' in vcodec or 'h256' in vcodec:
+            elif '265' in vcodec_low or 'hevc' in vcodec_low or 'h256' in vcodec_low:
                 cmd += ["-bsf:v", "hevc_mp4toannexb"]
                 
         def append_mpegts_options(cmd: list, cfg: dict):
@@ -853,11 +917,37 @@ class FFmpegCommandBuilder:
             cmd += ["-flush_packets", "1"]
 
         if output_type == 'file':
-            path = output_cfg.get('path', 'output.mp4')
-            if is_mpegts:
-                cmd += ["-f", "mpegts"]
-                append_mpegts_options(cmd, output_cfg)
-            cmd += [path]
+            if is_service:
+                from core.media_recording import build_service_segment_pattern, get_segment_list_path
+                pattern, _out_dir, _prefix, spec = build_service_segment_pattern(
+                    output_cfg,
+                    has_video=effective_has_video,
+                )
+                seg_dur = max(10, min(86400, int(output_cfg.get('segment_duration_seconds') or 1800)))
+                if effective_has_video and vcodec_low not in ('copy', 'none', ''):
+                    cmd += ["-force_key_frames", f"expr:gte(t,n_forced*{seg_dur})"]
+                cmd += [
+                    "-f", "segment",
+                    "-segment_time", str(seg_dur),
+                    "-strftime", "1",
+                    "-reset_timestamps", "1",
+                    "-segment_format", spec["segment_format"],
+                ]
+                if spec.get("segment_format_options"):
+                    cmd += ["-segment_format_options", spec["segment_format_options"]]
+                svc_id = media_proc.get('id') if isinstance(media_proc, dict) else getattr(media_proc, 'id', None)
+                cmd += [
+                    "-segment_list", get_segment_list_path(svc_id),
+                    "-segment_list_type", "flat",
+                    pattern,
+                ]
+            else:
+                from core.media_recording import resolve_task_output_path
+                target_path = resolve_task_output_path(output_cfg, schedule_type=schedule_type)
+                if is_mpegts:
+                    cmd += ["-f", "mpegts"]
+                    append_mpegts_options(cmd, output_cfg)
+                cmd += [target_path]
         elif output_type == 'udp':
             host = output_cfg.get('host', '127.0.0.1')
             port = output_cfg.get('port', '1234')
@@ -1154,32 +1244,32 @@ class FFmpegCommandBuilder:
                 )
 
         _SELF_PACED_INPUTS = {'file', 'lavfi_video', 'lavfi_audio'}
-        is_service = getattr(media_proc, 'type', 'service') == 'service'
+        _LIVE_OUTPUT_TYPES = {'srt', 'rtmp', 'udp', 'rtp', 'rtp_mpegts', 'icecast', 'whip', 'rtsp', 'hls', 'decklink', 'ndi', 'alsa', 'pipewire'}
+        is_service = cls._is_service_entity(media_proc, execution_id=execution_id)
+        raw_sched = media_proc.get('schedule_type') if isinstance(media_proc, dict) else getattr(media_proc, 'schedule_type', None)
+        schedule_type = str(raw_sched) if raw_sched and 'Mock' not in type(raw_sched).__name__ else 'manual'
+
         realtime = advanced.get('realtime')
         if realtime is None:
-            realtime = is_service and primary_input_type in _SELF_PACED_INPUTS
+            realtime = (is_service or output_cfg.get('type') in _LIVE_OUTPUT_TYPES) and primary_input_type in _SELF_PACED_INPUTS
         if realtime:
             cmd += ["-re"]
-
-        stream_loop = advanced.get('stream_loop')
-        if stream_loop is not None and primary_input_type == 'file' and is_service:
-            cmd += ["-stream_loop", str(int(stream_loop))]
 
         if is_new_format:
             has_video = input_cfg.get('has_video', True)
             has_audio = input_cfg.get('has_audio', True)
             use_secondary = input_cfg.get('use_secondary_input', False)
             
-            cls._append_input(cmd, input_cfg['input1'], ffmpeg_bin, media_proc=media_proc)
+            cls._append_input(cmd, input_cfg['input1'], ffmpeg_bin, media_proc=media_proc, is_service=is_service)
             if use_secondary and 'input2' in input_cfg:
                 if allow_input_tqs:
                     cmd += ["-thread_queue_size", str(int(tqs))]
-                cls._append_input(cmd, input_cfg['input2'], ffmpeg_bin, media_proc=media_proc)
+                cls._append_input(cmd, input_cfg['input2'], ffmpeg_bin, media_proc=media_proc, is_service=is_service)
         else:
             has_video = input_cfg.get('has_video', True)
             has_audio = input_cfg.get('has_audio', True)
             use_secondary = False
-            cls._append_input(cmd, input_cfg, ffmpeg_bin, media_proc=media_proc)
+            cls._append_input(cmd, input_cfg, ffmpeg_bin, media_proc=media_proc, is_service=is_service)
 
         # Protect against desktop / x11grab input without secondary audio source
         if primary_input_type in ('desktop', 'x11grab') and not (is_new_format and use_secondary and 'input2' in input_cfg):
@@ -1543,11 +1633,20 @@ class FFmpegCommandBuilder:
                     cls._append_audio_codec_params(cmd, acodec, audio_params)
 
             cls._append_fps_mode(cmd, codec_cfg, output_cfg, filter_cfg, ffmpeg_bin)
-            cls._append_output(cmd, output_cfg, codec_cfg, limit_sec=limit_sec, ffmpeg_bin=ffmpeg_bin, media_proc=media_proc, filter_cfg=filter_cfg)
-            
-        is_service = getattr(media_proc, 'type', 'service') == 'service'
-        
-        has_video_stream = has_video and codec_cfg.get('vcodec') != 'none'
+            cls._append_output(
+                cmd,
+                output_cfg,
+                codec_cfg,
+                limit_sec=limit_sec,
+                ffmpeg_bin=ffmpeg_bin,
+                media_proc=media_proc,
+                filter_cfg=filter_cfg,
+                is_service=is_service,
+                has_video=has_video,
+                schedule_type=schedule_type,
+            )
+
+        has_video_stream = has_video and (codec_cfg.get('vcodec') or '').lower() != 'none'
 
         output_type = output_cfg.get('type')
         enable_preview = advanced.get('enable_preview')

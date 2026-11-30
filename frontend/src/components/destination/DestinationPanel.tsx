@@ -6,6 +6,15 @@ import { HlsVariantsForm, type HlsVariant } from './HlsVariantsForm';
 import { ShieldIcon } from '../Icons';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { SearchableSelect, type SelectOption } from '../common/SearchableSelect';
+import { MediaLibraryIcon } from '../Icons';
+import { MediaPickerModal } from '../modals/MediaPickerModal';
+import {
+  RECORDING_CONTAINERS_AUDIO,
+  RECORDING_CONTAINERS_VIDEO,
+  SEGMENT_DURATION_PRESETS,
+  buildOutputPatternPreview,
+  estimateCronIntervalSeconds,
+} from '../../utils/mediaHelpers';
 
 const buildOutputProviderOptions = (
   localList: any[],
@@ -66,6 +75,12 @@ export interface OutputConfig {
   service_id?: string;
   pkt_size?: number;
   streamid?: string;
+  media_source_mode?: 'managed' | 'manual';
+  media_folder_id?: number | null;
+  filename_prefix?: string;
+  segment_duration_seconds?: number;
+  max_segments?: number;
+  output_collision_mode?: 'timestamp' | 'overwrite';
   storage_id?: number | null;
   relative_path?: string;
   provider_service_id?: number | null;
@@ -122,6 +137,10 @@ interface DestinationPanelProps {
   codecConfig?: any;
   currentProcessId?: number | string | null;
   isTask?: boolean;
+  scheduleType?: string;
+  scheduleCron?: string;
+  durationType?: string;
+  durationSeconds?: number;
 }
 
 const OUTPUT_TYPES = [
@@ -145,6 +164,15 @@ const CONTAINERS = [
   { value: 'mkv', label: 'MKV (Matroska)' },
   { value: 'mov', label: 'MOV (QuickTime)' },
   { value: 'ts', label: 'MPEG-TS' },
+];
+
+const AUDIO_TASK_CONTAINERS = [
+  { value: 'flac', label: 'FLAC (Lossless)' },
+  { value: 'mp3', label: 'MP3' },
+  { value: 'ogg', label: 'OGG' },
+  { value: 'aac', label: 'AAC' },
+  { value: 'mka', label: 'MKA (Matroska Audio)' },
+  { value: 'wav', label: 'WAV (PCM)' },
 ];
 
 const destinationCache: {
@@ -171,6 +199,10 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   codecConfig,
   currentProcessId,
   isTask = false,
+  scheduleType = 'manual',
+  scheduleCron = '',
+  durationType = 'input_dependent',
+  durationSeconds = 60,
 }) => {
   const { t } = useTranslation();
   const decklinkAvailable = systemCapabilities?.decklink?.available ?? true;
@@ -194,6 +226,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   };
 
   const [devices, setDevices] = React.useState<string[]>([]);
+  const [showMediaFolderPicker, setShowMediaFolderPicker] = React.useState(false);
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [manualDeviceMode, setManualDeviceMode] = React.useState(false);
 
@@ -2907,88 +2940,396 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
         </div>
       )}
 
-      {config.type === 'file' && (
-        <div className="space-y-2">
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label htmlFor="dest-file-storage" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
-                {t('destinations.mediaStorage')}<span className="text-red-500 ml-0.5">*</span>
-              </label>
-              <SearchableSelect
-                id="dest-file-storage"
-                accent="lime"
-                wrapLabels
-                maxDropdownWidth={440}
-                buttonClassName={`p-1.5 ${validationErrors?.storage_id || validationErrors?.path ? '!border-red-500/50 !bg-red-500/5' : ''}`}
-                value={config.storage_id ? String(config.storage_id) : ''}
-                onChange={val => {
-                  const sid = val ? Number(val) : null;
-                  const st = storages.find((s: any) => s.id === sid);
-                  const rel = config.relative_path || '';
-                  const full = st?.path ? (rel ? `${st.path.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}` : st.path) : '';
-                  update({ storage_id: sid, path: full });
+      {config.type === 'file' && (() => {
+        const isManagedOutput =
+          config.media_source_mode === 'managed' ||
+          (config.media_source_mode !== 'manual' && Boolean(config.media_folder_id));
+
+        const serviceContainers = hasVideo ? RECORDING_CONTAINERS_VIDEO : RECORDING_CONTAINERS_AUDIO;
+        const activeServiceContainerSpec =
+          serviceContainers.find((c) => c.value === config.container) ||
+          serviceContainers.find((c) => config.container === 'mp4' && c.value === 'mp4_frag') ||
+          serviceContainers[0];
+
+        const segDur = Number(config.segment_duration_seconds) || 1800;
+        const isPresetSeg = SEGMENT_DURATION_PRESETS.some((p) => p.seconds === segDur);
+        const maxSegs = Number(config.max_segments ?? 0);
+        const isVideoCopy = codecConfig?.vcodec === 'copy';
+        const effectiveCollision = config.output_collision_mode || (scheduleType === 'recurring' ? 'timestamp' : 'overwrite');
+
+        const cronIntervalSec = isTask && scheduleType === 'recurring'
+          ? estimateCronIntervalSeconds(scheduleCron)
+          : null;
+        const showsContinuousTaskWarning = Boolean(
+          isTask &&
+          scheduleType === 'recurring' &&
+          cronIntervalSec &&
+          (durationType === 'infinite' || (durationType === 'timer' && durationSeconds >= 0.8 * cronIntervalSec))
+        );
+
+        const taskContainers = hasVideo ? CONTAINERS : AUDIO_TASK_CONTAINERS;
+        const activeContainerVal = isTask
+          ? (config.container || (hasVideo ? 'mp4' : 'flac'))
+          : activeServiceContainerSpec.value;
+
+        const folderDisplay = config.relative_path || (config.media_folder_id ? `#${config.media_folder_id}` : '');
+        const storageDisplay = storages.find((s: any) => s.id === config.storage_id)?.name || '';
+        const livePattern = isManagedOutput
+          ? buildOutputPatternPreview({
+              folderRelativeDir: folderDisplay,
+              filenamePrefix: config.filename_prefix,
+              container: activeContainerVal,
+              isTask,
+              collisionMode: effectiveCollision,
+            })
+          : buildOutputPatternPreview({
+              folderRelativeDir: undefined,
+              filenamePrefix: config.filename_prefix || config.relative_path || config.path,
+              container: activeContainerVal,
+              isTask,
+              collisionMode: effectiveCollision,
+            });
+
+        return (
+          <div className="space-y-3">
+            {/* Dual Mode Toggle: Media Manager vs Manual Path */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 bg-[var(--input-bg)] p-1 rounded-lg border border-[var(--glass-border)] w-fit">
+                <button
+                  type="button"
+                  onClick={() => update({ media_source_mode: 'managed' })}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                    isManagedOutput
+                      ? 'bg-brand-lime text-black shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t('destinations.mediaManagerMode', 'Media Manager')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => update({ media_source_mode: 'manual', media_folder_id: null })}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                    !isManagedOutput
+                      ? 'bg-brand-lime text-black shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t('destinations.manualPathMode', 'Manual Path')}
+                </button>
+              </div>
+
+              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-secondary)]">
+                {isTask
+                  ? t('destinations.taskOutputBadge', 'Task Output (Bounded)')
+                  : t('destinations.serviceRecordingBadge', '24/7 Segmented Recorder')}
+              </span>
+            </div>
+
+            {isManagedOutput ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                <div className="md:col-span-2 p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[9px] uppercase font-bold text-[var(--text-secondary)] block">
+                      {t('destinations.targetFolderLabel', 'Target Media Folder')}
+                    </span>
+                    <div className="text-xs font-mono font-bold text-[var(--text-primary)] truncate">
+                      {config.media_folder_id
+                        ? `${storageDisplay ? `${storageDisplay} / ` : ''}${folderDisplay || 'Local / Owner'}`
+                        : t('destinations.noFolderSelected', 'Select a writable folder...')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMediaFolderPicker(true)}
+                    className="px-3 py-1.5 rounded-lg bg-brand-lime/15 hover:bg-brand-lime/25 text-brand-lime border border-brand-lime/40 text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1.5"
+                  >
+                    <MediaLibraryIcon size={13} />
+                    <span>{t('destinations.selectFolderBtn', 'Select Folder')}</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label htmlFor="dest-file-prefix" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
+                    {t('destinations.filenamePrefix', 'Filename Prefix')}<span className="text-red-500 ml-0.5">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    id="dest-file-prefix"
+                    placeholder={isTask ? 'task_output' : 'recording'}
+                    className={`w-full bg-[var(--input-bg)] border rounded-lg p-2 text-xs font-mono outline-none focus:border-brand-lime text-[var(--text-primary)] ${
+                      validationErrors?.filename_prefix ? 'border-red-500/50 bg-red-500/5' : 'border-[var(--glass-border)]'
+                    }`}
+                    value={config.filename_prefix ?? ''}
+                    onChange={(e) => update({ filename_prefix: e.target.value })}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="dest-file-storage" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
+                    {t('destinations.mediaStorage')}<span className="text-red-500 ml-0.5">*</span>
+                  </label>
+                  <SearchableSelect
+                    id="dest-file-storage"
+                    accent="lime"
+                    wrapLabels
+                    maxDropdownWidth={440}
+                    buttonClassName={`p-1.5 ${validationErrors?.storage_id || validationErrors?.path ? '!border-red-500/50 !bg-red-500/5' : ''}`}
+                    value={config.storage_id ? String(config.storage_id) : ''}
+                    onChange={val => {
+                      const sid = val ? Number(val) : null;
+                      const st = storages.find((s: any) => s.id === sid);
+                      const rel = config.relative_path || '';
+                      const full = st?.path ? (rel ? `${st.path.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}` : st.path) : '';
+                      update({ storage_id: sid, path: full });
+                    }}
+                    options={[
+                      { value: '', label: t('sources.selectStorage') },
+                      ...storages.filter((s: any) => s.type === 'media').map((s: any) => ({
+                        value: String(s.id),
+                        label: `${s.name} (${s.path})`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="dest-file-relative-path" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
+                    {config.storage_id ? t('destinations.relativePathFilename') : t('destinations.manualOutputPath', 'Output Path / Prefix')}
+                    <span className="text-red-500 ml-0.5">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    id="dest-file-relative-path"
+                    name="relative_path"
+                    placeholder="e.g. _cloudhub/recordings/feed.mp4"
+                    className={`w-full bg-[var(--input-bg)] border rounded-lg p-1.5 text-xs outline-none placeholder-[var(--text-secondary)]/40 focus:border-brand-lime text-[var(--text-primary)] font-mono ${
+                      validationErrors?.relative_path || validationErrors?.path
+                        ? 'border-red-500/50 focus:border-red-500 bg-red-500/5'
+                        : validationWarnings?.path
+                          ? 'border-amber-500/50 focus:border-amber-500 bg-amber-500/5'
+                          : 'border-[var(--glass-border)]'
+                    }`}
+                    value={config.storage_id ? (config.relative_path || '') : (config.path || config.relative_path || '')}
+                    onChange={e => {
+                      const rel = e.target.value;
+                      if (config.storage_id) {
+                        const st = storages.find((s: any) => s.id === config.storage_id);
+                        const full = st?.path ? (rel ? `${st.path.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}` : st.path) : '';
+                        update({ relative_path: rel, path: full });
+                      } else {
+                        update({ path: rel, relative_path: rel });
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Container & Entity-Specific Recording Settings */}
+            {!isTask ? (
+              <div className="p-3 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="dest-file-container" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.container')}
+                    </label>
+                    <select
+                      id="dest-file-container"
+                      name="container"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)]"
+                      value={activeServiceContainerSpec.value}
+                      onChange={(e) => update({ container: e.target.value })}
+                    >
+                      {serviceContainers.map((c) => (
+                        <option key={c.value} value={c.value}>
+                          {c.label}{c.recommended ? ` (${t('common.recommended', 'Recommended')})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-brand-lime/15 text-brand-lime border border-brand-lime/30">
+                        ✓ {t('destinations.crashSafeBadge', 'Crash-Safe')}
+                      </span>
+                      <span
+                        className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                          activeServiceContainerSpec.browserPlayable
+                            ? 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30'
+                            : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--glass-border)]'
+                        }`}
+                      >
+                        {activeServiceContainerSpec.browserPlayable
+                          ? t('destinations.webPreviewYes', 'Web Preview')
+                          : t('destinations.downloadOnlyBadge', 'Download Only')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.segmentDuration', 'Segment Duration')}
+                    </label>
+                    <div className="flex flex-wrap gap-1 mb-1.5">
+                      {SEGMENT_DURATION_PRESETS.map((p) => (
+                        <button
+                          key={p.seconds}
+                          type="button"
+                          onClick={() => update({ segment_duration_seconds: p.seconds })}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                            segDur === p.seconds
+                              ? 'bg-brand-lime text-black border-brand-lime'
+                              : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--glass-border)]'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="number"
+                      min={60}
+                      max={86400}
+                      className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1 text-xs font-mono text-[var(--text-primary)] outline-none focus:border-brand-lime"
+                      value={segDur}
+                      onChange={(e) => update({ segment_duration_seconds: Math.max(60, Math.min(86400, parseInt(e.target.value || '1800', 10) || 1800)) })}
+                    />
+                    {!isPresetSeg && (
+                      <span className="text-[9px] text-[var(--text-secondary)] block mt-0.5">
+                        {Math.round(segDur / 60)} min
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <label htmlFor="dest-max-segments" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.maxSegmentsRetention', 'Max Kept Segments (FIFO)')}
+                    </label>
+                    <input
+                      id="dest-max-segments"
+                      type="number"
+                      min={0}
+                      max={10000}
+                      className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs font-mono text-[var(--text-primary)] outline-none focus:border-brand-lime"
+                      value={maxSegs}
+                      onChange={(e) => update({ max_segments: Math.max(0, parseInt(e.target.value || '0', 10) || 0) })}
+                    />
+                    <span className="text-[9px] text-[var(--text-secondary)] block mt-1">
+                      {maxSegs === 0
+                        ? t('destinations.maxSegmentsUnlimitedHint', '0 = Keep all segments (rely on Media Cleanup task).')
+                        : t('destinations.maxSegmentsLimitHint', 'Deletes oldest closed segment above {{count}}.', { count: maxSegs })}
+                    </span>
+                  </div>
+                </div>
+
+                {hasVideo && (
+                  <div className="text-[10px] text-[var(--text-secondary)]">
+                    {isVideoCopy
+                      ? t('destinations.copyKeyframeCutHint', 'Video codec is Copy: segments split cleanly on incoming stream keyframes without frame loss.')
+                      : t('destinations.reencodeKeyframeCutHint', 'Re-encoding forces clean keyframes at exact segment boundaries (-force_key_frames).')}
+                  </div>
+                )}
+
+                <div className="text-[11px] font-mono text-brand-lime bg-[var(--bg-card)] px-2.5 py-1.5 rounded-lg border border-brand-lime/25 truncate" title={livePattern}>
+                  {t('destinations.outputPatternPreview', 'Pattern')}: {livePattern}
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] space-y-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="dest-file-container" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.container')}
+                    </label>
+                    <select
+                      id="dest-file-container"
+                      name="container"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)]"
+                      value={activeContainerVal}
+                      onChange={(e) => update({ container: e.target.value })}
+                    >
+                      {taskContainers.map((c) => (
+                        <option key={c.value} value={c.value}>{c.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.outputCollisionMode', 'File Naming / Collision Mode')}
+                    </label>
+                    <div className="flex items-center gap-1.5 bg-[var(--bg-card)] p-1 rounded-lg border border-[var(--glass-border)]">
+                      <button
+                        type="button"
+                        onClick={() => update({ output_collision_mode: 'timestamp' })}
+                        className={`flex-1 py-1 px-2 rounded text-[10px] font-bold uppercase cursor-pointer transition-all ${
+                          effectiveCollision === 'timestamp'
+                            ? 'bg-brand-lime text-black'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {t('destinations.collisionTimestamp', 'Append Timestamp')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => update({ output_collision_mode: 'overwrite' })}
+                        className={`flex-1 py-1 px-2 rounded text-[10px] font-bold uppercase cursor-pointer transition-all ${
+                          effectiveCollision === 'overwrite'
+                            ? 'bg-brand-orange text-black'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {t('destinations.collisionOverwrite', 'Overwrite (-y)')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-[11px] font-mono text-brand-lime bg-[var(--bg-card)] px-2.5 py-1.5 rounded-lg border border-brand-lime/25 truncate" title={livePattern}>
+                  {t('destinations.outputPatternPreview', 'Output')}: {livePattern}
+                </div>
+
+                {showsContinuousTaskWarning && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-amber-400 text-[11px] leading-snug">
+                    ℹ {t('destinations.taskContinuousAntipatternBanner', 'This recurring task appears configured for near-continuous recording. Consider creating a 24/7 Service with Local Recording output instead: it provides crash-safe segmentation and automatic FIFO segment retention.')}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path || validationErrors?.media_folder_id || validationErrors?.filename_prefix) && (
+              <span className="text-[10px] text-red-400 block mt-1">
+                {validationErrors.media_folder_id || validationErrors.filename_prefix || validationErrors.storage_id || validationErrors.relative_path || validationErrors.path}
+              </span>
+            )}
+            {validationWarnings?.path && !(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path) && (
+              <span className="text-[10px] text-amber-400 block mt-1">{validationWarnings.path}</span>
+            )}
+
+            {showMediaFolderPicker && (
+              <MediaPickerModal
+                mode="selectFolder"
+                initialStorageId={config.storage_id ?? null}
+                initialFolderId={config.media_folder_id ?? null}
+                initialFilenamePrefix={config.filename_prefix || ''}
+                container={activeContainerVal}
+                isTask={isTask}
+                collisionMode={effectiveCollision}
+                onClose={() => setShowMediaFolderPicker(false)}
+                onSelectFolder={({ storage, folder, filenamePrefix }) => {
+                  update({
+                    media_source_mode: 'managed',
+                    media_folder_id: folder.id,
+                    storage_id: storage.id,
+                    relative_path: folder.relative_dir,
+                    filename_prefix: filenamePrefix,
+                  });
                 }}
-                options={[
-                  { value: '', label: t('sources.selectStorage') },
-                  ...storages.filter((s: any) => s.type === 'media').map((s: any) => ({
-                    value: String(s.id),
-                    label: `${s.name} (${s.path})`,
-                  })),
-                ]}
               />
-            </div>
-            <div>
-              <label htmlFor="dest-file-relative-path" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
-                {t('destinations.relativePathFilename')}<span className="text-red-500 ml-0.5">*</span>
-              </label>
-              <input
-                type="text"
-                id="dest-file-relative-path"
-                name="relative_path"
-                placeholder="e.g. movies/clip.mp4"
-                className={`w-full bg-[var(--input-bg)] border rounded-lg p-1.5 text-xs outline-none placeholder-[var(--text-secondary)]/40 focus:border-brand-lime text-[var(--text-primary)] ${
-                  validationErrors?.relative_path || validationErrors?.path
-                    ? 'border-red-500/50 focus:border-red-500 bg-red-500/5'
-                    : validationWarnings?.path
-                      ? 'border-amber-500/50 focus:border-amber-500 bg-amber-500/5'
-                      : 'border-[var(--glass-border)]'
-                }`}
-                value={config.relative_path || ''}
-                onChange={e => {
-                  const rel = e.target.value;
-                  const st = storages.find((s: any) => s.id === config.storage_id);
-                  const full = st?.path ? (rel ? `${st.path.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}` : st.path) : '';
-                  update({ relative_path: rel, path: full });
-                }}
-              />
-            </div>
-            <div>
-              <label htmlFor="dest-file-container" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
-                {t('destinations.container')}
-              </label>
-              <select
-                id="dest-file-container"
-                name="container"
-                className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)]"
-                value={config.container || 'mp4'}
-                onChange={e => update({ container: e.target.value })}
-              >
-                {CONTAINERS.map(c => (
-                  <option key={c.value} value={c.value}>{c.label}</option>
-                ))}
-              </select>
-            </div>
+            )}
           </div>
-          {(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path) && (
-            <span className="text-[10px] text-red-400 block mt-1">
-              {validationErrors.storage_id || validationErrors.relative_path || validationErrors.path}
-            </span>
-          )}
-          {validationWarnings?.path && !(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path) && (
-            <span className="text-[10px] text-amber-400 block mt-1">{validationWarnings.path}</span>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {config.type === 'icecast' && (() => {
         const icecastProviders = providers.filter(p => p.service_type === 'icecast_server');

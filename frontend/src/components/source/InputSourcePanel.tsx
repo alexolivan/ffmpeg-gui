@@ -2,6 +2,18 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SystemCapabilities } from '../codec/codecRegistry';
 import { SearchableSelect, type SelectOption } from '../common/SearchableSelect';
+import { MediaLibraryIcon, PlayIcon } from '../Icons';
+import { MediaPickerModal } from '../modals/MediaPickerModal';
+import { MediaPreviewModal } from '../modals/MediaPreviewModal';
+import {
+  estimateCronIntervalSeconds,
+  formatAssetSpecs,
+  formatBytes,
+  formatDurationSec,
+  type MediaAssetItem,
+  type MediaAssetSummary,
+  type MediaPickerKindFilter,
+} from '../../utils/mediaHelpers';
 
 const buildInputProviderOptions = (
   localList: any[],
@@ -45,6 +57,8 @@ export interface InputSourceConfig {
   hwaccel_output_format?: string;
   streamid?: string;
   frames_destination?: string;
+  media_source_mode?: 'managed' | 'manual';
+  media_asset_id?: number | null;
   storage_id?: number | null;
   relative_path?: string;
   provider_service_id?: number | null;
@@ -89,6 +103,9 @@ interface InputSourcePanelProps {
   ffmpegBuildId?: number | null;
   idPrefix?: string;
   storages?: any[];
+  isTask?: boolean;
+  scheduleType?: string;
+  scheduleCron?: string;
 }
 
 const getHubSinkList = (hub: any, key: 'virtual_sinks' | 'remote_sinks'): any[] => {
@@ -144,6 +161,9 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   ffmpegBuildId,
   idPrefix = 'input',
   storages = [],
+  isTask = false,
+  scheduleType = 'manual',
+  scheduleCron = '',
 }) => {
   const { t } = useTranslation();
   const decklinkAvailable = systemCapabilities?.decklink?.available ?? true;
@@ -163,6 +183,9 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   };
 
   const [devices, setDevices] = React.useState<string[]>([]);
+  const [showMediaPicker, setShowMediaPicker] = React.useState(false);
+  const [selectedAssetSummary, setSelectedAssetSummary] = React.useState<MediaAssetSummary | MediaAssetItem | null>(null);
+  const [previewAsset, setPreviewAsset] = React.useState<MediaAssetItem | null>(null);
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [formats, setFormats] = React.useState<{ code: string; description: string }[]>([]);
   const [loadingFormats, setLoadingFormats] = React.useState(false);
@@ -187,6 +210,23 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const [loadingDesktops, setLoadingDesktops] = React.useState(false);
   const [manualDesktopMode, setManualDesktopMode] = React.useState(false);
   const [pairedAlsaDevice, setPairedAlsaDevice] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (config.type !== 'file' || !config.media_asset_id) {
+      setSelectedAssetSummary(null);
+      return;
+    }
+    let active = true;
+    fetch(`/api/media/assets/${config.media_asset_id}/summary`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setSelectedAssetSummary(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [config.type, config.media_asset_id]);
 
   React.useEffect(() => {
     let active = true;
@@ -704,41 +744,203 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
       </select>
 
       {/* ── Type-specific fields ── */}
-      {config.type === 'file' && (
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label htmlFor={`${idPrefix}-storage`} className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">{t('sources.mediaStorage')}</label>
-            <SearchableSelect
-              id={`${idPrefix}-storage`}
-              accent="lime"
-              wrapLabels
-              maxDropdownWidth={440}
-              buttonClassName="p-1.5"
-              value={config.storage_id ? String(config.storage_id) : ''}
-              onChange={val => update({ storage_id: val ? Number(val) : null })}
-              options={[
-                { value: '', label: t('sources.selectStorage') },
-                ...storages.filter((s: any) => s.type === 'media').map((s: any) => ({
-                  value: String(s.id),
-                  label: `${s.name} (${s.path})`,
-                })),
-              ]}
-            />
+      {config.type === 'file' && (() => {
+        const isManagedFile =
+          config.media_source_mode === 'managed' ||
+          (config.media_source_mode !== 'manual' && Boolean(config.media_asset_id));
+
+        const pickerKindFilter: MediaPickerKindFilter = allowedTypes
+          ? (allowedTypes.includes('alsa') && !allowedTypes.includes('desktop')
+              ? 'audio_compatible'
+              : !allowedTypes.includes('alsa')
+                ? 'video_compatible'
+                : 'any')
+          : 'any';
+
+        const cronIntervalSec = isTask && scheduleType === 'recurring'
+          ? estimateCronIntervalSeconds(scheduleCron)
+          : null;
+        const durationExceedsCron = Boolean(
+          cronIntervalSec &&
+          selectedAssetSummary?.duration_sec &&
+          selectedAssetSummary.duration_sec > cronIntervalSec
+        );
+
+        const openPreviewForSelected = async () => {
+          if (!config.media_asset_id) return;
+          try {
+            const res = await fetch(`/api/media/assets/${config.media_asset_id}`);
+            if (res.ok) {
+              const fullAsset: MediaAssetItem = await res.json();
+              setPreviewAsset(fullAsset);
+            }
+          } catch {
+            // Keep silent if forbidden by cross-ref rule
+          }
+        };
+
+        return (
+          <div className="space-y-2.5">
+            {/* Dual Mode Selector: Media Manager vs Manual Path */}
+            <div className="flex items-center gap-1.5 bg-[var(--input-bg)] p-1 rounded-lg border border-[var(--glass-border)] w-fit">
+              <button
+                type="button"
+                onClick={() => update({ media_source_mode: 'managed' })}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                  isManagedFile
+                    ? 'bg-brand-lime text-black shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('sources.mediaManagerMode', 'Media Manager')}
+              </button>
+              <button
+                type="button"
+                onClick={() => update({ media_source_mode: 'manual', media_asset_id: null })}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                  !isManagedFile
+                    ? 'bg-brand-lime text-black shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('sources.manualPathMode', 'Manual Path')}
+              </button>
+            </div>
+
+            {isManagedFile ? (
+              <div className="p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0 space-y-0.5">
+                  {config.media_asset_id ? (
+                    <>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <MediaLibraryIcon size={14} className="text-brand-lime shrink-0" />
+                        <strong className="text-xs font-bold text-[var(--text-primary)] truncate">
+                          {selectedAssetSummary?.filename || config.relative_path || `#${config.media_asset_id}`}
+                        </strong>
+                        {selectedAssetSummary?.status === 'missing' && (
+                          <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
+                            {t('media.statusMissing', 'Missing')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
+                        {selectedAssetSummary
+                          ? `${formatAssetSpecs(selectedAssetSummary)} · ${formatBytes(selectedAssetSummary.size_bytes)}`
+                          : config.relative_path || t('common.loading', 'Loading...')}
+                      </div>
+                    </>
+                  ) : (
+                    <span className="text-xs text-[var(--text-secondary)]">
+                      {t('sources.noMediaAssetSelected', 'No media file selected from Media Manager yet.')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {config.media_asset_id && selectedAssetSummary && ('can_preview' in selectedAssetSummary ? selectedAssetSummary.can_preview : true) && (
+                    <button
+                      type="button"
+                      onClick={() => void openPreviewForSelected()}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] text-xs text-[var(--text-primary)] hover:border-brand-lime/40 cursor-pointer flex items-center gap-1"
+                    >
+                      <PlayIcon size={12} />
+                      <span>{t('media.previewBtn', 'Inspect')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowMediaPicker(true)}
+                    className="px-3 py-1.5 rounded-lg bg-brand-lime/15 hover:bg-brand-lime/25 text-brand-lime border border-brand-lime/40 text-xs font-bold cursor-pointer"
+                  >
+                    {t('sources.browseMediaManager', 'Browse Media Manager')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor={`${idPrefix}-storage`} className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">{t('sources.mediaStorage')}</label>
+                  <SearchableSelect
+                    id={`${idPrefix}-storage`}
+                    accent="lime"
+                    wrapLabels
+                    maxDropdownWidth={440}
+                    buttonClassName="p-1.5"
+                    value={config.storage_id ? String(config.storage_id) : ''}
+                    onChange={val => update({ storage_id: val ? Number(val) : null })}
+                    options={[
+                      { value: '', label: t('sources.selectStorage') },
+                      ...storages.filter((s: any) => s.type === 'media').map((s: any) => ({
+                        value: String(s.id),
+                        label: `${s.name} (${s.path})`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`${idPrefix}-relative-path`} className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
+                    {config.storage_id ? t('sources.relativePath') : t('sources.manualFilePath', 'File Path / Relative Path')}
+                  </label>
+                  <input
+                    type="text"
+                    id={`${idPrefix}-relative-path`}
+                    name="relative_path"
+                    placeholder={config.storage_id ? 'e.g. movies/clip.mp4' : '/path/to/clip.mp4'}
+                    className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime font-mono"
+                    value={config.storage_id ? (config.relative_path || '') : (config.path || config.relative_path || '')}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (config.storage_id) {
+                        update({ relative_path: val });
+                      } else {
+                        update({ path: val, relative_path: val });
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* File Input Semantics Info + Cron Overlap Warning */}
+            <div className="text-[10px] text-[var(--text-secondary)] bg-[var(--input-bg)] px-2.5 py-1.5 rounded-lg border border-[var(--glass-border)]">
+              {isTask
+                ? t('sources.taskFileSingleHint', 'Scheduled Task: file plays once without looping; overlapping parallel runs are prevented automatically.')
+                : t('sources.serviceFileLoopHint', '24/7 Service: file plays in an infinite real-time loop (-stream_loop -1 -re).')}
+            </div>
+
+            {durationExceedsCron && cronIntervalSec && selectedAssetSummary?.duration_sec && (
+              <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-amber-400 text-[11px] leading-snug">
+                ⚠ {t('sources.taskDurationCronWarning', 'File duration ({{fileDur}}) exceeds the cron interval (~{{cronSec}}s). Overlapping triggers will be skipped cleanly by the Scheduler while an execution is still running.', {
+                  fileDur: formatDurationSec(selectedAssetSummary.duration_sec),
+                  cronSec: cronIntervalSec,
+                })}
+              </div>
+            )}
+
+            {showMediaPicker && (
+              <MediaPickerModal
+                mode="selectAsset"
+                kindFilter={pickerKindFilter}
+                initialStorageId={config.storage_id ?? null}
+                onClose={() => setShowMediaPicker(false)}
+                onSelectAsset={(asset) => {
+                  setSelectedAssetSummary(asset);
+                  update({
+                    media_source_mode: 'managed',
+                    media_asset_id: asset.id,
+                    storage_id: asset.storage_id,
+                    relative_path: asset.relative_path,
+                  });
+                }}
+              />
+            )}
+
+            {previewAsset && (
+              <MediaPreviewModal API="" asset={previewAsset} onClose={() => setPreviewAsset(null)} />
+            )}
           </div>
-          <div>
-            <label htmlFor={`${idPrefix}-relative-path`} className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">{t('sources.relativePath')}</label>
-            <input
-              type="text"
-              id={`${idPrefix}-relative-path`}
-              name="relative_path"
-              placeholder="e.g. movies/clip.mp4"
-              className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime font-mono"
-              value={config.relative_path || ''}
-              onChange={e => update({ relative_path: e.target.value })}
-            />
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ── Virtual Desktop (x11grab) Input Panel ── */}
       {config.type === 'desktop' && (() => {

@@ -5971,6 +5971,8 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
             sanitize_process_config_data(input_cfg, filter_cfg or {})
         if output_cfg is not None:
             sanitize_output_config_data(output_cfg)
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(db, ctx, input_cfg, output_cfg, filter_cfg)
 
     proc_cfg = dict(proc_in.config) if proc_in.config is not None else {}
     if proc_in.signal_watchdog is not None:
@@ -6165,9 +6167,23 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
         output_cfg = copy.deepcopy(proc_in.output_config) if proc_in.output_config is not None else copy.deepcopy(db_proc.output_config)
         if output_cfg:
             sanitize_output_config_data(output_cfg)
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(db, ctx, input_cfg, output_cfg, filter_cfg)
+        if input_cfg is not None:
+            db_proc.input_config = input_cfg
+            try:
+                flag_modified(db_proc, "input_config")
+            except Exception:
+                pass
+        if filter_cfg is not None:
+            db_proc.filter_config = filter_cfg
+            try:
+                flag_modified(db_proc, "filter_config")
+            except Exception:
+                pass
         check_media_process_port_conflicts(input_cfg, output_cfg)
 
-        if proc_in.output_config is not None:
+        if proc_in.output_config is not None or (isinstance(output_cfg, dict) and output_cfg.get("type") == "file"):
             db_proc.output_config = output_cfg
             try:
                 flag_modified(db_proc, "output_config")
@@ -7626,10 +7642,20 @@ def create_service(svc_in: ServiceCreate, request: Request, db: Session = Depend
     ctx = AuthzContext.from_request(request)
     if not ctx.can_create_service(svc_in.service_type):
         raise HTTPException(status_code=403, detail=f"Insufficient permissions to create '{svc_in.service_type}' services")
+    svc_cfg = copy.deepcopy(svc_in.config) if isinstance(svc_in.config, dict) else svc_in.config
+    if svc_in.service_type == "ffmpeg_stream" and isinstance(svc_cfg, dict):
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(
+            db,
+            ctx,
+            svc_cfg.get("input_config"),
+            svc_cfg.get("output_config"),
+            svc_cfg.get("filter_config"),
+        )
     svc = MediaProcess(
         name=svc_in.name,
         service_type=svc_in.service_type,
-        config=svc_in.config,
+        config=svc_cfg,
         is_active=svc_in.is_active,
         alias=svc_in.alias,
         is_shared_with_peers=bool(svc_in.is_shared_with_peers) if svc_in.is_shared_with_peers is not None else False,
@@ -7703,7 +7729,17 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
     if svc_in.service_type is not None:
         svc.service_type = svc_in.service_type
     if svc_in.config is not None:
-        svc.config = svc_in.config
+        svc_cfg = copy.deepcopy(svc_in.config) if isinstance(svc_in.config, dict) else svc_in.config
+        if svc.service_type == "ffmpeg_stream" and isinstance(svc_cfg, dict):
+            from core.media_manager import validate_and_sync_media_io_config
+            validate_and_sync_media_io_config(
+                db,
+                ctx,
+                svc_cfg.get("input_config"),
+                svc_cfg.get("output_config"),
+                svc_cfg.get("filter_config"),
+            )
+        svc.config = svc_cfg
         from sqlalchemy.orm.attributes import flag_modified
         flag_modified(svc, 'config')
     if svc_in.is_active is not None:
@@ -8487,7 +8523,8 @@ def create_task(payload: ScheduledTaskCreate, request: Request, db: Session = De
         sanitize_output_config_data(output_cfg)
 
     cmd_val = payload.command
-    in_cfg = payload.input_config or {}
+    in_cfg = copy.deepcopy(payload.input_config) if payload.input_config is not None else {}
+    filter_cfg_task = copy.deepcopy(payload.filter_config) if payload.filter_config is not None else None
     if cmd_val == "system://service_restart" or in_cfg.get("type") == "service_restart":
         cmd_val = "system://service_restart"
         t_mode = in_cfg.get("target_mode") or "selected"
@@ -8525,15 +8562,19 @@ def create_task(payload: ScheduledTaskCreate, request: Request, db: Session = De
                 status_code=403,
                 detail="Insufficient permissions to schedule Forge builds",
             )
+    else:
+        ctx = AuthzContext.from_request(request)
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(db, ctx, in_cfg, output_cfg, filter_cfg_task)
 
     db_task = ScheduledTask(
         name=payload.name,
         command=cmd_val,
         is_active=is_active_val,
-        input_config=payload.input_config,
+        input_config=in_cfg if payload.input_config is not None else None,
         output_config=output_cfg,
         codec_config=payload.codec_config or {},
-        filter_config=payload.filter_config,
+        filter_config=filter_cfg_task,
         ffmpeg_build_id=payload.ffmpeg_build_id,
         schedule_type=payload.schedule_type,
         schedule_cron=payload.schedule_cron,
@@ -8973,6 +9014,19 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
             )
         if not task.command:
             task.command = "system://forge_build"
+    elif (not effective_cmd or not str(effective_cmd).startswith("system://")) and (
+        'input_config' in update_data or 'output_config' in update_data or 'filter_config' in update_data
+    ):
+        eff_out_cfg = update_data.get('output_config', task.output_config)
+        eff_flt_cfg = update_data.get('filter_config', task.filter_config)
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(db, ctx, in_cfg, eff_out_cfg, eff_flt_cfg)
+        if 'input_config' in update_data:
+            update_data['input_config'] = in_cfg
+        if 'output_config' in update_data:
+            update_data['output_config'] = eff_out_cfg
+        if 'filter_config' in update_data:
+            update_data['filter_config'] = eff_flt_cfg
     
     try:
         if 'schedule_datetime' in update_data:

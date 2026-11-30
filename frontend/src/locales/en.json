@@ -72,7 +72,9 @@
     "aliasOptional": "Custom Alias (Optional)",
     "aliasTooLong": "Alias cannot exceed 12 characters",
     "aliasInvalidChars": "Only letters, numbers, spaces, hyphens (-), and underscores (_) allowed",
-    "aliasRequired": "Alias is required (max 12 characters)"
+    "aliasRequired": "Alias is required (max 12 characters)",
+    "recommended": "Recommended",
+    "select": "Select"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -628,7 +630,6 @@
       "backup": "Backup & Restore",
       "audit": "Audit Log"
     },
-
     "alsa": {
       "title": "ALSA MIXER",
       "subtitle": "Broadcast 4-Quadrant Signal Routing & Gain Control",
@@ -1012,7 +1013,6 @@
       "col_changes": "Details & Semantic Diffs",
       "pagination_summary": "Showing {{start}}-{{end}} of {{total}} events"
     },
-
     "decklink": {
       "title": "BLACKMAGIC DECKLINK HARDWARE CONTROL",
       "subtitle": "Headless SDI/HDMI connector mapping, live signal telemetry, and firmware management",
@@ -1709,7 +1709,15 @@
     "hlsMediaMtxHub": "MediaMTX Hub Integration",
     "enableRtmps": "Encrypted RTMPS Pull (TLS)",
     "enableHttpsIcecast": "Secure HTTPS Pull (TLS)",
-    "enableHttpsHls": "Encrypted HTTPS HLS Pull (TLS)"
+    "enableHttpsHls": "Encrypted HTTPS HLS Pull (TLS)",
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Manual Path",
+    "noMediaAssetSelected": "No media file selected from Media Manager yet.",
+    "browseMediaManager": "Browse Media Manager",
+    "manualFilePath": "File Path / Relative Path",
+    "taskFileSingleHint": "Scheduled Task: file plays once without looping; overlapping parallel runs are prevented automatically.",
+    "serviceFileLoopHint": "24/7 Service: file plays in an infinite real-time loop (-stream_loop -1 -re).",
+    "taskDurationCronWarning": "File duration ({{fileDur}}) exceeds the cron interval (~{{cronSec}}s). Overlapping triggers will be skipped cleanly by the Scheduler while an execution is still running."
   },
   "destinations": {
     "destination": "Destination",
@@ -1919,7 +1927,32 @@
       "transport": "Transport Protocol",
       "transportTcpRecommended": "TCP (Recommended - Low Jitter)",
       "transportUdp": "UDP"
-    }
+    },
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Manual Path",
+    "taskOutputBadge": "Task Output (Bounded)",
+    "serviceRecordingBadge": "24/7 Segmented Recorder",
+    "targetFolderLabel": "Target Media Folder",
+    "noFolderSelected": "Select a writable folder...",
+    "selectFolderBtn": "Select Folder",
+    "filenamePrefix": "Filename Prefix",
+    "manualOutputPath": "Output Path / Prefix",
+    "crashSafeBadge": "Crash-Safe",
+    "webPreviewYes": "Web Preview",
+    "downloadOnlyBadge": "Download Only",
+    "segmentDuration": "Segment Duration",
+    "maxSegmentsRetention": "Max Kept Segments (FIFO)",
+    "maxSegmentsUnlimitedHint": "0 = Keep all segments (rely on Media Cleanup task).",
+    "maxSegmentsLimitHint": "Deletes oldest closed segment above {{count}}.",
+    "copyKeyframeCutHint": "Video codec is Copy: segments split cleanly on incoming stream keyframes without frame loss.",
+    "reencodeKeyframeCutHint": "Re-encoding forces clean keyframes at exact segment boundaries (-force_key_frames).",
+    "outputPatternPreview": "Pattern",
+    "outputCollisionMode": "File Naming / Collision Mode",
+    "collisionTimestamp": "Append Timestamp",
+    "collisionOverwrite": "Overwrite (-y)",
+    "taskContinuousAntipatternBanner": "This recurring task appears configured for near-continuous recording. Consider creating a 24/7 Service with Local Recording output instead: it provides crash-safe segmentation and automatic FIFO segment retention.",
+    "mediaFolderRequired": "Target media folder is required",
+    "filenamePrefixRequired": "Filename prefix is required"
   },
   "filters": {
     "filtersNotAvailable": "Filters are only available when video or audio streams are enabled.",
@@ -2033,8 +2066,17 @@
       "realtimeOff": "Always OFF",
       "realtimeLiveWarning": "Manually enabled on a live source (NDI/SRT/DeckLink/ALSA). Throttling external live clocks with -re can cause dropped frames or A/V drift.",
       "realtimeResetAuto": "Reset to Auto",
-      "threadQueueFfmpeg9Note": "FFmpeg 9+ removed -thread_queue_size for inputs; this value is ignored automatically for FFmpeg 9+ builds."
-    }
+      "threadQueueFfmpeg9Note": "FFmpeg 9+ removed -thread_queue_size for inputs; this value is ignored automatically for FFmpeg 9+ builds.",
+      "streamLoopPolicyTitle": "Input File Loop Policy",
+      "streamLoopTaskDesc": "Tasks execute files once without looping.",
+      "streamLoopServiceDesc": "24/7 Services always loop file inputs continuously in real time.",
+      "loopOffBadge": "1× No Loop",
+      "loopInfiniteBadge": "∞ Always Loop"
+    },
+    "mediaManagerMode": "Media Manager",
+    "manualPathMode": "Manual Path",
+    "noOverlayImageSelected": "No overlay image selected",
+    "browseOverlayImages": "Browse Images"
   },
   "codecs": {
     "videoCodecOutput": "Video Codec (Output)",
@@ -2503,6 +2545,15 @@
     "lockedMoveHint": "Rename/move is disabled while this file is recording, ingesting, or used by a running service.",
     "filenameLabel": "Filename",
     "filenameRequired": "Filename is required.",
-    "destinationFolderLabel": "Folder"
+    "destinationFolderLabel": "Folder",
+    "pickerSelectAssetTitle": "Select Media File",
+    "pickerSelectFolderTitle": "Select Target Media Folder",
+    "pickerAssetHint": "Choose an indexed asset or upload directly to an authorized folder.",
+    "pickerFolderHint": "Only writable folders are shown. Create a subfolder on the fly if needed.",
+    "pickerNoWritableFolders": "No authorized folders available in this storage.",
+    "pickerUploadHere": "Upload Here",
+    "pickerNoCompatibleAssets": "No compatible media assets found in this folder.",
+    "pickerSelectedFolderLabel": "Target Folder",
+    "pickerUseFolder": "Use This Folder"
   }
 }

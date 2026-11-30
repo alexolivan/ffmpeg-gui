@@ -458,6 +458,52 @@ def get_media_asset(asset_id: int, request: Request, db: Session = Depends(get_d
     return serialize_asset(asset, folder=folder, used_by=refs)
 
 
+@router.get("/assets/{asset_id}/summary")
+def get_media_asset_summary(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    """Return safe ffprobe summary for an asset readable directly or referenced by a visible service/task."""
+    from core.authz import has_min_level
+
+    ctx = AuthzContext.from_request(request)
+    asset = db.query(MediaAsset).filter(MediaAsset.id == asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Media asset not found")
+    folder = db.query(MediaFolder).filter(MediaFolder.id == asset.folder_id).first()
+    if not folder:
+        raise HTTPException(status_code=404, detail="Asset folder not found")
+    storage = _get_media_storage_or_404(db, asset.storage_id)
+
+    can_read_folder = can_folder_action(ctx, folder, "read")
+    if not can_read_folder:
+        refs = find_asset_references(db, asset, storage_path=storage.path)
+        has_ref_access = any(
+            (r["entity_type"] == "service" and has_min_level(ctx.service_level(db, int(r["id"])), "monitor"))
+            or (r["entity_type"] == "task" and has_min_level(ctx.task_level(int(r["id"]), db=db), "monitor"))
+            for r in refs
+        )
+        if not has_ref_access:
+            raise HTTPException(status_code=403, detail="Insufficient permissions to view media asset summary")
+
+    return {
+        "id": asset.id,
+        "storage_id": asset.storage_id,
+        "folder_id": asset.folder_id,
+        "relative_path": asset.relative_path,
+        "filename": asset.filename,
+        "media_kind": asset.media_kind,
+        "status": asset.status,
+        "size_bytes": asset.size_bytes,
+        "duration_sec": asset.duration_sec,
+        "width": asset.width,
+        "height": asset.height,
+        "fps": asset.fps,
+        "video_codec": asset.video_codec,
+        "audio_codec": asset.audio_codec,
+        "has_alpha": bool(asset.has_alpha),
+        "browser_playable": bool(asset.browser_playable),
+        "can_preview": can_read_folder,
+    }
+
+
 @router.patch("/assets/{asset_id}")
 def update_media_asset(
     asset_id: int,

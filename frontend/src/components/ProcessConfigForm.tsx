@@ -289,19 +289,31 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
         errors.icecast_mount = 'Icecast mountpoint is required';
       }
     } else if (out.type === 'file') {
-      const hasStorage = Boolean(out.storage_id);
-      const fPath = (out.path || '').trim();
-      if (hasStorage) {
-        if (!(out.relative_path || '').trim()) {
-          errors.relative_path = 'Relative file path is required';
+      const isManagedOut =
+        out.media_source_mode === 'managed' ||
+        (out.media_source_mode !== 'manual' && Boolean(out.media_folder_id));
+      if (isManagedOut) {
+        if (!out.media_folder_id) {
+          errors.media_folder_id = t('destinations.mediaFolderRequired', 'Target media folder is required');
+        }
+        if (out.filename_prefix !== undefined && !String(out.filename_prefix).trim()) {
+          errors.filename_prefix = t('destinations.filenamePrefixRequired', 'Filename prefix is required');
         }
       } else {
-        if (!fPath) {
-          errors.path = 'Output file path is required';
+        const hasStorage = Boolean(out.storage_id);
+        const fPath = (out.path || '').trim();
+        if (hasStorage) {
+          if (!(out.relative_path || '').trim()) {
+            errors.relative_path = 'Relative file path is required';
+          }
         } else {
-          const collision = checkFilePathCollision(fPath);
-          if (collision) {
-            warnings.path = `Output file path collision: already in use by active configuration "${collision.name}"`;
+          if (!fPath) {
+            errors.path = 'Output file path is required';
+          } else {
+            const collision = checkFilePathCollision(fPath);
+            if (collision) {
+              warnings.path = `Output file path collision: already in use by active configuration "${collision.name}"`;
+            }
           }
         }
       }
@@ -1653,6 +1665,9 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 ffmpegBuildId={config.ffmpeg_build_id}
                 idPrefix="input1"
                 storages={storages}
+                isTask={isTask}
+                scheduleType={config.schedule_type}
+                scheduleCron={config.schedule_cron}
               />
             </div>
 
@@ -1691,6 +1706,9 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   ffmpegBuildId={config.ffmpeg_build_id}
                   idPrefix="input2"
                   storages={storages}
+                  isTask={isTask}
+                  scheduleType={config.schedule_type}
+                  scheduleCron={config.schedule_cron}
                 />
               </div>
             )}
@@ -1827,6 +1845,10 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 }}
                 currentProcessId={initialConfig?.id}
                 isTask={isTask}
+                scheduleType={config.schedule_type}
+                scheduleCron={config.schedule_cron}
+                durationType={config.duration_type}
+                durationSeconds={config.duration_seconds}
               />
             </div>
           </div>
@@ -1913,6 +1935,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
               <AdvancedFlagsFormSection
                 inputType={config.input1.type}
                 outputType={config.output.type}
+                isTask={isTask}
                 realtime={config.filters.advanced.realtime}
                 stream_loop={config.filters.advanced.stream_loop}
                 threads={config.filters.advanced.threads}

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { OverlayCanvasPreview } from './OverlayCanvasPreview';
 import { SearchableSelect } from '../common/SearchableSelect';
+import { MediaPickerModal } from '../modals/MediaPickerModal';
 import {
   generateAnchorExpressions,
   parseAnchorFromExpressions,
@@ -15,6 +16,8 @@ export interface OverlayItem {
   color?: string;
   text?: string;
   path?: string;
+  media_source_mode?: 'managed' | 'manual';
+  media_asset_id?: number | null;
   storage_id?: number | null;
   relative_path?: string;
   x: string;
@@ -119,6 +122,7 @@ export const FiltersFormSection: React.FC<FiltersFormSectionProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<'video' | 'audio' | 'overlays'>(hasVideo ? 'video' : 'audio');
   const [customModes, setCustomModes] = useState<Record<string, boolean>>({});
   const [expandedOverlayId, setExpandedOverlayId] = useState<string | null>('');
+  const [imagePickerOverlayIdx, setImagePickerOverlayIdx] = useState<number | null>(null);
 
   const anchorGridPresets: { id: AnchorPreset; symbol: string; label: string }[] = [
     { id: 'top-left', symbol: '↖', label: t('filters.anchorTopLeft') },
@@ -1361,78 +1365,158 @@ export const FiltersFormSection: React.FC<FiltersFormSectionProps> = ({
                               </div>
                             ) : (
                               /* Image Overlay Parameters */
-                              <div className="space-y-3">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                  <div>
-                                    <label className="text-[9px] uppercase font-bold text-text-secondary block mb-1">
-                                      {t('filters.mediaStorageSelector')}
-                                    </label>
-                                    <SearchableSelect
-                                      accent="lime"
-                                      wrapLabels
-                                      maxDropdownWidth={440}
-                                      disabled={isVideoCopy}
-                                      value={overlay.storage_id ? String(overlay.storage_id) : ''}
-                                      onChange={(val) =>
-                                        updateOverlayItem(idx, {
-                                          storage_id: val ? Number(val) : null,
-                                        })
-                                      }
-                                      options={[
-                                        { value: '', label: t('filters.selectMediaStorage') },
-                                        ...storages
-                                          .filter((s: any) => s.type === 'media')
-                                          .map((s: any) => ({
-                                            value: String(s.id),
-                                            label: `${s.name} (${s.path})`,
-                                          })),
-                                      ]}
-                                    />
-                                  </div>
+                              (() => {
+                                const isManagedOverlay =
+                                  overlay.media_source_mode === 'managed' ||
+                                  (overlay.media_source_mode !== 'manual' && Boolean(overlay.media_asset_id));
 
-                                  <div>
-                                    <label className="text-[9px] uppercase font-bold text-text-secondary block mb-1">
-                                      {t('filters.relativePath')}
-                                    </label>
-                                    <input
-                                      type="text"
-                                      placeholder="e.g. logos/watermark.png"
-                                      className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none font-mono focus:border-brand-lime text-[var(--text-primary)] disabled:opacity-35"
-                                      value={overlay.relative_path || ''}
-                                      onChange={(e) => updateOverlayItem(idx, { relative_path: e.target.value })}
-                                      disabled={isVideoCopy}
-                                    />
-                                  </div>
-                                </div>
-
-                                {/* Canvas Badge Accent Color Selector */}
-                                <div className="bg-[var(--input-bg)] p-2.5 rounded-lg border border-[var(--glass-border)] space-y-1.5">
-                                  <label className="text-[9px] uppercase font-bold text-text-secondary block">
-                                    {t('filters.canvasBadgeAccentColor')}
-                                  </label>
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    {LAYER_COLOR_PRESETS.map((preset) => (
+                                return (
+                                  <div className="space-y-3">
+                                    {/* Dual Mode Toggle */}
+                                    <div className="flex items-center gap-1.5 bg-[var(--input-bg)] p-1 rounded-lg border border-[var(--glass-border)] w-fit">
                                       <button
-                                        key={preset.hex}
                                         type="button"
                                         disabled={isVideoCopy}
-                                        onClick={() => updateOverlayItem(idx, { color: preset.hex })}
-                                        className={`px-2 py-1 rounded-md text-[9.5px] font-mono font-bold transition-all flex items-center gap-1.5 border cursor-pointer ${
-                                          (overlay.color || (overlay.type === 'text' ? '#a3e635' : '#22d3ee')) === preset.hex
-                                            ? 'border-brand-lime text-brand-lime bg-brand-lime/15 shadow-sm scale-105'
-                                            : 'border-[var(--glass-border)] text-[var(--text-primary)] hover:border-brand-lime/40 bg-[var(--input-bg)]'
+                                        onClick={() => updateOverlayItem(idx, { media_source_mode: 'managed' })}
+                                        className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                                          isManagedOverlay
+                                            ? 'bg-brand-lime text-black shadow-sm'
+                                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                                         }`}
                                       >
-                                        <span
-                                          className="w-2.5 h-2.5 rounded-full border border-white/20 shadow-sm"
-                                          style={{ backgroundColor: preset.hex }}
-                                        />
-                                        {preset.name}
+                                        {t('filters.mediaManagerMode', 'Media Manager')}
                                       </button>
-                                    ))}
+                                      <button
+                                        type="button"
+                                        disabled={isVideoCopy}
+                                        onClick={() => updateOverlayItem(idx, { media_source_mode: 'manual', media_asset_id: null })}
+                                        className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                                          !isManagedOverlay
+                                            ? 'bg-brand-lime text-black shadow-sm'
+                                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                        }`}
+                                      >
+                                        {t('filters.manualPathMode', 'Manual Path')}
+                                      </button>
+                                    </div>
+
+                                    {isManagedOverlay ? (
+                                      <div className="p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          {overlay.media_asset_id && (
+                                            <div
+                                              className="w-10 h-10 rounded-lg border border-[var(--glass-border)] overflow-hidden shrink-0 flex items-center justify-center"
+                                              style={{
+                                                backgroundImage:
+                                                  'linear-gradient(45deg, rgba(128,128,128,0.22) 25%, transparent 25%), linear-gradient(-45deg, rgba(128,128,128,0.22) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(128,128,128,0.22) 75%), linear-gradient(-45deg, transparent 75%, rgba(128,128,128,0.22) 75%)',
+                                                backgroundSize: '10px 10px',
+                                                backgroundPosition: '0 0, 0 5px, 5px -5px, -5px 0',
+                                              }}
+                                            >
+                                              <img
+                                                src={`/api/media/assets/${overlay.media_asset_id}/stream`}
+                                                alt={overlay.relative_path || 'overlay'}
+                                                className="max-w-full max-h-full object-contain"
+                                              />
+                                            </div>
+                                          )}
+                                          <div className="min-w-0">
+                                            <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                                              {overlay.media_asset_id
+                                                ? (overlay.relative_path || `#${overlay.media_asset_id}`)
+                                                : t('filters.noOverlayImageSelected', 'No overlay image selected')}
+                                            </div>
+                                            {overlay.storage_id && (
+                                              <div className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
+                                                Storage #{overlay.storage_id}
+                                              </div>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          disabled={isVideoCopy}
+                                          onClick={() => setImagePickerOverlayIdx(idx)}
+                                          className="px-3 py-1.5 rounded-lg bg-brand-lime/15 hover:bg-brand-lime/25 text-brand-lime border border-brand-lime/40 text-xs font-bold cursor-pointer disabled:opacity-35 shrink-0"
+                                        >
+                                          {t('filters.browseOverlayImages', 'Browse Images')}
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        <div>
+                                          <label className="text-[9px] uppercase font-bold text-text-secondary block mb-1">
+                                            {t('filters.mediaStorageSelector')}
+                                          </label>
+                                          <SearchableSelect
+                                            accent="lime"
+                                            wrapLabels
+                                            maxDropdownWidth={440}
+                                            disabled={isVideoCopy}
+                                            value={overlay.storage_id ? String(overlay.storage_id) : ''}
+                                            onChange={(val) =>
+                                              updateOverlayItem(idx, {
+                                                storage_id: val ? Number(val) : null,
+                                              })
+                                            }
+                                            options={[
+                                              { value: '', label: t('filters.selectMediaStorage') },
+                                              ...storages
+                                                .filter((s: any) => s.type === 'media')
+                                                .map((s: any) => ({
+                                                  value: String(s.id),
+                                                  label: `${s.name} (${s.path})`,
+                                                })),
+                                            ]}
+                                          />
+                                        </div>
+
+                                        <div>
+                                          <label className="text-[9px] uppercase font-bold text-text-secondary block mb-1">
+                                            {t('filters.relativePath')}
+                                          </label>
+                                          <input
+                                            type="text"
+                                            placeholder="e.g. logos/watermark.png"
+                                            className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none font-mono focus:border-brand-lime text-[var(--text-primary)] disabled:opacity-35"
+                                            value={overlay.relative_path || ''}
+                                            onChange={(e) => updateOverlayItem(idx, { relative_path: e.target.value })}
+                                            disabled={isVideoCopy}
+                                          />
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {/* Canvas Badge Accent Color Selector */}
+                                    <div className="bg-[var(--input-bg)] p-2.5 rounded-lg border border-[var(--glass-border)] space-y-1.5">
+                                      <label className="text-[9px] uppercase font-bold text-text-secondary block">
+                                        {t('filters.canvasBadgeAccentColor')}
+                                      </label>
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        {LAYER_COLOR_PRESETS.map((preset) => (
+                                          <button
+                                            key={preset.hex}
+                                            type="button"
+                                            disabled={isVideoCopy}
+                                            onClick={() => updateOverlayItem(idx, { color: preset.hex })}
+                                            className={`px-2 py-1 rounded-md text-[9.5px] font-mono font-bold transition-all flex items-center gap-1.5 border cursor-pointer ${
+                                              (overlay.color || (overlay.type === 'text' ? '#a3e635' : '#22d3ee')) === preset.hex
+                                                ? 'border-brand-lime text-brand-lime bg-brand-lime/15 shadow-sm scale-105'
+                                                : 'border-[var(--glass-border)] text-[var(--text-primary)] hover:border-brand-lime/40 bg-[var(--input-bg)]'
+                                            }`}
+                                          >
+                                            <span
+                                              className="w-2.5 h-2.5 rounded-full border border-white/20 shadow-sm"
+                                              style={{ backgroundColor: preset.hex }}
+                                            />
+                                            {preset.name}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
                                   </div>
-                                </div>
-                              </div>
+                                );
+                              })()
                             )}
 
                             {/* Position Positioning Section */}
@@ -1615,6 +1699,24 @@ export const FiltersFormSection: React.FC<FiltersFormSectionProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {imagePickerOverlayIdx !== null && (
+        <MediaPickerModal
+          mode="selectAsset"
+          kindFilter="image"
+          initialStorageId={overlays[imagePickerOverlayIdx]?.storage_id ?? null}
+          onClose={() => setImagePickerOverlayIdx(null)}
+          onSelectAsset={(asset) => {
+            updateOverlayItem(imagePickerOverlayIdx, {
+              media_source_mode: 'managed',
+              media_asset_id: asset.id,
+              storage_id: asset.storage_id,
+              relative_path: asset.relative_path,
+            });
+            setImagePickerOverlayIdx(null);
+          }}
+        />
       )}
     </div>
   );

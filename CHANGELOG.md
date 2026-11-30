@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.82.0] - 2026-11-30
+
+### Added
+- **Media Manager Phase 2 — File I/O Integration, Segmented 24/7 Recording & Overlays (`media_recording.py`, `media_manager.py`, `media_routes.py`, `authz.py`)**:
+  - Added `backend/core/media_recording.py` with `SEGMENT_CONTAINER_SPECS`, crash-safe segmented Service recording (`mp4_frag`, `mkv`, `mpegts`, audio-only `mka`, `mp3`, `ogg`, `flac`, `aac`), `ServiceSegmentWatcher` polling FFmpeg's `segment_list` CSV to ingest closed segments in real time and enforce FIFO `max_segments` retention, plus `upsert_and_ingest_media_file` for Task outputs.
+  - Added `GET /api/media/assets/{asset_id}/summary` and `validate_and_sync_media_io_config` in `media_manager.py` + CRUD endpoints in `main.py` (`create_process`, `update_process`, `create_service`, `update_service`, `create_task`, `update_task`) enforcing CloudHub manual-path confinement to `Storage(type='media')` and asset reference tracking.
+- **Media Picker & Dual-Mode Config UI (`MediaPickerModal.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `FiltersFormSection.tsx`, `AdvancedFlagsFormSection.tsx`, `ProcessConfigForm.tsx`, `mediaHelpers.ts`)**:
+  - Added `MediaPickerModal` (`selectAsset` and `selectFolder` modes) and dual `Media Manager | Manual Path` selectors across File Inputs, File Outputs, and Image Overlay Filters (with checkerboard alpha preview and `kindFilter="image"`).
+  - Added Service 24/7 segmented recording controls (video/audio crash-safe container selector, segment duration presets, `max_segments` retention, stream-copy keyframe note, live pattern preview) and Task `timestamp` / `overwrite` collision toggle, plus `en`/`es`/`ca` i18n keys (`2395` parity).
+
+### Changed
+- **Service vs Task File I/O Semantics & Scheduler Overlap Guard (`ffmpeg_builder.py`, `process_manager.py`, `task_manager.py`, `scheduler.py`)**:
+  - 24/7 Services automatically loop file inputs (`-stream_loop -1 -re`) and write crash-safe `-f segment` outputs guarded by `ServiceSegmentWatcher` lifecycle hooks in `ProcessManager`.
+  - Scheduled/One-off Tasks execute file inputs as single-pass (applying `-re` only when writing to live streaming outputs), generate timestamped or overwritten outputs ingested via `MediaIngestor` on completion, and skip overlapping runs while advancing `next_run` in `Scheduler.poll_due_tasks`.
+  - Preserved Rule XIII protection ensuring audio-only processes/recordings never inject `-map 0:v` preview arguments.
+
 ## [2.81.4] - 2026-11-30
 
 ### Fixed

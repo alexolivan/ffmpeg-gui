@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 interface AdvancedFlagsFormSectionProps {
   inputType: string;
   outputType?: string;
+  isTask?: boolean;
   realtime: boolean | null;
   stream_loop: number | null;
   threads: number;
@@ -26,8 +27,8 @@ interface AdvancedFlagsFormSectionProps {
 export const AdvancedFlagsFormSection: React.FC<AdvancedFlagsFormSectionProps> = ({
   inputType,
   outputType,
+  isTask = false,
   realtime,
-  stream_loop,
   threads,
   probesize,
   thread_queue_size,
@@ -155,23 +156,33 @@ export const AdvancedFlagsFormSection: React.FC<AdvancedFlagsFormSectionProps> =
         </select>
       </div>
 
-      {/* Stream Loop — only for file inputs */}
+      {/* Stream Loop Policy — only for file inputs */}
       {inputType === 'file' && (
-        <div className="flex items-center justify-between p-2 bg-white/5 rounded-lg border border-white/5 animate-in fade-in duration-200">
+        <div className="flex items-center justify-between gap-2 p-2 bg-[var(--input-bg)] rounded-lg border border-[var(--glass-border)] animate-in fade-in duration-200">
           <div className="flex flex-col gap-0.5">
-            <span className="text-xs font-semibold text-white">
-              Input Loop <code className="text-[9px] text-brand-orange bg-white/5 px-1.5 py-0.5 rounded ml-1">-stream_loop</code>
+            <span className="text-xs font-semibold text-[var(--text-primary)]">
+              {t('filters.advanced.streamLoopPolicyTitle', 'Input File Loop Policy')}{' '}
+              <code className="text-[9px] text-brand-orange bg-[var(--bg-card)] px-1.5 py-0.5 rounded ml-1 border border-[var(--glass-border)]">
+                {isTask ? 'single-pass' : '-stream_loop -1 -re'}
+              </code>
             </span>
-            <span className="text-[10px] text-text-secondary">Repeat file input. -1 = infinite, 0 = off.</span>
+            <span className="text-[10px] text-[var(--text-secondary)]">
+              {isTask
+                ? t('filters.advanced.streamLoopTaskDesc', 'Tasks execute files once without looping.')
+                : t('filters.advanced.streamLoopServiceDesc', '24/7 Services always loop file inputs continuously in real time.')}
+            </span>
           </div>
-          <input
-            type="number" min="-1" max="9999"
-            className="bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-xs outline-none w-20 text-center font-mono focus:border-brand-orange"
-            value={stream_loop ?? 0}
-            onChange={e => onChange({
-              stream_loop: e.target.value === '' ? null : parseInt(e.target.value),
-            })}
-          />
+          <span
+            className={`text-[10px] font-black uppercase px-2.5 py-1 rounded border shrink-0 ${
+              isTask
+                ? 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--glass-border)]'
+                : 'bg-brand-lime/15 text-brand-lime border-brand-lime/40'
+            }`}
+          >
+            {isTask
+              ? t('filters.advanced.loopOffBadge', '1× No Loop')
+              : t('filters.advanced.loopInfiniteBadge', '∞ Always Loop')}
+          </span>
         </div>
       )}
 
