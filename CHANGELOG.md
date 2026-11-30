@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.81.0] - 2026-11-30
+
+### Added
+- **Media Manager — Phase 1 Core, Hybrid Catalog, Chunked Upload & Range Preview (`media_ingestor.py`, `media_manager.py`, `media_routes.py`, `MediaManagerView.tsx`, Schema `2.9.0`)**:
+  - Added `media_folders` and `media_assets` tables (schema `2.9.0`) pairing real `Storage(type='media')` directories with indexed `ffprobe` metadata (`media_kind`, resolution, fps, codecs, audio channels/sample rate, bitrate, `has_alpha`, `browser_playable`, origin/creator tracking, and recording/in-use locks).
+  - Auto-provisioned two non-deletable system root folders per Media Storage (`Local / Owner` preserving existing files in place, and `Shared / CloudHub` under `_cloudhub/`), strictly confined via `realpath` + `commonpath` traversal protection.
+  - Added CloudHub-safe chunked upload protocol (`POST /api/media/uploads/init`, `PUT /chunk`, `POST /complete`, `DELETE`) using 2 MB chunks with `.part` orphan cleanup, plus HTTP `Range 206` byte-range preview streaming (`/stream`), downloads (`/download`), and incremental disk reconciliation (`POST /api/media/rescan`).
+  - Wired `media` RBAC domain enforcement into `authz.py` with folder-level ownership hierarchy: `owner` holds total control over the hardware (`Local / Owner` immutable from CloudHub unless explicitly shared as `shared_read`), while CloudHub `media:admin` acts as top tenant authority inside `_cloudhub/`.
+  - Added **Media Manager** sidebar view (`MediaManagerView.tsx`) with storage disk bars, folder tree, drag-and-drop chunked uploader (`MediaUploadModal`), native HTML5 video/audio/image preview + `ffprobe` inspector (`MediaPreviewModal`), folder/asset editors, and full `en`/`es`/`ca` i18n parity.
+
 ## [2.80.1] - 2026-11-30
 
 ### Fixed
