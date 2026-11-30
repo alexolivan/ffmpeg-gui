@@ -664,15 +664,44 @@ class TaskManager:
             log_error("ProcessManager is not available on TaskManager.")
             return False
 
-        service_ids = input_config.get("service_ids", [])
-        if not service_ids or not isinstance(service_ids, list):
-            log_warn("No services specified in service restart sequence.")
-            return True
+        raw_target_mode = input_config.get("target_mode")
+        if raw_target_mode in ("selected", "all_pending_restart"):
+            target_mode = raw_target_mode
+        else:
+            target_mode = "selected" if input_config.get("service_ids") else "all_pending_restart"
 
         only_if_running = bool(input_config.get("only_if_running", True))
+        only_if_pending_restart = bool(
+            input_config.get("only_if_pending_restart", target_mode == "all_pending_restart")
+        )
         stagger_delay = max(0, int(input_config.get("stagger_delay_seconds", 5) or 0))
 
-        log_info(f"Starting service maintenance restart sequence for {len(service_ids)} service(s) (stagger delay: {stagger_delay}s, only_if_running: {only_if_running}).")
+        if target_mode == "all_pending_restart":
+            with self.db_session_factory() as session:
+                all_svcs = session.query(Service).order_by(Service.id.asc()).all()
+                # pending_changes and startup_order are @property attributes on Service, so evaluate/sort in Python
+                pending_svcs = [s for s in all_svcs if bool(s.pending_changes)]
+                pending_svcs.sort(
+                    key=lambda s: (int(s.startup_order) if getattr(s, "startup_order", None) is not None else 999999, s.id)
+                )
+                service_ids = [s.id for s in pending_svcs]
+            if not service_ids:
+                log_info("No services currently have pending restart changes. Nothing to restart.")
+                return True
+            log_info(
+                f"Auto-detected {len(service_ids)} service(s) with pending restart changes "
+                f"(stagger delay: {stagger_delay}s, only_if_running: {only_if_running})."
+            )
+        else:
+            service_ids = input_config.get("service_ids", [])
+            if not service_ids or not isinstance(service_ids, list):
+                log_warn("No services specified in service restart sequence.")
+                return True
+            log_info(
+                f"Starting service maintenance restart sequence for {len(service_ids)} service(s) "
+                f"(stagger delay: {stagger_delay}s, only_if_running: {only_if_running}, "
+                f"only_if_pending_restart: {only_if_pending_restart})."
+            )
 
         all_success = True
         for idx, sid in enumerate(service_ids):
@@ -694,11 +723,16 @@ class TaskManager:
                     continue
                 svc_name = svc.name
                 svc_status = svc.status
+                svc_pending_changes = bool(svc.pending_changes)
 
             # Check if running
             is_active = (svc_status in ("running", "starting", "restarting")) or (target_id in getattr(self.process_manager, "processes", {}))
             if only_if_running and not is_active:
                 log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) is currently {svc_status} (skipped).")
+                continue
+
+            if only_if_pending_restart and not svc_pending_changes:
+                log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) has no pending restart changes (skipped).")
                 continue
 
             log_info(f"[{idx + 1}/{len(service_ids)}] Restarting service '{svc_name}' (#{target_id})...")
