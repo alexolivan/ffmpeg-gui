@@ -657,5 +657,25 @@ export const UndoIcon: React.FC<IconProps> = ({ size = 16, className = '', ...pr
   </svg>
 );
 
+export const MediaLibraryIcon: React.FC<IconProps> = ({ size = 18, className = '', ...props }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={`inline-block align-middle ${className}`}
+    {...props}
+  >
+    <rect x="2" y="4" width="20" height="16" rx="2" />
+    <line x1="7" y1="4" x2="7" y2="20" />
+    <line x1="17" y1="4" x2="17" y2="20" />
+    <polygon points="10 9 15 12 10 15 10 9" />
+  </svg>
+);
+
 
 

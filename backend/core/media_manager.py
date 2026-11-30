@@ -1,0 +1,818 @@
+import datetime
+import json
+import logging
+import os
+import posixpath
+import shutil
+import time
+import uuid
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from core.authz import AuthzContext, has_min_level
+from core.media_ingestor import MediaIngestor, media_ingestor
+from database.models import MediaAsset, MediaFolder, ScheduledTask, Service, Storage
+from utils.datetime_utils import format_utc_iso
+
+logger = logging.getLogger("MediaManager")
+
+CLOUDHUB_ROOT_DIR = "_cloudhub"
+UPLOADS_STAGING_DIR = ".ffmpeg_gui_uploads"
+DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024  # 2 MiB (well under CloudHub WS frame limits)
+MAX_CHUNK_SIZE = 5 * 1024 * 1024      # 5 MiB hard ceiling per chunk
+MIN_FREE_MARGIN_BYTES = 50 * 1024 * 1024  # 50 MiB safety margin
+
+VALID_VISIBILITIES = frozenset({"private", "shared_read", "shared_write"})
+
+
+def sanitize_name(name: str, *, allow_reserved: bool = False) -> str:
+    """Validate a single file or directory name (no slashes, traversal, or control bytes)."""
+    cleaned = (name or "").strip()
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError("Name cannot be empty or relative traversal")
+    if "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
+        raise ValueError("Name cannot contain path separators or null bytes")
+    if any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError("Name contains invalid control characters")
+    if not allow_reserved and cleaned in (CLOUDHUB_ROOT_DIR, UPLOADS_STAGING_DIR):
+        raise ValueError(f"Name '{cleaned}' is reserved by the system")
+    if cleaned.startswith(".ffmpeg_gui"):
+        raise ValueError("Name cannot use internal staging prefix")
+    return cleaned
+
+
+def normalize_rel_posix(rel: Optional[str]) -> str:
+    """Normalize a relative POSIX path inside a storage and reject escapes."""
+    raw = (rel or "").replace("\\", "/").strip().strip("/")
+    if not raw:
+        return ""
+    if "\x00" in raw:
+        raise ValueError("Path contains null bytes")
+    parts = [p for p in raw.split("/") if p and p != "."]
+    if any(p == ".." for p in parts):
+        raise ValueError("Path traversal ('..') is forbidden")
+    if parts and parts[0] == UPLOADS_STAGING_DIR:
+        raise ValueError("Access to staging directory is forbidden")
+    return posixpath.normpath("/".join(parts))
+
+
+def resolve_safe_path(storage_path: str, relative_path: Optional[str]) -> str:
+    """Resolve a path inside storage_path safely using realpath + commonpath confinement."""
+    root = os.path.realpath(os.path.abspath(storage_path))
+    rel = normalize_rel_posix(relative_path)
+    if not rel:
+        return root
+    # Resolve parent realpath + basename so non-existent targets remain protected against parent symlinks
+    abs_candidate = os.path.abspath(os.path.join(root, rel))
+    parent_real = os.path.realpath(os.path.dirname(abs_candidate))
+    if os.path.commonpath([root, parent_real]) != root:
+        raise ValueError("Target directory escapes storage root")
+    target_real = os.path.realpath(abs_candidate)
+    if os.path.commonpath([root, target_real]) != root:
+        raise ValueError("Target path escapes storage root")
+    return target_real
+
+
+def get_staging_dir(storage_path: str) -> str:
+    root = os.path.realpath(os.path.abspath(storage_path))
+    staging = os.path.join(root, UPLOADS_STAGING_DIR)
+    os.makedirs(staging, exist_ok=True)
+    return staging
+
+
+def ensure_storage_system_folders(db: Session, storage: Storage) -> Tuple[MediaFolder, MediaFolder]:
+    """Ensure a Media Storage has its two system root folders: Local/Owner and Shared/CloudHub."""
+    if not storage or storage.type != "media":
+        raise ValueError("Folders are only provisioned for storages of type 'media'")
+
+    os.makedirs(storage.path, exist_ok=True)
+    cloudhub_disk = os.path.join(os.path.realpath(storage.path), CLOUDHUB_ROOT_DIR)
+    os.makedirs(cloudhub_disk, exist_ok=True)
+
+    owner_folder = (
+        db.query(MediaFolder)
+        .filter(MediaFolder.storage_id == storage.id, MediaFolder.relative_dir == "")
+        .first()
+    )
+    if not owner_folder:
+        owner_folder = MediaFolder(
+            storage_id=storage.id,
+            parent_id=None,
+            name="Local / Owner",
+            relative_dir="",
+            is_system=True,
+            is_owner_folder=True,
+            owner_username=None,
+            visibility="private",
+            created_by="system",
+        )
+        db.add(owner_folder)
+        db.commit()
+        db.refresh(owner_folder)
+
+    cloudhub_folder = (
+        db.query(MediaFolder)
+        .filter(MediaFolder.storage_id == storage.id, MediaFolder.relative_dir == CLOUDHUB_ROOT_DIR)
+        .first()
+    )
+    if not cloudhub_folder:
+        cloudhub_folder = MediaFolder(
+            storage_id=storage.id,
+            parent_id=None,
+            name="Shared / CloudHub",
+            relative_dir=CLOUDHUB_ROOT_DIR,
+            is_system=True,
+            is_owner_folder=False,
+            owner_username=None,
+            visibility="shared_write",
+            created_by="system",
+        )
+        db.add(cloudhub_folder)
+        db.commit()
+        db.refresh(cloudhub_folder)
+
+    return owner_folder, cloudhub_folder
+
+
+def ensure_all_media_storage_folders(db: Session) -> None:
+    storages = db.query(Storage).filter(Storage.type == "media").all()
+    for st in storages:
+        try:
+            ensure_storage_system_folders(db, st)
+        except Exception as err:
+            logger.warning(f"Failed provisioning media folders for storage #{st.id} ({st.path}): {err}")
+
+
+def can_folder_action(ctx: AuthzContext, folder: MediaFolder, action: str) -> bool:
+    """
+    Evaluate RBAC + Folder Ownership hierarchy.
+
+    Actions: 'read', 'upload', 'manage', 'delete', 'set_visibility'.
+    """
+    if ctx.is_owner:
+        return True
+
+    media_lvl = ctx.domain_level("media")
+    if folder.is_owner_folder:
+        # CloudHub operators/admins can NEVER mutate Owner folders; read only when Owner shared it.
+        if action == "read":
+            return folder.visibility == "shared_read" and has_min_level(media_lvl, "monitor")
+        return False
+
+    # Inside _cloudhub/ space:
+    # Tenant admin (media:admin) holds top authority across all _cloudhub folders (even other users' private).
+    if has_min_level(media_lvl, "admin"):
+        return True
+
+    is_creator = bool(folder.owner_username and folder.owner_username == ctx.username)
+    if folder.visibility == "private" and not is_creator:
+        return False
+
+    if action == "read":
+        return has_min_level(media_lvl, "monitor")
+    if action == "upload":
+        return has_min_level(media_lvl, "operate") and (is_creator or folder.visibility == "shared_write")
+    if action == "manage":
+        return has_min_level(media_lvl, "manage") and (is_creator or folder.visibility == "shared_write")
+    if action == "set_visibility":
+        return has_min_level(media_lvl, "manage") and is_creator
+    if action == "delete":
+        return False
+    return False
+
+
+def require_folder_action(ctx: AuthzContext, folder: MediaFolder, action: str) -> None:
+    if not can_folder_action(ctx, folder, action):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Insufficient permissions to {action} media folder '{folder.name}'",
+        )
+
+
+def serialize_folder(folder: MediaFolder, ctx: AuthzContext, asset_count: Optional[int] = None) -> Dict[str, Any]:
+    return {
+        "id": folder.id,
+        "storage_id": folder.storage_id,
+        "parent_id": folder.parent_id,
+        "name": folder.name,
+        "relative_dir": folder.relative_dir,
+        "is_system": bool(folder.is_system),
+        "is_owner_folder": bool(folder.is_owner_folder),
+        "owner_username": folder.owner_username,
+        "visibility": folder.visibility,
+        "created_by": folder.created_by,
+        "created_at": format_utc_iso(folder.created_at),
+        "updated_at": format_utc_iso(folder.updated_at),
+        "asset_count": asset_count,
+        "permissions": {
+            "can_read": can_folder_action(ctx, folder, "read"),
+            "can_upload": can_folder_action(ctx, folder, "upload"),
+            "can_manage": can_folder_action(ctx, folder, "manage"),
+            "can_delete": can_folder_action(ctx, folder, "delete") and not bool(folder.is_system),
+            "can_set_visibility": can_folder_action(ctx, folder, "set_visibility"),
+        },
+    }
+
+
+def _extract_input_nodes(input_cfg: Optional[dict]) -> List[dict]:
+    if not isinstance(input_cfg, dict):
+        return []
+    nodes: List[dict] = []
+    if "input1" in input_cfg and isinstance(input_cfg["input1"], dict):
+        nodes.append(input_cfg["input1"])
+    if input_cfg.get("use_secondary_input") and isinstance(input_cfg.get("input2"), dict):
+        nodes.append(input_cfg["input2"])
+    if not nodes and input_cfg.get("type"):
+        nodes.append(input_cfg)
+    return nodes
+
+
+def find_asset_references(
+    db: Session,
+    asset: MediaAsset,
+    storage_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Find all Services and ScheduledTasks referencing this MediaAsset by ID or file path."""
+    if storage_path is None:
+        st = db.query(Storage).filter(Storage.id == asset.storage_id).first()
+        storage_path = st.path if st else ""
+
+    abs_asset = ""
+    if storage_path:
+        try:
+            abs_asset = os.path.realpath(os.path.join(storage_path, asset.relative_path))
+        except Exception:
+            abs_asset = ""
+
+    def _matches_node(node: Any) -> bool:
+        if not isinstance(node, dict):
+            return False
+        if node.get("media_asset_id") == asset.id:
+            return True
+        if (
+            node.get("storage_id") == asset.storage_id
+            and normalize_safe_eq(node.get("relative_path"), asset.relative_path)
+        ):
+            return True
+        raw_p = node.get("path")
+        if raw_p and abs_asset:
+            try:
+                if os.path.realpath(os.path.abspath(str(raw_p))) == abs_asset:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    refs: List[Dict[str, Any]] = []
+    for svc in db.query(Service).all():
+        cfg = svc.config or {}
+        matched = any(_matches_node(n) for n in _extract_input_nodes(cfg.get("input_config")))
+        if not matched:
+            overlays = (cfg.get("filter_config") or {}).get("overlays") or []
+            matched = any(_matches_node(ov) for ov in overlays if isinstance(ov, dict) and ov.get("type") == "image")
+        if matched:
+            refs.append({
+                "entity_type": "service",
+                "id": svc.id,
+                "name": svc.name,
+                "status": svc.status,
+                "is_running": svc.status in ("running", "starting", "restarting"),
+            })
+
+    for task in db.query(ScheduledTask).all():
+        matched = any(_matches_node(n) for n in _extract_input_nodes(task.input_config))
+        if not matched:
+            overlays = (task.filter_config or {}).get("overlays") or []
+            matched = any(_matches_node(ov) for ov in overlays if isinstance(ov, dict) and ov.get("type") == "image")
+        if matched:
+            refs.append({
+                "entity_type": "task",
+                "id": task.id,
+                "name": task.name,
+                "status": "active" if task.is_active else "paused",
+                "is_running": False,
+            })
+
+    return refs
+
+
+def normalize_safe_eq(a: Optional[str], b: str) -> bool:
+    if not a:
+        return False
+    try:
+        return normalize_rel_posix(a) == normalize_rel_posix(b)
+    except ValueError:
+        return False
+
+
+def serialize_asset(
+    asset: MediaAsset,
+    folder: Optional[MediaFolder] = None,
+    used_by: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    return {
+        "id": asset.id,
+        "storage_id": asset.storage_id,
+        "folder_id": asset.folder_id,
+        "folder_name": folder.name if folder else None,
+        "folder_relative_dir": folder.relative_dir if folder else None,
+        "relative_path": asset.relative_path,
+        "filename": asset.filename,
+        "media_kind": asset.media_kind,
+        "status": asset.status,
+        "origin": asset.origin,
+        "size_bytes": asset.size_bytes,
+        "mtime_ns": asset.mtime_ns,
+        "mime_type": asset.mime_type,
+        "container_format": asset.container_format,
+        "duration_sec": asset.duration_sec,
+        "width": asset.width,
+        "height": asset.height,
+        "fps": asset.fps,
+        "video_codec": asset.video_codec,
+        "audio_codec": asset.audio_codec,
+        "audio_channels": asset.audio_channels,
+        "sample_rate": asset.sample_rate,
+        "bitrate_kbps": asset.bitrate_kbps,
+        "has_alpha": bool(asset.has_alpha),
+        "browser_playable": bool(asset.browser_playable),
+        "probe_error": asset.probe_error,
+        "source_service_id": asset.source_service_id,
+        "source_task_id": asset.source_task_id,
+        "created_by": asset.created_by,
+        "created_channel": asset.created_channel,
+        "notes": asset.notes,
+        "used_by": used_by if used_by is not None else [],
+        "created_at": format_utc_iso(asset.created_at),
+        "updated_at": format_utc_iso(asset.updated_at),
+    }
+
+
+def _deepest_matching_folder(folders: List[MediaFolder], rel_dir: str) -> MediaFolder:
+    rel_dir = (rel_dir or "").strip("/")
+    exact = next((f for f in folders if f.relative_dir == rel_dir), None)
+    if exact:
+        return exact
+    # Fall back to longest matching prefix folder, or Local/Owner ("")
+    best: Optional[MediaFolder] = None
+    best_len = -1
+    for f in folders:
+        if f.relative_dir == "":
+            if best_len < 0:
+                best = f
+                best_len = 0
+        elif rel_dir == f.relative_dir or rel_dir.startswith(f.relative_dir + "/"):
+            if len(f.relative_dir) > best_len:
+                best = f
+                best_len = len(f.relative_dir)
+    assert best is not None
+    return best
+
+
+def create_subfolder(
+    db: Session,
+    storage: Storage,
+    parent_folder: MediaFolder,
+    name: str,
+    visibility: Optional[str],
+    ctx: AuthzContext,
+) -> MediaFolder:
+    require_folder_action(ctx, parent_folder, "upload")
+    clean_name = sanitize_name(name)
+    rel_dir = f"{parent_folder.relative_dir}/{clean_name}" if parent_folder.relative_dir else clean_name
+    abs_dir = resolve_safe_path(storage.path, rel_dir)
+
+    existing = (
+        db.query(MediaFolder)
+        .filter(MediaFolder.storage_id == storage.id, MediaFolder.relative_dir == rel_dir)
+        .first()
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail=f"Folder '{clean_name}' already exists here")
+
+    is_owner_tree = bool(parent_folder.is_owner_folder)
+    if is_owner_tree:
+        eff_vis = visibility if visibility in ("private", "shared_read") else "private"
+        eff_owner_user = None
+    else:
+        eff_vis = visibility if visibility in VALID_VISIBILITIES else "shared_write"
+        eff_owner_user = None if ctx.is_owner else ctx.username
+
+    os.makedirs(abs_dir, exist_ok=True)
+    folder = MediaFolder(
+        storage_id=storage.id,
+        parent_id=parent_folder.id,
+        name=clean_name,
+        relative_dir=rel_dir,
+        is_system=False,
+        is_owner_folder=is_owner_tree,
+        owner_username=eff_owner_user,
+        visibility=eff_vis,
+        created_by=ctx.username or "admin",
+    )
+    db.add(folder)
+    db.commit()
+    db.refresh(folder)
+    return folder
+
+
+def _cleanup_stale_upload_files_in_storage(storage_path: str, max_age_hours: int = 24) -> int:
+    staging = os.path.join(os.path.realpath(os.path.abspath(storage_path)), UPLOADS_STAGING_DIR)
+    if not os.path.isdir(staging):
+        return 0
+    cutoff = time.time() - (max_age_hours * 3600)
+    removed = 0
+    for entry in os.scandir(staging):
+        if not entry.is_file():
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                os.unlink(entry.path)
+                removed += 1
+        except Exception as err:
+            logger.debug(f"Could not clean stale staging file {entry.path}: {err}")
+    return removed
+
+
+def cleanup_stale_uploads(db: Session, max_age_hours: int = 24) -> int:
+    total = 0
+    for st in db.query(Storage).filter(Storage.type == "media").all():
+        total += _cleanup_stale_upload_files_in_storage(st.path, max_age_hours=max_age_hours)
+    return total
+
+
+def init_chunked_upload(
+    db: Session,
+    storage: Storage,
+    folder: MediaFolder,
+    filename: str,
+    total_size_bytes: int,
+    chunk_size_bytes: Optional[int],
+    overwrite: bool,
+    ctx: AuthzContext,
+) -> Dict[str, Any]:
+    require_folder_action(ctx, folder, "upload")
+    clean_filename = sanitize_name(filename)
+    if total_size_bytes < 0:
+        raise HTTPException(status_code=400, detail="total_size_bytes must be >= 0")
+
+    chunk_size = min(MAX_CHUNK_SIZE, max(64 * 1024, int(chunk_size_bytes or DEFAULT_CHUNK_SIZE)))
+    rel_path = f"{folder.relative_dir}/{clean_filename}" if folder.relative_dir else clean_filename
+    target_abs = resolve_safe_path(storage.path, rel_path)
+
+    usage = shutil.disk_usage(os.path.realpath(storage.path))
+    required_bytes = total_size_bytes + MIN_FREE_MARGIN_BYTES
+    if usage.free < total_size_bytes or (total_size_bytes > 0 and usage.free < required_bytes and usage.free < total_size_bytes * 1.05):
+        raise HTTPException(status_code=507, detail="Insufficient free space in target Media Storage")
+
+    existing = (
+        db.query(MediaAsset)
+        .filter(MediaAsset.storage_id == storage.id, MediaAsset.relative_path == rel_path)
+        .first()
+    )
+    if existing or os.path.exists(target_abs):
+        if not overwrite:
+            raise HTTPException(status_code=409, detail=f"File '{clean_filename}' already exists in this folder")
+        if existing:
+            if existing.status in ("recording", "ingesting"):
+                raise HTTPException(status_code=409, detail="Cannot overwrite file currently being recorded or ingested")
+            refs = find_asset_references(db, existing, storage_path=storage.path)
+            if any(r["is_running"] for r in refs):
+                raise HTTPException(status_code=409, detail="Cannot overwrite asset in use by a running service")
+            if not can_folder_action(ctx, folder, "manage") and existing.created_by != ctx.username:
+                raise HTTPException(status_code=403, detail="Insufficient permissions to overwrite existing file")
+
+    staging = get_staging_dir(storage.path)
+    upload_id = uuid.uuid4().hex
+    part_path = os.path.join(staging, f"{upload_id}.part")
+    meta_path = os.path.join(staging, f"{upload_id}.json")
+
+    with open(part_path, "wb"):
+        pass
+    meta = {
+        "upload_id": upload_id,
+        "storage_id": storage.id,
+        "folder_id": folder.id,
+        "filename": clean_filename,
+        "relative_path": rel_path,
+        "total_size_bytes": int(total_size_bytes),
+        "chunk_size_bytes": chunk_size,
+        "received_bytes": 0,
+        "next_index": 0,
+        "overwrite": bool(overwrite),
+        "created_by": ctx.username or "admin",
+        "created_channel": ctx.channel or "local_gui",
+        "is_owner": bool(ctx.is_owner),
+        "created_at": datetime.datetime.utcnow().isoformat() + "Z",
+    }
+    with open(meta_path, "w", encoding="utf-8") as mf:
+        json.dump(meta, mf)
+
+    return {
+        "upload_id": upload_id,
+        "chunk_size_bytes": chunk_size,
+        "received_bytes": 0,
+        "relative_path": rel_path,
+    }
+
+
+def _load_upload_meta(storage: Storage, upload_id: str, ctx: AuthzContext) -> Tuple[str, str, Dict[str, Any]]:
+    safe_id = sanitize_name(upload_id)
+    staging = get_staging_dir(storage.path)
+    part_path = os.path.join(staging, f"{safe_id}.part")
+    meta_path = os.path.join(staging, f"{safe_id}.json")
+    if not os.path.isfile(meta_path) or not os.path.isfile(part_path):
+        raise HTTPException(status_code=404, detail="Upload session not found or expired")
+    with open(meta_path, "r", encoding="utf-8") as mf:
+        meta = json.load(mf)
+    if not ctx.is_owner and meta.get("created_by") != ctx.username:
+        raise HTTPException(status_code=403, detail="Cannot access upload session started by another user")
+    return part_path, meta_path, meta
+
+
+def find_upload_storage(db: Session, upload_id: str) -> Optional[Storage]:
+    safe_id = sanitize_name(upload_id)
+    for st in db.query(Storage).filter(Storage.type == "media").all():
+        meta_path = os.path.join(os.path.realpath(st.path), UPLOADS_STAGING_DIR, f"{safe_id}.json")
+        if os.path.isfile(meta_path):
+            return st
+    return None
+
+
+def write_upload_chunk(
+    storage: Storage,
+    upload_id: str,
+    index: int,
+    raw_bytes: bytes,
+    ctx: AuthzContext,
+) -> Dict[str, Any]:
+    if len(raw_bytes) > MAX_CHUNK_SIZE:
+        raise HTTPException(status_code=413, detail=f"Chunk exceeds max size of {MAX_CHUNK_SIZE} bytes")
+    part_path, meta_path, meta = _load_upload_meta(storage, upload_id, ctx)
+
+    expected_idx = int(meta.get("next_index", 0))
+    if index == expected_idx - 1 and index >= 0:
+        # Idempotent retry of the previous chunk
+        return {
+            "upload_id": upload_id,
+            "index": index,
+            "received_bytes": meta["received_bytes"],
+            "total_size_bytes": meta["total_size_bytes"],
+            "duplicate_ignored": True,
+        }
+    if index != expected_idx:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Out-of-order chunk index {index}; expected {expected_idx}",
+        )
+
+    new_received = int(meta["received_bytes"]) + len(raw_bytes)
+    if new_received > int(meta["total_size_bytes"]):
+        raise HTTPException(status_code=400, detail="Uploaded bytes exceed declared total_size_bytes")
+
+    with open(part_path, "ab") as pf:
+        pf.write(raw_bytes)
+
+    meta["received_bytes"] = new_received
+    meta["next_index"] = expected_idx + 1
+    with open(meta_path, "w", encoding="utf-8") as mf:
+        json.dump(meta, mf)
+
+    return {
+        "upload_id": upload_id,
+        "index": index,
+        "received_bytes": new_received,
+        "total_size_bytes": meta["total_size_bytes"],
+    }
+
+
+async def complete_chunked_upload(
+    db: Session,
+    storage: Storage,
+    upload_id: str,
+    ctx: AuthzContext,
+    db_session_factory: Callable,
+    ingestor: MediaIngestor = media_ingestor,
+) -> Dict[str, Any]:
+    part_path, meta_path, meta = _load_upload_meta(storage, upload_id, ctx)
+    if int(meta["received_bytes"]) != int(meta["total_size_bytes"]):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incomplete upload: received {meta['received_bytes']} of {meta['total_size_bytes']} bytes",
+        )
+
+    folder = db.query(MediaFolder).filter(MediaFolder.id == int(meta["folder_id"])).first()
+    if not folder:
+        raise HTTPException(status_code=404, detail="Target folder no longer exists")
+    require_folder_action(ctx, folder, "upload")
+
+    rel_path = meta["relative_path"]
+    target_abs = resolve_safe_path(storage.path, rel_path)
+    os.makedirs(os.path.dirname(target_abs), exist_ok=True)
+    os.replace(part_path, target_abs)
+    try:
+        os.unlink(meta_path)
+    except OSError:
+        pass
+
+    stat = os.stat(target_abs)
+    asset = (
+        db.query(MediaAsset)
+        .filter(MediaAsset.storage_id == storage.id, MediaAsset.relative_path == rel_path)
+        .first()
+    )
+    if asset:
+        asset.folder_id = folder.id
+        asset.filename = meta["filename"]
+        asset.status = "ingesting"
+        asset.origin = "upload"
+        asset.size_bytes = stat.st_size
+        asset.mtime_ns = stat.st_mtime_ns
+        asset.created_by = meta["created_by"]
+        asset.created_channel = meta["created_channel"]
+    else:
+        asset = MediaAsset(
+            storage_id=storage.id,
+            folder_id=folder.id,
+            relative_path=rel_path,
+            filename=meta["filename"],
+            media_kind="other",
+            status="ingesting",
+            origin="upload",
+            size_bytes=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+            created_by=meta["created_by"],
+            created_channel=meta["created_channel"],
+        )
+        db.add(asset)
+    db.commit()
+    db.refresh(asset)
+
+    await ingestor.ingest_asset(asset.id, db_session_factory)
+    db.expire_all()
+    refreshed = db.query(MediaAsset).filter(MediaAsset.id == asset.id).first()
+    return serialize_asset(refreshed, folder=folder, used_by=[])
+
+
+def abort_chunked_upload(storage: Storage, upload_id: str, ctx: AuthzContext) -> None:
+    part_path, meta_path, _ = _load_upload_meta(storage, upload_id, ctx)
+    for p in (part_path, meta_path):
+        try:
+            if os.path.exists(p):
+                os.unlink(p)
+        except OSError:
+            pass
+
+
+async def rescan_storage(
+    db: Session,
+    storage: Storage,
+    db_session_factory: Callable,
+    target_folder: Optional[MediaFolder] = None,
+    ingestor: MediaIngestor = media_ingestor,
+) -> Dict[str, int]:
+    """Incrementally reconcile filesystem under storage (or target_folder subtree) with SQLite catalog."""
+    owner_root, cloudhub_root = ensure_storage_system_folders(db, storage)
+    all_folders = (
+        db.query(MediaFolder)
+        .filter(MediaFolder.storage_id == storage.id)
+        .all()
+    )
+    folder_by_rel: Dict[str, MediaFolder] = {f.relative_dir: f for f in all_folders}
+
+    storage_real = os.path.realpath(os.path.abspath(storage.path))
+    scan_rel_prefix = target_folder.relative_dir if target_folder else ""
+    scan_abs = resolve_safe_path(storage.path, scan_rel_prefix)
+
+    scanned = 0
+    added = 0
+    updated = 0
+    missing = 0
+    errors = 0
+    seen_rel_paths = set()
+    to_ingest_ids: List[int] = []
+
+    if os.path.isdir(scan_abs):
+        for current_root, dirnames, filenames in os.walk(scan_abs, followlinks=False):
+            # Prune staging dir and hidden directories
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d != UPLOADS_STAGING_DIR and not d.startswith(".")
+            )
+            rel_dir_raw = os.path.relpath(current_root, storage_real)
+            rel_dir = "" if rel_dir_raw == "." else rel_dir_raw.replace(os.sep, "/").strip("/")
+
+            # Auto-provision folder records for newly discovered subdirectories on disk
+            if rel_dir and rel_dir not in folder_by_rel:
+                parent_rel = posixpath.dirname(rel_dir)
+                if parent_rel == ".":
+                    parent_rel = ""
+                parent_obj = folder_by_rel.get(parent_rel) or (
+                    cloudhub_root if rel_dir == CLOUDHUB_ROOT_DIR or rel_dir.startswith(CLOUDHUB_ROOT_DIR + "/") else owner_root
+                )
+                in_cloudhub = rel_dir == CLOUDHUB_ROOT_DIR or rel_dir.startswith(CLOUDHUB_ROOT_DIR + "/")
+                new_folder = MediaFolder(
+                    storage_id=storage.id,
+                    parent_id=parent_obj.id,
+                    name=posixpath.basename(rel_dir),
+                    relative_dir=rel_dir,
+                    is_system=False,
+                    is_owner_folder=not in_cloudhub,
+                    owner_username=None,
+                    visibility="shared_write" if in_cloudhub else "private",
+                    created_by="system",
+                )
+                db.add(new_folder)
+                db.commit()
+                db.refresh(new_folder)
+                folder_by_rel[rel_dir] = new_folder
+                all_folders.append(new_folder)
+
+            folder_obj = _deepest_matching_folder(all_folders, rel_dir)
+
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                abs_file = os.path.join(current_root, fname)
+                if not os.path.isfile(abs_file) or os.path.islink(abs_file):
+                    continue
+                rel_file = f"{rel_dir}/{fname}" if rel_dir else fname
+                seen_rel_paths.add(rel_file)
+                scanned += 1
+                try:
+                    st_res = os.stat(abs_file)
+                except OSError:
+                    errors += 1
+                    continue
+
+                asset = (
+                    db.query(MediaAsset)
+                    .filter(MediaAsset.storage_id == storage.id, MediaAsset.relative_path == rel_file)
+                    .first()
+                )
+                if asset:
+                    if (
+                        asset.size_bytes == st_res.st_size
+                        and asset.mtime_ns == st_res.st_mtime_ns
+                        and asset.status == "ready"
+                        and asset.folder_id == folder_obj.id
+                    ):
+                        continue
+                    if asset.status == "recording":
+                        continue
+                    asset.folder_id = folder_obj.id
+                    asset.size_bytes = st_res.st_size
+                    asset.mtime_ns = st_res.st_mtime_ns
+                    asset.status = "ingesting"
+                    db.commit()
+                    updated += 1
+                    to_ingest_ids.append(asset.id)
+                else:
+                    asset = MediaAsset(
+                        storage_id=storage.id,
+                        folder_id=folder_obj.id,
+                        relative_path=rel_file,
+                        filename=fname,
+                        media_kind="other",
+                        status="ingesting",
+                        origin="discovered",
+                        size_bytes=st_res.st_size,
+                        mtime_ns=st_res.st_mtime_ns,
+                        created_by="system",
+                        created_channel="rescan",
+                    )
+                    db.add(asset)
+                    db.commit()
+                    db.refresh(asset)
+                    added += 1
+                    to_ingest_ids.append(asset.id)
+
+    # Mark missing assets in scope that no longer exist on disk
+    existing_assets = db.query(MediaAsset).filter(MediaAsset.storage_id == storage.id).all()
+    for asset in existing_assets:
+        if scan_rel_prefix:
+            if not (asset.relative_path == scan_rel_prefix or asset.relative_path.startswith(scan_rel_prefix + "/")):
+                continue
+        if asset.status in ("recording", "ingesting"):
+            continue
+        if asset.relative_path not in seen_rel_paths:
+            if asset.status != "missing":
+                asset.status = "missing"
+                missing += 1
+    db.commit()
+
+    # Probe queued assets sequentially/bounded via MediaIngestor semaphore
+    for aid in to_ingest_ids:
+        res = await ingestor.ingest_asset(aid, db_session_factory)
+        if res and res.get("status") == "error":
+            errors += 1
+
+    return {
+        "scanned": scanned,
+        "added": added,
+        "updated": updated,
+        "missing": missing,
+        "errors": errors,
+    }

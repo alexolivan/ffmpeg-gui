@@ -20,6 +20,7 @@ import { ServicesView } from './views/ServicesView';
 import { SettingsView } from './views/SettingsView';
 import { HardwareIOView } from './views/HardwareIOView';
 import { ForgeView } from './views/ForgeView';
+import { MediaManagerView } from './views/MediaManagerView';
 import { FfmpegPreviewModal } from './modals/FfmpegPreviewModal';
 import { MediaMtxPreviewModal } from './modals/MediaMtxPreviewModal';
 import { IcecastPreviewModal } from './modals/IcecastPreviewModal';
@@ -142,6 +143,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
     },
     { id: 'services', ok: hasAnyServiceAccess(permissions, 'monitor') },
     { id: 'batch', ok: hasAnyTaskAccess(permissions, 'monitor') },
+    { id: 'media', ok: canAccessDomain(permissions, 'media', 'monitor') },
     { id: 'hardware', ok: canAccessDomain(permissions, 'hardware', 'monitor') },
     { id: 'settings', ok: canAccessDomain(permissions, 'settings', 'monitor') },
     { id: 'tools', ok: canAccessDomain(permissions, 'forge', 'monitor') },
@@ -217,6 +219,11 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
         {/* ════ SCHEDULED TASKS VIEW ════ */}
         {activeView === 'batch' && allowedViews.includes('batch') && (
           <ScheduledTasks API={API} taskExecutions={taskExecutions} permissions={permissions} />
+        )}
+
+        {/* ════ MEDIA MANAGER VIEW ════ */}
+        {activeView === 'media' && allowedViews.includes('media') && (
+          <MediaManagerView API={API} permissions={permissions} />
         )}
 
         {/* ════ HARDWARE / I/O VIEW ════ */}
