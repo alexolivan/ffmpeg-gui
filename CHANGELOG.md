@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.82.2] - 2026-11-30
+
+### Fixed
+- **Card I/O Summary Symmetry & Formatters (`formatters.ts`, `mediaHelpers.ts`)**:
+  - Updated `formatInputDesc` and `formatOutputDesc` so managed `file` outputs (`media_folder_id` / `relative_path` / `filename_prefix` / `container`) render as clean output patterns (e.g. `FILE(recordings/feed_*.mp3)`) instead of `FILE(no path)`, while managed `file` inputs prioritize `relative_path` instead of exposing raw host absolute paths.
+  - Added/updated card summaries for `hls` (`hls_stream_name`), `ndi` (`name`), `http_audio`, `icecast`, `whip`, `pipewire`, `alsa`, and `rtp`, and stripped embedded URL credentials (`user:pass@`) from card labels.
+  - Shared `CONTAINER_EXTENSION_MAP` between `mediaHelpers.ts` and `formatters.ts` and added unit tests in `frontend/src/utils/__tests__/formatters.test.ts`.
+
 ## [2.82.1] - 2026-11-30
 
 ### Fixed
