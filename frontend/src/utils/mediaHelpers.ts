@@ -459,6 +459,21 @@ export function estimateCronIntervalSeconds(cronExpr?: string | null): number | 
   return 86400 * 30;
 }
 
+export const CONTAINER_EXTENSION_MAP: Record<string, string> = {
+  mp4: 'mp4',
+  mp4_frag: 'mp4',
+  mkv: 'mkv',
+  mov: 'mov',
+  ts: 'ts',
+  mpegts: 'ts',
+  mka: 'mka',
+  mp3: 'mp3',
+  ogg: 'ogg',
+  flac: 'flac',
+  aac: 'aac',
+  wav: 'wav',
+};
+
 export function buildOutputPatternPreview(opts: {
   folderRelativeDir?: string | null;
   filenamePrefix?: string | null;
@@ -469,21 +484,7 @@ export function buildOutputPatternPreview(opts: {
   const folder = (opts.folderRelativeDir || '').trim().replace(/^\/+|\/+$/g, '');
   const prefixRaw = (opts.filenamePrefix || '').trim() || (opts.isTask ? 'task_output' : 'recording');
   const c = (opts.container || '').trim().toLowerCase();
-  const extMap: Record<string, string> = {
-    mp4: 'mp4',
-    mp4_frag: 'mp4',
-    mkv: 'mkv',
-    mov: 'mov',
-    ts: 'ts',
-    mpegts: 'ts',
-    mka: 'mka',
-    mp3: 'mp3',
-    ogg: 'ogg',
-    flac: 'flac',
-    aac: 'aac',
-    wav: 'wav',
-  };
-  const ext = extMap[c] || 'mp4';
+  const ext = CONTAINER_EXTENSION_MAP[c] || 'mp4';
 
   let filename: string;
   if (!opts.isTask) {
