@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.80.1] - 2026-11-30
+
+### Fixed
+- **`DateTime24hPicker` Select Width & Scheduling Row Proportions (`index.css`, `DateTime24hPicker.tsx`, `ServiceRestartTaskForm.tsx`, `ForgeBuildTaskForm.tsx`, `SchedulingFormSection.tsx`)**:
+  - Added a scoped `select.select-compact` utility overriding the global `padding-right: 2.5rem !important` chevron rule and widened the `HH`/`MM` `<select>` controls to `76px` (`w-[156px] sm:w-[168px]` fixed width on the date input) so 2-digit hour/minute numbers render clearly without clipping.
+  - Upgraded the task Trigger / Scheduling grids from 50/50 (`md:grid-cols-2`) to a 5/7 split (`md:grid-cols-12`, `md:col-span-5` + `md:col-span-7`) so one-shot date and time controls have ample horizontal room.
+
 ## [2.80.0] - 2026-11-30
 
 ### Fixed
