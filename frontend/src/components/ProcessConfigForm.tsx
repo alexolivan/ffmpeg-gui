@@ -20,6 +20,7 @@ import { SourceIcon, GearIcon, KnobsIcon, DestinationIcon, ShieldIcon, ToolsIcon
 import { AliasField } from './common/AliasField';
 import { SearchableSelect } from './common/SearchableSelect';
 import { findNextAvailableOutputPort, findOutputPortCollision } from '../utils/outputPortCollision';
+import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../utils/dateTimeFormat';
 
 const VIDEO_ALLOWED_TYPES = ['file', 'desktop', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'v4l2', 'lavfi_video', 'rtmp', 'hls'];
 const AUDIO_ALLOWED_TYPES = ['file', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'alsa', 'lavfi_audio', 'http_audio', 'rtmp', 'hls', 'pipewire'];
@@ -333,6 +334,13 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
       }
     }
 
+    if (config.schedule_type === 'one_shot' && !localDatetimeInputToUtcIso(config.schedule_datetime)) {
+      errors.schedule_datetime = t('tasks.invalidScheduleDateTime', 'Enter a valid target date (year 2024–2099) and 24-hour time.');
+    }
+    if (config.schedule_type && config.schedule_type !== 'manual' && config.duration_type === 'end_time' && !localDatetimeInputToUtcIso(config.duration_end_time)) {
+      errors.duration_end_time = t('tasks.invalidScheduleDateTime', 'Enter a valid target date (year 2024–2099) and 24-hour time.');
+    }
+
     setLocalValidationErrors(errors);
     setLocalValidationWarnings(warnings);
     return Object.keys(errors).length === 0;
@@ -462,10 +470,10 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
         },
         schedule_type: initialConfig.schedule_type || 'manual',
         schedule_cron: initialConfig.schedule_cron || '*/30 * * * *',
-        schedule_datetime: initialConfig.schedule_datetime ? initialConfig.schedule_datetime.substring(0, 16) : '',
+        schedule_datetime: utcIsoToLocalDatetimeInput(initialConfig.schedule_datetime),
         duration_type: initialConfig.duration_type || 'input_dependent',
         duration_seconds: initialConfig.duration_seconds ?? 60,
-        duration_end_time: initialConfig.duration_end_time ? initialConfig.duration_end_time.substring(0, 16) : '',
+        duration_end_time: utcIsoToLocalDatetimeInput(initialConfig.duration_end_time),
         retry_max: initialConfig.retry_policy?.max_retries ?? 3,
         retry_delay: initialConfig.retry_policy?.retry_delay ?? 10,
         network_timeout: initialConfig.network_timeout ?? 15,
@@ -736,10 +744,10 @@ const hasNDICodecIncompatibility = isNDIOutput && (
         is_active: config.is_active !== undefined ? config.is_active : true,
         schedule_type: config.schedule_type,
         schedule_cron: config.schedule_type === 'recurring' ? config.schedule_cron : null,
-        schedule_datetime: config.schedule_type === 'one_shot' && config.schedule_datetime ? new Date(config.schedule_datetime).toISOString() : null,
+        schedule_datetime: config.schedule_type === 'one_shot' ? localDatetimeInputToUtcIso(config.schedule_datetime) : null,
         duration_type: config.duration_type,
         duration_seconds: config.duration_type === 'timer' ? Number(config.duration_seconds) : null,
-        duration_end_time: config.duration_type === 'end_time' && config.duration_end_time ? new Date(config.duration_end_time).toISOString() : null,
+        duration_end_time: config.duration_type === 'end_time' ? localDatetimeInputToUtcIso(config.duration_end_time) : null,
         retry_policy: {
           max_retries: Number(config.retry_max),
           retry_delay: Number(config.retry_delay)

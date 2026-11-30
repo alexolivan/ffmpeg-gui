@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.80.0] - 2026-11-30
+
+### Fixed
+- **Scheduled Tasks UTC Timezone Drift & `12:00:00 AM` Bug (`datetime_utils.py`, `main.py`, `dateTimeFormat.ts`)**:
+  - Normalized incoming aware/offset datetimes (`schedule_datetime`, `duration_end_time`) to naive UTC on task create, update, preview, import, and backup restore, and enforced 4-digit year bounds (`2024–2099`).
+  - Serialized all task, execution, log, export, and Forge schedule UTC datetimes with an explicit trailing `"Z"` so browsers never misinterpret naive UTC ISO timestamps as local midnight (`12:00:00 AM`) or drift hours on edit/save cycles.
+
+### Changed
+- **Unified 24-Hour Date/Time Formatting & Bounded Picker (`DateTime24hPicker.tsx`, `dateTimeFormat.ts`, `ScheduledTasks.tsx`, `SchedulingFormSection.tsx`, `ForgeBuildTaskForm.tsx`, `CompileConfirmModal.tsx`, `TasksDashboardCard.tsx`, `BuildProfileCard.tsx`, `RollbackConfirmModal.tsx`)**:
+  - Replaced `hh:mm:ss AM/PM` (`toLocaleString()` / `toLocaleTimeString()`) displays across Tasks, Dashboard, and Forge with strict 24-hour `DD/MM/YYYY HH:mm[:ss]` / `HH:mm[:ss]` formatting.
+  - Replaced raw `<input type="datetime-local">` inputs (which exposed browser AM/PM pickers and allowed 5-digit years like `20026`) with a bounded `<DateTime24hPicker />` component (`2024–2099` date picker + `00..23` / `00..59` 24-hour selects).
+
+### Added
+- **Service Maintenance Restart Pending-State Symmetry (`task_manager.py`, `main.py`, `ServiceRestartTaskForm.tsx`)**:
+  - Added `target_mode: 'all_pending_restart' | 'selected'` and `only_if_pending_restart` safeguard to `system://service_restart`, automatically detecting services with `pending_changes` sorted sequentially by `startup_order` at execution time.
+  - Enhanced `ServiceRestartTaskForm` with target mode selector (`All Pending Restart Services` vs `Selected Services`), service-type filter pills, `Pending only` filter toggle, one-click `+ Add pending` batch action, and `⚡ Pending` indicators across selector/cards/details.
+
 ## [2.79.1] - 2026-11-27
 
 ### Fixed

@@ -34,6 +34,12 @@ from core.patch_manager import PatchManager
 from core.notification_manager import NotificationManager
 notification_manager = NotificationManager()
 from core.auth_manager import auth_manager
+from utils.datetime_utils import (
+    normalize_to_naive_utc,
+    parse_iso_to_naive_utc,
+    validate_schedule_year,
+    format_utc_iso,
+)
 try:
     from core.authz import (
         AuthzContext,
@@ -2034,10 +2040,10 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
                 "ffmpeg_build_id": t.ffmpeg_build_id,
                 "schedule_type": t.schedule_type,
                 "schedule_cron": t.schedule_cron,
-                "schedule_datetime": t.schedule_datetime.isoformat() if t.schedule_datetime else None,
+                "schedule_datetime": format_utc_iso(t.schedule_datetime),
                 "duration_type": t.duration_type,
                 "duration_seconds": t.duration_seconds,
-                "duration_end_time": t.duration_end_time.isoformat() if t.duration_end_time else None,
+                "duration_end_time": format_utc_iso(t.duration_end_time),
                 "is_active": t.is_active,
                 "retry_policy": t.retry_policy,
                 "allow_auto_start_deps": getattr(t, "allow_auto_start_deps", True),
@@ -2533,13 +2539,13 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
                 sched_dt = None
                 if t_data.get("schedule_datetime"):
                     try:
-                        sched_dt = datetime.datetime.fromisoformat(t_data["schedule_datetime"])
+                        sched_dt = parse_iso_to_naive_utc(t_data["schedule_datetime"])
                     except Exception:
                         pass
                 dur_end = None
                 if t_data.get("duration_end_time"):
                     try:
-                        dur_end = datetime.datetime.fromisoformat(t_data["duration_end_time"])
+                        dur_end = parse_iso_to_naive_utc(t_data["duration_end_time"])
                     except Exception:
                         pass
 
@@ -4238,7 +4244,7 @@ async def telemetry_broadcast_loop():
                         "is_system": t.is_system,
                         "schedule_type": t.schedule_type,
                         "schedule_cron": t.schedule_cron,
-                        "next_run": t.next_run.isoformat() + ("Z" if not t.next_run.isoformat().endswith("Z") else "") if t.next_run else None,
+                        "next_run": format_utc_iso(t.next_run),
                     } for t in upcoming_tasks
                 ]
 
@@ -8174,7 +8180,7 @@ def _get_active_forge_schedule_map(db: Session, builds: Optional[list] = None) -
         entry = {
             "task_id": task.id,
             "task_name": task.name,
-            "next_run": task.next_run.isoformat() if task.next_run else None,
+            "next_run": format_utc_iso(task.next_run),
             "schedule_type": task.schedule_type,
             "max_jobs": in_cfg.get("max_jobs"),
         }
@@ -8378,25 +8384,25 @@ def serialize_task_item(t: ScheduledTask, db: Session, deps_list: Optional[list]
         "ffmpeg_build_id": t.ffmpeg_build_id,
         "schedule_type": t.schedule_type,
         "schedule_cron": t.schedule_cron,
-        "schedule_datetime": t.schedule_datetime.isoformat() if t.schedule_datetime else None,
-        "next_run": t.next_run.isoformat() if t.next_run else None,
+        "schedule_datetime": format_utc_iso(t.schedule_datetime),
+        "next_run": format_utc_iso(t.next_run),
         "duration_type": t.duration_type,
         "duration_seconds": t.duration_seconds,
-        "duration_end_time": t.duration_end_time.isoformat() if t.duration_end_time else None,
+        "duration_end_time": format_utc_iso(t.duration_end_time),
         "retry_policy": t.retry_policy,
         "allow_auto_start_deps": getattr(t, 'allow_auto_start_deps', True),
         "allow_auto_stop_deps": getattr(t, 'allow_auto_stop_deps', True),
         "dependencies": deps_list,
         "alias": t.alias,
         "is_system": t.is_system,
-        "created_at": t.created_at.isoformat() if t.created_at else None,
-        "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+        "created_at": format_utc_iso(t.created_at),
+        "updated_at": format_utc_iso(t.updated_at),
         "last_execution": {
             "id": last_exec.id,
             "status": last_exec.status,
             "pid": last_exec.pid,
-            "started_at": last_exec.started_at.isoformat() if last_exec.started_at else None,
-            "stopped_at": last_exec.stopped_at.isoformat() if last_exec.stopped_at else None,
+            "started_at": format_utc_iso(last_exec.started_at),
+            "stopped_at": format_utc_iso(last_exec.stopped_at),
             "exit_code": last_exec.exit_code,
             "error_message": last_exec.error_message,
             "cpu": last_exec.cpu_usage,
@@ -8436,38 +8442,61 @@ def list_tasks(request: Request = None, db: Session = Depends(get_db)):
 
 @app.post("/tasks")
 def create_task(payload: ScheduledTaskCreate, request: Request, db: Session = Depends(get_db)):
-    # Validate cron expression if recurring
+    try:
+        sched_dt = validate_schedule_year(
+            normalize_to_naive_utc(payload.schedule_datetime),
+            "schedule_datetime",
+        )
+        dur_end = validate_schedule_year(
+            normalize_to_naive_utc(payload.duration_end_time),
+            "duration_end_time",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    is_active_val = True if payload.schedule_type == 'manual' else (payload.is_active if payload.is_active is not None else True)
+
+    # Validate cron / one_shot schedule and compute UTC next_run
     next_run = None
     if payload.schedule_type == 'recurring':
         if not payload.schedule_cron or not CronHelper.validate_cron(payload.schedule_cron):
             raise HTTPException(status_code=400, detail="A valid cron expression is required for recurring tasks")
-        next_run = CronHelper.get_next_run(payload.schedule_cron)
+        if is_active_val:
+            next_run = CronHelper.get_next_run(payload.schedule_cron)
     elif payload.schedule_type == 'one_shot':
-        if not payload.schedule_datetime:
+        if not sched_dt:
             raise HTTPException(status_code=400, detail="schedule_datetime is required for one_shot tasks")
-        next_run = payload.schedule_datetime
+        if is_active_val:
+            next_run = sched_dt
 
     output_cfg = dict(payload.output_config) if payload.output_config else {}
     if output_cfg:
         sanitize_output_config_data(output_cfg)
 
-    is_active_val = True if payload.schedule_type == 'manual' else (payload.is_active if payload.is_active is not None else True)
-
     cmd_val = payload.command
     in_cfg = payload.input_config or {}
     if cmd_val == "system://service_restart" or in_cfg.get("type") == "service_restart":
         cmd_val = "system://service_restart"
-        sids = in_cfg.get("service_ids")
-        if not sids or not isinstance(sids, list):
-            raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
+        t_mode = in_cfg.get("target_mode") or "selected"
+        if t_mode not in ("selected", "all_pending_restart"):
+            raise HTTPException(status_code=400, detail="target_mode must be 'selected' or 'all_pending_restart'")
         ctx = AuthzContext.from_request(request)
-        if not ctx.is_owner:
-            for raw_sid in sids:
-                if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
-                    raise HTTPException(
-                        status_code=403,
-                        detail=f"Insufficient permissions to target service #{raw_sid} in restart task",
-                    )
+        if t_mode == "selected":
+            sids = in_cfg.get("service_ids")
+            if not sids or not isinstance(sids, list):
+                raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
+            if not ctx.is_owner:
+                for raw_sid in sids:
+                    if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
+                        raise HTTPException(
+                            status_code=403,
+                            detail=f"Insufficient permissions to target service #{raw_sid} in restart task",
+                        )
+        elif not ctx.is_owner and not ctx.has_any_process_level(db, "operate"):
+            raise HTTPException(
+                status_code=403,
+                detail="Insufficient permissions to schedule global service restarts",
+            )
     elif cmd_val == "system://forge_build" or in_cfg.get("type") == "forge_build":
         cmd_val = "system://forge_build"
         t_mode = in_cfg.get("target_mode") or ("all_pending" if not in_cfg.get("build_ids") else "selected")
@@ -8495,11 +8524,11 @@ def create_task(payload: ScheduledTaskCreate, request: Request, db: Session = De
         ffmpeg_build_id=payload.ffmpeg_build_id,
         schedule_type=payload.schedule_type,
         schedule_cron=payload.schedule_cron,
-        schedule_datetime=payload.schedule_datetime,
+        schedule_datetime=sched_dt,
         next_run=next_run,
         duration_type=payload.duration_type,
         duration_seconds=payload.duration_seconds,
-        duration_end_time=payload.duration_end_time,
+        duration_end_time=dur_end,
         retry_policy=payload.retry_policy,
         allow_auto_start_deps=payload.allow_auto_start_deps if hasattr(payload, 'allow_auto_start_deps') and payload.allow_auto_start_deps is not None else True,
         allow_auto_stop_deps=payload.allow_auto_stop_deps if hasattr(payload, 'allow_auto_stop_deps') and payload.allow_auto_stop_deps is not None else True,
@@ -8542,10 +8571,10 @@ def export_tasks(db: Session = Depends(get_db)):
             "ffmpeg_build_id": t.ffmpeg_build_id,
             "schedule_type": t.schedule_type,
             "schedule_cron": t.schedule_cron,
-            "schedule_datetime": t.schedule_datetime.isoformat() if t.schedule_datetime else None,
+            "schedule_datetime": format_utc_iso(t.schedule_datetime),
             "duration_type": t.duration_type,
             "duration_seconds": t.duration_seconds,
-            "duration_end_time": t.duration_end_time.isoformat() if t.duration_end_time else None,
+            "duration_end_time": format_utc_iso(t.duration_end_time),
             "retry_policy": t.retry_policy,
             "alias": t.alias,
             "allow_auto_start_deps": getattr(t, "allow_auto_start_deps", True),
@@ -8553,7 +8582,7 @@ def export_tasks(db: Session = Depends(get_db)):
         })
     return {
         "version": 2,
-        "exported_at": datetime.datetime.utcnow().isoformat(),
+        "exported_at": format_utc_iso(datetime.datetime.utcnow()),
         "tasks": exported
     }
 
@@ -8565,7 +8594,7 @@ def export_single_task(task_id: int, db: Session = Depends(get_db)):
         
     return {
         "version": 2,
-        "exported_at": datetime.datetime.utcnow().isoformat(),
+        "exported_at": format_utc_iso(datetime.datetime.utcnow()),
         "task": {
             "name": t.name,
             "command": t.command,
@@ -8577,10 +8606,10 @@ def export_single_task(task_id: int, db: Session = Depends(get_db)):
             "ffmpeg_build_id": t.ffmpeg_build_id,
             "schedule_type": t.schedule_type,
             "schedule_cron": t.schedule_cron,
-            "schedule_datetime": t.schedule_datetime.isoformat() if t.schedule_datetime else None,
+            "schedule_datetime": format_utc_iso(t.schedule_datetime),
             "duration_type": t.duration_type,
             "duration_seconds": t.duration_seconds,
-            "duration_end_time": t.duration_end_time.isoformat() if t.duration_end_time else None,
+            "duration_end_time": format_utc_iso(t.duration_end_time),
             "retry_policy": t.retry_policy,
             "alias": t.alias,
             "allow_auto_start_deps": getattr(t, "allow_auto_start_deps", True),
@@ -8689,7 +8718,7 @@ def preview_task_command(payload: ScheduledTaskCreate, db: Session = Depends(get
         ffmpeg_build_id=payload.ffmpeg_build_id,
         duration_type=payload.duration_type,
         duration_seconds=payload.duration_seconds,
-        duration_end_time=payload.duration_end_time,
+        duration_end_time=normalize_to_naive_utc(payload.duration_end_time),
     )
     limit_sec = None
     if db_task.duration_type == 'timer':
@@ -8720,12 +8749,24 @@ def import_tasks(payload: dict, db: Session = Depends(get_db)):
             
     imported = []
     for td in tasks_data:
+        try:
+            sched_dt = validate_schedule_year(
+                parse_iso_to_naive_utc(td.get("schedule_datetime")),
+                "schedule_datetime",
+            )
+            dur_end = validate_schedule_year(
+                parse_iso_to_naive_utc(td.get("duration_end_time")),
+                "duration_end_time",
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
         next_run = None
         stype = td.get("schedule_type", "manual")
         if stype == "recurring" and td.get("schedule_cron"):
             next_run = CronHelper.get_next_run(td["schedule_cron"])
-        elif stype == "one_shot" and td.get("schedule_datetime"):
-            next_run = datetime.datetime.fromisoformat(td["schedule_datetime"])
+        elif stype == "one_shot" and sched_dt:
+            next_run = sched_dt
 
         build_id = td.get("ffmpeg_build_id")
         if build_id:
@@ -8764,11 +8805,11 @@ def import_tasks(payload: dict, db: Session = Depends(get_db)):
             ffmpeg_build_id=build_id,
             schedule_type=stype,
             schedule_cron=td.get("schedule_cron"),
-            schedule_datetime=datetime.datetime.fromisoformat(td["schedule_datetime"]) if td.get("schedule_datetime") else None,
+            schedule_datetime=sched_dt,
             next_run=next_run,
             duration_type=td.get("duration_type", "input_dependent"),
             duration_seconds=td.get("duration_seconds"),
-            duration_end_time=datetime.datetime.fromisoformat(td["duration_end_time"]) if td.get("duration_end_time") else None,
+            duration_end_time=dur_end,
             retry_policy=td.get("retry_policy"),
             alias=td.get("alias"),
             allow_auto_start_deps=td.get("allow_auto_start_deps", True),
@@ -8811,13 +8852,15 @@ def get_task(task_id: int, request: Request = None, db: Session = Depends(get_db
         "ffmpeg_build_id": task.ffmpeg_build_id,
         "schedule_type": task.schedule_type,
         "schedule_cron": task.schedule_cron,
-        "schedule_datetime": task.schedule_datetime.isoformat() if task.schedule_datetime else None,
-        "next_run": task.next_run.isoformat() if task.next_run else None,
+        "schedule_datetime": format_utc_iso(task.schedule_datetime),
+        "next_run": format_utc_iso(task.next_run),
         "duration_type": task.duration_type,
         "duration_seconds": task.duration_seconds,
-        "duration_end_time": task.duration_end_time.isoformat() if task.duration_end_time else None,
+        "duration_end_time": format_utc_iso(task.duration_end_time),
         "retry_policy": task.retry_policy,
         "alias": task.alias,
+        "created_at": format_utc_iso(task.created_at),
+        "updated_at": format_utc_iso(task.updated_at),
     }
     if not ctx.is_owner:
         task_payload = redact_task_dict(task_payload, t_lvl)
@@ -8831,8 +8874,8 @@ def get_task(task_id: int, request: Request = None, db: Session = Depends(get_db
                 "id": ex.id,
                 "status": ex.status,
                 "pid": ex.pid,
-                "started_at": ex.started_at.isoformat() if ex.started_at else None,
-                "stopped_at": ex.stopped_at.isoformat() if ex.stopped_at else None,
+                "started_at": format_utc_iso(ex.started_at),
+                "stopped_at": format_utc_iso(ex.stopped_at),
                 "cpu": ex.cpu_usage,
                 "ram": ex.ram_usage,
                 "bitrate": ex.bitrate,
@@ -8880,17 +8923,26 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
                     detail="Changing audio/video stream mode requires 'admin' permission",
                 )
     if new_is_restart:
+        t_mode = in_cfg.get("target_mode") or "selected"
+        if t_mode not in ("selected", "all_pending_restart"):
+            raise HTTPException(status_code=400, detail="target_mode must be 'selected' or 'all_pending_restart'")
         sids = in_cfg.get("service_ids")
-        if 'input_config' in update_data:
-            if not sids or not isinstance(sids, list):
-                raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
-        if not ctx.is_owner and isinstance(sids, list):
-            for raw_sid in sids:
-                if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
-                    raise HTTPException(
-                        status_code=403,
-                        detail=f"Insufficient permissions to target service #{raw_sid} in restart task",
-                    )
+        if t_mode == "selected":
+            if 'input_config' in update_data:
+                if not sids or not isinstance(sids, list):
+                    raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
+            if not ctx.is_owner and isinstance(sids, list):
+                for raw_sid in sids:
+                    if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
+                        raise HTTPException(
+                            status_code=403,
+                            detail=f"Insufficient permissions to target service #{raw_sid} in restart task",
+                        )
+        elif not ctx.is_owner and not ctx.has_any_process_level(db, "operate"):
+            raise HTTPException(
+                status_code=403,
+                detail="Insufficient permissions to schedule global service restarts",
+            )
         if not task.command:
             task.command = "system://service_restart"
     elif new_is_forge:
@@ -8909,6 +8961,20 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
         if not task.command:
             task.command = "system://forge_build"
     
+    try:
+        if 'schedule_datetime' in update_data:
+            update_data['schedule_datetime'] = validate_schedule_year(
+                normalize_to_naive_utc(update_data['schedule_datetime']),
+                "schedule_datetime",
+            )
+        if 'duration_end_time' in update_data:
+            update_data['duration_end_time'] = validate_schedule_year(
+                normalize_to_naive_utc(update_data['duration_end_time']),
+                "duration_end_time",
+            )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
     sched_changed = ('schedule_type' in update_data or 
                      'schedule_cron' in update_data or 
                      'schedule_datetime' in update_data or
@@ -9050,7 +9116,7 @@ def get_execution_logs(execution_id: int, db: Session = Depends(get_db)):
     return [
         {
             "id": l.id,
-            "timestamp": l.timestamp.isoformat(),
+            "timestamp": format_utc_iso(l.timestamp),
             "level": l.level,
             "message": l.message
         } for l in logs

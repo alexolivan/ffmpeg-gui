@@ -200,10 +200,172 @@ class TestServiceRestartTask(unittest.IsolatedAsyncioTestCase):
         ex = self.db.query(TaskExecution).get(execution.id)
         self.assertEqual(ex.status, "error")
 
-        # Both svc1 and svc3 were attempted
+        # Verify both svc1 and svc3 were attempted
         called_ids = [call.args[0] for call in self.mock_pm.stop_process.call_args_list]
         self.assertIn(self.svc1.id, called_ids)
         self.assertIn(self.svc3.id, called_ids)
+
+    async def test_service_restart_all_pending_restart_orders_by_startup_order(self):
+        svc_clean = Service(
+            name="Clean Running Service",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={"startup_order": 1, "input_config": {"type": "testsrc"}, "output_config": {}},
+            last_started_config={"input_config": {"type": "testsrc"}, "output_config": {}},
+        )
+        svc_dirty_later = Service(
+            name="Dirty Running Order 20",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={"startup_order": 20, "input_config": {"type": "testsrc", "fps": 50}, "output_config": {}},
+            last_started_config={"input_config": {"type": "testsrc", "fps": 25}, "output_config": {}},
+        )
+        svc_dirty_first = Service(
+            name="Dirty Running Order 5",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={"startup_order": 5, "input_config": {"type": "testsrc", "fps": 60}, "output_config": {}},
+            last_started_config={"input_config": {"type": "testsrc", "fps": 30}, "output_config": {}},
+        )
+        self.db.add_all([svc_clean, svc_dirty_later, svc_dirty_first])
+        self.db.commit()
+        self.db.refresh(svc_clean)
+        self.db.refresh(svc_dirty_later)
+        self.db.refresh(svc_dirty_first)
+
+        try:
+            task = ScheduledTask(
+                name="Nightly All Pending Restarter",
+                command="system://service_restart",
+                is_system=False,
+                schedule_type="recurring",
+                schedule_cron="0 4 * * *",
+                input_config={
+                    "type": "service_restart",
+                    "target_mode": "all_pending_restart",
+                    "service_ids": [],
+                    "stagger_delay_seconds": 0,
+                    "only_if_running": True,
+                },
+                output_config={},
+                codec_config={},
+            )
+            self.db.add(task)
+            self.db.commit()
+
+            execution = TaskExecution(task_id=task.id, status="pending")
+            self.db.add(execution)
+            self.db.commit()
+
+            await self.manager._run_system_task(execution.id, task.command)
+
+            self.db.expire_all()
+            ex = self.db.query(TaskExecution).get(execution.id)
+            self.assertEqual(ex.status, "finished")
+
+            called_ids = [call.args[0] for call in self.mock_pm.stop_process.call_args_list]
+            self.assertEqual(called_ids, [svc_dirty_first.id, svc_dirty_later.id])
+            self.assertNotIn(svc_clean.id, called_ids)
+        finally:
+            self.db.query(TaskExecutionLog).delete()
+            self.db.query(TaskExecution).delete()
+            self.db.query(ScheduledTask).delete()
+            self.db.query(Service).filter(
+                Service.id.in_([svc_clean.id, svc_dirty_later.id, svc_dirty_first.id])
+            ).delete(synchronize_session=False)
+            self.db.commit()
+
+    async def test_service_restart_all_pending_none_pending_finishes_cleanly(self):
+        # Ensure our fixture services have matching last_started_config (clean)
+        task = ScheduledTask(
+            name="Empty Pending Restarter",
+            command="system://service_restart",
+            is_system=False,
+            schedule_type="manual",
+            input_config={
+                "type": "service_restart",
+                "target_mode": "all_pending_restart",
+                "service_ids": [],
+                "stagger_delay_seconds": 0,
+                "only_if_running": True,
+            },
+            output_config={},
+            codec_config={},
+        )
+        self.db.add(task)
+        self.db.commit()
+
+        execution = TaskExecution(task_id=task.id, status="pending")
+        self.db.add(execution)
+        self.db.commit()
+
+        await self.manager._run_system_task(execution.id, task.command)
+
+        self.db.expire_all()
+        ex = self.db.query(TaskExecution).get(execution.id)
+        self.assertEqual(ex.status, "finished")
+        self.assertEqual(self.mock_pm.stop_process.call_count, 0)
+
+    async def test_service_restart_selected_only_if_pending_skips_clean(self):
+        svc_clean = Service(
+            name="Selected Clean Svc",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={"input_config": {"a": 1}, "output_config": {}},
+            last_started_config={"input_config": {"a": 1}, "output_config": {}},
+        )
+        svc_dirty = Service(
+            name="Selected Dirty Svc",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={"input_config": {"a": 2}, "output_config": {}},
+            last_started_config={"input_config": {"a": 1}, "output_config": {}},
+        )
+        self.db.add_all([svc_clean, svc_dirty])
+        self.db.commit()
+        self.db.refresh(svc_clean)
+        self.db.refresh(svc_dirty)
+
+        try:
+            task = ScheduledTask(
+                name="Selected Conditional Pending",
+                command="system://service_restart",
+                is_system=False,
+                schedule_type="manual",
+                input_config={
+                    "type": "service_restart",
+                    "target_mode": "selected",
+                    "service_ids": [svc_clean.id, svc_dirty.id],
+                    "only_if_pending_restart": True,
+                    "stagger_delay_seconds": 0,
+                    "only_if_running": True,
+                },
+                output_config={},
+                codec_config={},
+            )
+            self.db.add(task)
+            self.db.commit()
+
+            execution = TaskExecution(task_id=task.id, status="pending")
+            self.db.add(execution)
+            self.db.commit()
+
+            await self.manager._run_system_task(execution.id, task.command)
+
+            self.db.expire_all()
+            ex = self.db.query(TaskExecution).get(execution.id)
+            self.assertEqual(ex.status, "finished")
+
+            called_ids = [call.args[0] for call in self.mock_pm.stop_process.call_args_list]
+            self.assertEqual(called_ids, [svc_dirty.id])
+            logs = self.db.query(TaskExecutionLog).filter(TaskExecutionLog.execution_id == execution.id).all()
+            self.assertTrue(any("Selected Clean Svc" in l.message and "skipped" in l.message.lower() for l in logs))
+        finally:
+            self.db.query(TaskExecutionLog).delete()
+            self.db.query(TaskExecution).delete()
+            self.db.query(ScheduledTask).delete()
+            self.db.query(Service).filter(Service.id.in_([svc_clean.id, svc_dirty.id])).delete(synchronize_session=False)
+            self.db.commit()
 
 
 class TestServiceRestartAPI(unittest.TestCase):
@@ -312,3 +474,41 @@ class TestServiceRestartAPI(unittest.TestCase):
 
         imported = self.db.query(ScheduledTask).filter(ScheduledTask.name.like("%Export Restart%")).all()
         self.assertTrue(any(t.command == "system://service_restart" for t in imported))
+
+    def test_create_all_pending_restart_task_and_reject_invalid_target_mode(self):
+        payload = {
+            "name": "API Test All Pending Restart",
+            "command": "system://service_restart",
+            "is_active": True,
+            "schedule_type": "recurring",
+            "schedule_cron": "0 4 * * *",
+            "input_config": {
+                "type": "service_restart",
+                "target_mode": "all_pending_restart",
+                "service_ids": [],
+                "stagger_delay_seconds": 5,
+                "only_if_running": True,
+                "only_if_pending_restart": True,
+            },
+            "output_config": {},
+            "codec_config": {},
+        }
+        res = self.client.post("/tasks", json=payload)
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["command"], "system://service_restart")
+        self.assertEqual(data["input_config"]["target_mode"], "all_pending_restart")
+        self.assertEqual(data["input_config"]["service_ids"], [])
+        task_id = data["id"]
+
+        bad_put = self.client.put(
+            f"/tasks/{task_id}",
+            json={
+                "input_config": {
+                    "type": "service_restart",
+                    "target_mode": "bogus_mode",
+                    "service_ids": [],
+                }
+            },
+        )
+        self.assertEqual(bad_put.status_code, 400)

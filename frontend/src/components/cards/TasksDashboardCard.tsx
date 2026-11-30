@@ -1,5 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatTime24h, parseUtcIso } from '../../utils/dateTimeFormat';
 
 interface TasksDashboardCardProps {
   taskStats: {
@@ -12,7 +13,8 @@ interface TasksDashboardCardProps {
 
 function formatRelativeNextRun(isoString: string | null, t: any): string {
   if (!isoString) return '';
-  const target = new Date(isoString);
+  const target = parseUtcIso(isoString);
+  if (!target) return '';
   const now = new Date();
   const diffMs = target.getTime() - now.getTime();
 
@@ -154,7 +156,7 @@ export const TasksDashboardCard: React.FC<TasksDashboardCardProps> = ({
                   </span>
                   {task.next_run && (
                     <span className="text-[8px] text-text-secondary font-mono block">
-                      {new Date(task.next_run).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {formatTime24h(task.next_run)}
                     </span>
                   )}
                 </div>

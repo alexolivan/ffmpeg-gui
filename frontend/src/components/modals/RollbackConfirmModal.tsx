@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { BuildProfile } from '../BuildProfileCard';
 import { UndoIcon } from '../Icons';
 import { formatRecipeChangeLabel, type RecipeSnapshot } from '../../utils/forgeBuildHelpers';
+import { formatDateTime24h } from '../../utils/dateTimeFormat';
 
 interface RollbackConfirmModalProps {
   build: BuildProfile;
@@ -27,14 +28,7 @@ function summarizeSnapshot(snap?: RecipeSnapshot | null): string[] {
 }
 
 function formatIsoDate(iso?: string | null): string {
-  if (!iso) return '—';
-  return new Date(iso).toLocaleString('es-ES', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTime24h(iso, { fallback: '—' });
 }
 
 export const RollbackConfirmModal: React.FC<RollbackConfirmModalProps> = ({
