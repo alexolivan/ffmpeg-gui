@@ -507,6 +507,39 @@ class TestCloudTunnelClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(types, ["http_resp_start", "http_resp_chunk", "http_resp_end"])
         self.assertEqual(decode_body(sent_frames[1]["data_b64"]), b"PNG_BYTES!")
 
+    async def test_static_html_with_accept_ranges_stays_buffered_for_proxy_rewrite(self):
+        """Starlette FileResponse sets Accept-Ranges: bytes on index.html/CSS/JS; must stay http_resp so CloudHub can rewrite /assets/ paths."""
+        async def static_html_app(scope, receive, send):
+            html = b'<html><script src="/assets/index-XYZ.js"></script></html>'
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    [b"content-type", b"text/html; charset=utf-8"],
+                    [b"accept-ranges", b"bytes"],
+                    [b"content-length", str(len(html)).encode("ascii")],
+                ],
+            })
+            await send({"type": "http.response.body", "body": html, "more_body": False})
+
+        self.client.app = static_html_app
+        sent_frames = []
+
+        class FakeWS:
+            async def send(self, data):
+                sent_frames.append(json.loads(data))
+
+        await self.client._handle_asgi_http(FakeWS(), {
+            "stream_id": "s_html",
+            "method": "GET",
+            "path": "/",
+            "headers": {},
+            "supports_stream": True,
+        }, "secret", False)
+
+        self.assertEqual([f["type"] for f in sent_frames], ["http_resp"])
+        self.assertIn(b"/assets/index-XYZ.js", decode_body(sent_frames[0]["body"]))
+
 
 if __name__ == "__main__":
     unittest.main()

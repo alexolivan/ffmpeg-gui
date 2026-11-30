@@ -713,8 +713,6 @@ class CloudTunnelClient:
                         is_streaming_headers = True
                     elif k_low == "content-disposition" and "attachment" in v_low:
                         is_streaming_headers = True
-                    elif k_low == "accept-ranges" and "bytes" in v_low:
-                        is_streaming_headers = True
                     elif k_low == "content-type" and (
                         v_low.startswith("audio/")
                         or v_low.startswith("video/")
