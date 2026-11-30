@@ -220,6 +220,20 @@ export async function uploadFileChunked({
           if (err instanceof DOMException && err.name === 'AbortError') throw err;
           lastErr = err instanceof Error ? err : new Error(String(err));
           if (attempt >= 3) throw lastErr;
+          if (signal?.aborted) {
+            throw new DOMException('Upload aborted', 'AbortError');
+          }
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(new DOMException('Upload aborted', 'AbortError'));
+            };
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            }, 500 * attempt);
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
         }
       }
 

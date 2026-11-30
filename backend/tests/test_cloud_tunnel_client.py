@@ -10,7 +10,13 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.database.models import Base, SystemSettings
-from backend.core.cloud_tunnel_client import CloudTunnelClient, encode_body, decode_body
+from backend.core.cloud_tunnel_client import (
+    CloudTunnelClient,
+    MAX_TUNNEL_FRAME_BYTES,
+    MAX_TUNNEL_WS_MESSAGE_BYTES,
+    encode_body,
+    decode_body,
+)
 from backend.core.update_checker import check_latest_release
 try:
     from core.auth_manager import auth_manager
@@ -442,6 +448,64 @@ class TestCloudTunnelClient(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(disconnected.is_set())
         self.assertEqual(sent_frames[0]["type"], "http_resp_start")
         self.assertEqual(sent_frames[-1]["type"], "http_resp_end")
+
+    async def test_connection_loop_sets_large_ws_max_size(self):
+        """Verify outbound tunnel sets websockets.connect max_size above 1 MiB default."""
+        with self.Session() as session:
+            settings = session.query(SystemSettings).first()
+            settings.cloudhub_enabled = True
+            session.commit()
+
+        captured_kwargs = {}
+
+        def fake_connect(url, **kwargs):
+            captured_kwargs.update(kwargs)
+            self.client._running = False
+            raise asyncio.CancelledError()
+
+        self.client._running = True
+        with patch("backend.core.cloud_tunnel_client.websockets.connect", side_effect=fake_connect):
+            try:
+                await asyncio.wait_for(self.client._connection_loop(), timeout=2.0)
+            except asyncio.CancelledError:
+                pass
+
+        self.assertIn("max_size", captured_kwargs)
+        self.assertEqual(captured_kwargs["max_size"], MAX_TUNNEL_WS_MESSAGE_BYTES)
+        self.assertGreaterEqual(captured_kwargs["max_size"], MAX_TUNNEL_FRAME_BYTES)
+
+    async def test_streaming_response_for_attachment_download_images(self):
+        """Verify Content-Disposition attachment triggers chunked streaming even for image/png."""
+        async def image_download_app(scope, receive, send):
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    [b"content-type", b"image/png"],
+                    [b"content-disposition", b'attachment; filename="overlay.png"'],
+                    [b"content-length", b"10"],
+                ],
+            })
+            await send({"type": "http.response.body", "body": b"PNG_BYTES!", "more_body": False})
+
+        self.client.app = image_download_app
+        sent_frames = []
+
+        class FakeWS:
+            async def send(self, data):
+                sent_frames.append(json.loads(data))
+
+        await self.client._handle_asgi_http(FakeWS(), {
+            "stream_id": "s_dl_img",
+            "method": "GET",
+            "path": "/api/media/assets/1/download",
+            "headers": {},
+            "supports_stream": True,
+        }, "secret", False)
+
+        types = [f["type"] for f in sent_frames]
+        self.assertEqual(types, ["http_resp_start", "http_resp_chunk", "http_resp_end"])
+        self.assertEqual(decode_body(sent_frames[1]["data_b64"]), b"PNG_BYTES!")
 
 
 if __name__ == "__main__":

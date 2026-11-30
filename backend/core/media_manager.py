@@ -20,8 +20,9 @@ logger = logging.getLogger("MediaManager")
 
 CLOUDHUB_ROOT_DIR = "_cloudhub"
 UPLOADS_STAGING_DIR = ".ffmpeg_gui_uploads"
-DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024  # 2 MiB (well under CloudHub WS frame limits)
-MAX_CHUNK_SIZE = 5 * 1024 * 1024      # 5 MiB hard ceiling per chunk
+DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024      # 2 MiB for direct LAN uploads
+CLOUDHUB_SAFE_CHUNK_SIZE = 512 * 1024     # 512 KiB raw -> ~683 KiB base64 JSON frame (safe under 1 MiB proxies)
+MAX_CHUNK_SIZE = 5 * 1024 * 1024          # 5 MiB hard ceiling per chunk
 MIN_FREE_MARGIN_BYTES = 50 * 1024 * 1024  # 50 MiB safety margin
 
 VALID_VISIBILITIES = frozenset({"private", "shared_read", "shared_write"})
@@ -452,13 +453,17 @@ def init_chunked_upload(
     chunk_size_bytes: Optional[int],
     overwrite: bool,
     ctx: AuthzContext,
+    via_cloudhub: bool = False,
 ) -> Dict[str, Any]:
     require_folder_action(ctx, folder, "upload")
     clean_filename = sanitize_name(filename)
     if total_size_bytes < 0:
         raise HTTPException(status_code=400, detail="total_size_bytes must be >= 0")
 
-    chunk_size = min(MAX_CHUNK_SIZE, max(64 * 1024, int(chunk_size_bytes or DEFAULT_CHUNK_SIZE)))
+    is_tunnel = via_cloudhub or ctx.channel == "cloudhub"
+    max_allowed = CLOUDHUB_SAFE_CHUNK_SIZE if is_tunnel else MAX_CHUNK_SIZE
+    default_size = CLOUDHUB_SAFE_CHUNK_SIZE if is_tunnel else DEFAULT_CHUNK_SIZE
+    chunk_size = min(max_allowed, max(64 * 1024, int(chunk_size_bytes or default_size)))
     rel_path = f"{folder.relative_dir}/{clean_filename}" if folder.relative_dir else clean_filename
     target_abs = resolve_safe_path(storage.path, rel_path)
 
