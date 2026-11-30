@@ -348,19 +348,12 @@ export const RECORDING_CONTAINERS_VIDEO: RecordingContainerOption[] = [
 
 export const RECORDING_CONTAINERS_AUDIO: RecordingContainerOption[] = [
   {
-    value: 'mka',
-    ext: 'mka',
-    label: 'Matroska Audio (MKA)',
-    crashSafe: true,
-    browserPlayable: false,
-    recommended: true,
-  },
-  {
     value: 'mp3',
     ext: 'mp3',
     label: 'MP3 Audio',
     crashSafe: true,
     browserPlayable: true,
+    recommended: true,
   },
   {
     value: 'ogg',
@@ -382,6 +375,13 @@ export const RECORDING_CONTAINERS_AUDIO: RecordingContainerOption[] = [
     label: 'AAC ADTS',
     crashSafe: true,
     browserPlayable: true,
+  },
+  {
+    value: 'mka',
+    ext: 'mka',
+    label: 'Matroska Audio (MKA)',
+    crashSafe: true,
+    browserPlayable: false,
   },
 ];
 

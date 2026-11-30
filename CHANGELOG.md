@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.82.1] - 2026-11-30
+
+### Fixed
+- **Audio-Only File Recording UX, Broadcast Recipe & Codec Compatibility (`mediaHelpers.ts`, `codecRecipeEvaluator.ts`, `DestinationPanel.tsx`, `ProcessConfigForm.tsx`)**:
+  - Switched the recommended audio-only recording container to **MP3 Audio** (web-previewable and crash-safe) and moved **MKA** to the end without the `Recommended` tag; replaced the redundant per-container `✓ Crash-Safe` pill badge with a subtle general note clarifying all selectable recording containers are crash-safe.
+  - Made the Broadcast Recipe card for `file` outputs context-aware of `hasVideo`, `isTask`, and the active container (`Ninguno (Solo Audio)` + container-matching audio codecs when audio-only).
+  - Added container-to-audio-codec policy validation (`evaluateCodecRecipeStatus` + `resolveCompatibleAudioCodecForFileContainer`), automatically adapting incompatible non-`copy` audio codecs (e.g., `pcm_s16le` when switching from PipeWire/ALSA to `mp3`/`ogg`/`flac`/`aac`) and showing a 1-click incompatibility banner if an incompatible codec is configured manually.
+
 ## [2.82.0] - 2026-11-30
 
 ### Added

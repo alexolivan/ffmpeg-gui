@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { evaluateCodecRecipeStatus } from '../codecRecipeEvaluator';
+import {
+  evaluateCodecRecipeStatus,
+  resolveCompatibleAudioCodecForFileContainer,
+  resolveEffectiveFileContainer,
+} from '../codecRecipeEvaluator';
 
 describe('codecRecipeEvaluator', () => {
   it('returns info gracefully when codecConfig is absent', () => {
@@ -119,5 +123,72 @@ describe('codecRecipeEvaluator', () => {
         hasAudio: true,
       })
     ).toBe('info');
+  });
+
+  it('evaluates file container audio codec compatibility', () => {
+    expect(
+      evaluateCodecRecipeStatus({
+        outputType: 'file',
+        acodec: 'pcm_s16le',
+        container: 'mp3',
+        hasVideo: false,
+        hasAudio: true,
+      })
+    ).toBe('warning');
+
+    expect(
+      evaluateCodecRecipeStatus({
+        outputType: 'file',
+        acodec: 'pcm_s16le',
+        container: 'ogg',
+        hasVideo: false,
+        hasAudio: true,
+      })
+    ).toBe('warning');
+
+    expect(
+      evaluateCodecRecipeStatus({
+        outputType: 'file',
+        acodec: 'libmp3lame',
+        container: 'mp3',
+        hasVideo: false,
+        hasAudio: true,
+      })
+    ).toBe('ok');
+
+    expect(
+      evaluateCodecRecipeStatus({
+        outputType: 'file',
+        acodec: 'copy',
+        container: 'mp3',
+        hasVideo: false,
+        hasAudio: true,
+      })
+    ).toBe('ok');
+
+    expect(
+      evaluateCodecRecipeStatus({
+        outputType: 'file',
+        acodec: 'pcm_s16le',
+        container: 'mka',
+        hasVideo: false,
+        hasAudio: true,
+      })
+    ).toBe('ok');
+  });
+
+  it('resolves compatible audio codecs and effective containers for file recordings', () => {
+    expect(resolveEffectiveFileContainer(undefined, false, false)).toBe('mp3');
+    expect(resolveEffectiveFileContainer('mp4', false, false)).toBe('mp3');
+    expect(resolveEffectiveFileContainer(undefined, true, false)).toBe('mp4_frag');
+    expect(resolveEffectiveFileContainer(undefined, false, true)).toBe('mp3');
+
+    expect(resolveCompatibleAudioCodecForFileContainer('mp3', 'pcm_s16le')).toBe('libmp3lame');
+    expect(resolveCompatibleAudioCodecForFileContainer('ogg', 'pcm_s16le')).toBe('libopus');
+    expect(resolveCompatibleAudioCodecForFileContainer('flac', 'pcm_s16le')).toBe('flac');
+    expect(resolveCompatibleAudioCodecForFileContainer('aac', 'pcm_s16le')).toBe('aac');
+    expect(resolveCompatibleAudioCodecForFileContainer('wav', 'aac')).toBe('pcm_s16le');
+    expect(resolveCompatibleAudioCodecForFileContainer('mp3', 'copy')).toBeNull();
+    expect(resolveCompatibleAudioCodecForFileContainer('mka', 'pcm_s16le')).toBeNull();
   });
 });

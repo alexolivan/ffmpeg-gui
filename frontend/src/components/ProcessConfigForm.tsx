@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import InputSourcePanel from './source/InputSourcePanel';
 import type { InputSourceConfig } from './source/InputSourcePanel';
@@ -21,6 +21,10 @@ import { AliasField } from './common/AliasField';
 import { SearchableSelect } from './common/SearchableSelect';
 import { findNextAvailableOutputPort, findOutputPortCollision } from '../utils/outputPortCollision';
 import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../utils/dateTimeFormat';
+import {
+  resolveCompatibleAudioCodecForFileContainer,
+  resolveEffectiveFileContainer,
+} from '../utils/codecRecipeEvaluator';
 
 const VIDEO_ALLOWED_TYPES = ['file', 'desktop', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'v4l2', 'lavfi_video', 'rtmp', 'hls'];
 const AUDIO_ALLOWED_TYPES = ['file', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'alsa', 'lavfi_audio', 'http_audio', 'rtmp', 'hls', 'pipewire'];
@@ -655,6 +659,42 @@ const hasNDICodecIncompatibility = isNDIOutput && (
     (config.has_audio && config.audio_codec_id !== 'pcm_s16le')
   );
 
+  const effectiveFileContainer = useMemo(
+    () =>
+      config.output.type === 'file'
+        ? resolveEffectiveFileContainer(config.output.container, config.has_video, isTask)
+        : undefined,
+    [config.output.type, config.output.container, config.has_video, isTask]
+  );
+
+  const fileAudioCodecSuggestion = useMemo(() => {
+    if (config.output.type !== 'file' || !config.has_audio || !effectiveFileContainer) {
+      return null;
+    }
+    const effInputType = config.use_secondary_input ? config.input2.type : config.input1.type;
+    const availAudioIds = getAvailableAudioCodecs(
+      selectedBuildOptions,
+      'file',
+      systemCapabilities || undefined,
+      effInputType
+    ).map((c) => c.id);
+    return resolveCompatibleAudioCodecForFileContainer(
+      effectiveFileContainer,
+      config.audio_codec_id,
+      availAudioIds
+    );
+  }, [
+    config.output.type,
+    config.has_audio,
+    config.audio_codec_id,
+    config.use_secondary_input,
+    config.input1.type,
+    config.input2.type,
+    effectiveFileContainer,
+    selectedBuildOptions,
+    systemCapabilities,
+  ]);
+
   const selectedBuild = availableBuilds.find(b => b.id === config.ffmpeg_build_id);
   const activeBuild = selectedBuild || availableBuilds.find(b => b.is_default);
   const isFfmpeg9Plus = Boolean(activeBuild && (() => {
@@ -1021,7 +1061,30 @@ const hasNDICodecIncompatibility = isNDIOutput && (
     }
 
     if (oldType === newType) {
-      setConfig(prev => ({ ...prev, output }));
+      setConfig(prev => {
+        const next: ProcessConfig = { ...prev, output };
+        if (newType === 'file' && prev.has_audio) {
+          const effInputType = prev.use_secondary_input ? prev.input2.type : prev.input1.type;
+          const availAudio = getAvailableAudioCodecs(
+            selectedBuildOptions,
+            'file',
+            systemCapabilities || undefined,
+            effInputType
+          );
+          const effContainer = resolveEffectiveFileContainer(output.container, prev.has_video, isTask);
+          const suggestedAcodec = resolveCompatibleAudioCodecForFileContainer(
+            effContainer,
+            prev.audio_codec_id,
+            availAudio.map(c => c.id)
+          );
+          if (suggestedAcodec) {
+            const codecDef = availAudio.find(c => c.id === suggestedAcodec) || AUDIO_CODECS.find(c => c.id === suggestedAcodec);
+            next.audio_codec_id = suggestedAcodec;
+            next.audio_codec_params = codecDef ? getDefaultParams(codecDef) : {};
+          }
+        }
+        return next;
+      });
       return;
     }
 
@@ -1042,6 +1105,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
       (finalOutput as any).name = '';
     } else if (newType === 'file') {
       finalOutput.path = '';
+      finalOutput.container = resolveEffectiveFileContainer(finalOutput.container, finalHasVideo, isTask);
     } else if (newType === 'hls') {
       finalOutput.path = '';
       (finalOutput as any).hls_stream_name = '';
@@ -1111,16 +1175,31 @@ const hasNDICodecIncompatibility = isNDIOutput && (
       });
     } else {
       const isPcmViable = isPcmPassthroughViable(effectiveInputType, newType);
+      const suggestedFileAcodec =
+        newType === 'file' && finalHasAudio && !isPcmViable
+          ? resolveCompatibleAudioCodecForFileContainer(
+              finalOutput.container,
+              config.audio_codec_id,
+              availableAudio.map(c => c.id)
+            )
+          : null;
+      const suggestedCodecDef = suggestedFileAcodec
+        ? availableAudio.find(c => c.id === suggestedFileAcodec) || AUDIO_CODECS.find(c => c.id === suggestedFileAcodec)
+        : null;
       setConfig(prev => ({ 
         ...prev, 
         output: finalOutput,
         has_video: finalHasVideo,
         has_audio: finalHasAudio,
-        audio_codec_id: isPcmViable ? 'copy' : prev.audio_codec_id,
-        audio_codec_params: isPcmViable ? {} : prev.audio_codec_params,
+        audio_codec_id: isPcmViable
+          ? 'copy'
+          : (suggestedFileAcodec || prev.audio_codec_id),
+        audio_codec_params: isPcmViable
+          ? {}
+          : (suggestedCodecDef ? getDefaultParams(suggestedCodecDef) : prev.audio_codec_params),
       }));
     }
-  }, [config.output.type, config.video_codec_id, config.audio_codec_id, config.has_video, config.has_audio, selectedBuildOptions, systemCapabilities, getNextAvailablePort, canChangeStreamMode, t]);
+  }, [config.output.type, config.video_codec_id, config.audio_codec_id, config.has_video, config.has_audio, config.use_secondary_input, config.input1.type, config.input2.type, isTask, selectedBuildOptions, systemCapabilities, getNextAvailablePort, canChangeStreamMode, t]);
 
   const handleLifecycleOrSchedulingChange = useCallback((updates: any) => {
     setConfig(prev => ({
@@ -1513,6 +1592,42 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 video_codec_params: prev.has_video ? {} : prev.video_codec_params,
                 audio_codec_id: prev.has_audio ? 'pcm_s16le' : prev.audio_codec_id,
                 audio_codec_params: prev.has_audio ? { ar: '48000', ac: '2' } : prev.audio_codec_params,
+              }));
+            }}
+            className="flex-shrink-0 flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-black font-black px-3 py-1.5 rounded-lg transition-colors cursor-pointer text-xs"
+          >
+            <ToolsIcon size={14} /> {t('forge.autoFixCompatible', 'Ajustar a compatible')}
+          </button>
+        </div>
+      )}
+
+      {fileAudioCodecSuggestion && (
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-300 mb-3 animate-in fade-in slide-in-from-top-1 duration-200">
+          <div className="flex items-start gap-2.5">
+            <span className="text-sm mt-0.5 text-amber-400">
+              <ShieldIcon size={14} />
+            </span>
+            <div>
+              <strong>{t('forge.incompatibleCodecTitle', 'Configuración de códec incompatible:')}</strong>{' '}
+              {t(
+                'forge.fileAudioIncompatNotice',
+                'El códec de audio actual ({{current}}) no es compatible con el contenedor {{container}}. Cámbialo a {{suggested}} o usa Stream Copy si la fuente ya está codificada en un formato compatible.',
+                {
+                  current: config.audio_codec_id,
+                  container: (effectiveFileContainer || '').toUpperCase(),
+                  suggested: fileAudioCodecSuggestion,
+                }
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const codecDef = AUDIO_CODECS.find(c => c.id === fileAudioCodecSuggestion);
+              setConfig(prev => ({
+                ...prev,
+                audio_codec_id: fileAudioCodecSuggestion,
+                audio_codec_params: codecDef ? getDefaultParams(codecDef) : {},
               }));
             }}
             className="flex-shrink-0 flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-black font-black px-3 py-1.5 rounded-lg transition-colors cursor-pointer text-xs"
