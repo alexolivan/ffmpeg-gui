@@ -821,3 +821,236 @@ async def rescan_storage(
         "missing": missing,
         "errors": errors,
     }
+
+
+def resolve_media_asset_path(
+    db: Session,
+    asset_id: Any,
+) -> Optional[Tuple[str, int, str]]:
+    """Resolve (abs_path, storage_id, relative_path) for a cataloged MediaAsset ID."""
+    if asset_id is None:
+        return None
+    try:
+        aid = int(asset_id)
+    except (TypeError, ValueError):
+        return None
+    asset = db.query(MediaAsset).filter(MediaAsset.id == aid).first()
+    if not asset:
+        return None
+    storage = db.query(Storage).filter(Storage.id == asset.storage_id).first()
+    if not storage or not storage.path:
+        return None
+    return resolve_safe_path(storage.path, asset.relative_path), storage.id, asset.relative_path
+
+
+def resolve_media_folder_dir(
+    db: Session,
+    folder_id: Any,
+) -> Optional[Tuple[str, int, str]]:
+    """Resolve (abs_dir, storage_id, relative_dir) for a MediaFolder ID."""
+    if folder_id is None:
+        return None
+    try:
+        fid = int(folder_id)
+    except (TypeError, ValueError):
+        return None
+    folder = db.query(MediaFolder).filter(MediaFolder.id == fid).first()
+    if not folder:
+        return None
+    storage = db.query(Storage).filter(Storage.id == folder.storage_id).first()
+    if not storage or not storage.path:
+        return None
+    return resolve_safe_path(storage.path, folder.relative_dir), storage.id, folder.relative_dir
+
+
+def find_containing_folder(db: Session, storage: Storage, rel_posix: str) -> MediaFolder:
+    """Return deepest cataloged MediaFolder matching rel_posix (auto-provisioning system roots)."""
+    ensure_storage_system_folders(db, storage)
+    all_folders = db.query(MediaFolder).filter(MediaFolder.storage_id == storage.id).all()
+    clean_rel = (rel_posix or "").strip("/")
+    return _deepest_matching_folder(all_folders, clean_rel)
+
+
+def _resolve_manual_storage_and_folder(
+    db: Session,
+    ctx: AuthzContext,
+    storage_id: Any,
+    relative_path: Optional[str],
+    raw_path: Optional[str],
+) -> Tuple[Optional[Storage], Optional[MediaFolder], str]:
+    """Confine manual file paths to Storage(type='media') and locate enclosing MediaFolder."""
+    if storage_id is not None and str(storage_id).strip() != "":
+        try:
+            sid = int(storage_id)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid storage_id")
+        storage = db.query(Storage).filter(Storage.id == sid, Storage.type == "media").first()
+        if not storage:
+            raise HTTPException(
+                status_code=403 if not ctx.is_owner else 404,
+                detail="Target storage is not an authorized Media Storage",
+            )
+        try:
+            rel_posix = normalize_rel_posix(relative_path or "")
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+        resolve_safe_path(storage.path, rel_posix)
+        folder = find_containing_folder(db, storage, rel_posix)
+        return storage, folder, rel_posix
+
+    path_str = (raw_path or "").strip()
+    if not path_str:
+        return None, None, ""
+
+    try:
+        abs_real = os.path.realpath(os.path.abspath(path_str))
+    except OSError:
+        if not ctx.is_owner:
+            raise HTTPException(status_code=403, detail="Invalid file path outside Media Storage")
+        return None, None, ""
+
+    best_st: Optional[Storage] = None
+    best_len = -1
+    for st in db.query(Storage).filter(Storage.type == "media").all():
+        if not st.path:
+            continue
+        try:
+            st_real = os.path.realpath(os.path.abspath(st.path))
+            if os.path.commonpath([st_real, abs_real]) == st_real and len(st_real) > best_len:
+                best_st = st
+                best_len = len(st_real)
+        except Exception:
+            continue
+
+    if not best_st:
+        if not ctx.is_owner:
+            raise HTTPException(
+                status_code=403,
+                detail="CloudHub users may only reference files inside an authorized Media Storage",
+            )
+        return None, None, ""
+
+    st_real = os.path.realpath(os.path.abspath(best_st.path))
+    rel_raw = "" if abs_real == st_real else os.path.relpath(abs_real, st_real).replace(os.sep, "/").strip("/")
+    try:
+        rel_posix = normalize_rel_posix(rel_raw)
+    except ValueError as ve:
+        raise HTTPException(status_code=403 if not ctx.is_owner else 400, detail=str(ve))
+    folder = find_containing_folder(db, best_st, rel_posix)
+    return best_st, folder, rel_posix
+
+
+def validate_and_sync_media_io_config(
+    db: Session,
+    ctx: AuthzContext,
+    input_cfg: Optional[dict],
+    output_cfg: Optional[dict],
+    filter_cfg: Optional[dict],
+) -> None:
+    """Sync managed media_asset_id / media_folder_id references and enforce CloudHub path confinement."""
+    # 1. Input nodes
+    for node in _extract_input_nodes(input_cfg):
+        if not isinstance(node, dict) or node.get("type") != "file":
+            continue
+        asset_id = node.get("media_asset_id")
+        if asset_id is not None and str(asset_id).strip() != "":
+            try:
+                aid = int(asset_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid input media_asset_id")
+            asset = db.query(MediaAsset).filter(MediaAsset.id == aid).first()
+            if not asset:
+                raise HTTPException(status_code=404, detail="Selected input media asset not found")
+            folder = db.query(MediaFolder).filter(MediaFolder.id == asset.folder_id).first()
+            storage = db.query(Storage).filter(Storage.id == asset.storage_id).first()
+            if not folder or not storage:
+                raise HTTPException(status_code=404, detail="Selected input media asset storage/folder not found")
+            if not ctx.is_owner:
+                require_folder_action(ctx, folder, "read")
+            node["media_source_mode"] = "managed"
+            node["media_asset_id"] = asset.id
+            node["storage_id"] = asset.storage_id
+            node["relative_path"] = asset.relative_path
+            node["path"] = resolve_safe_path(storage.path, asset.relative_path)
+        elif not ctx.is_owner:
+            storage, folder, rel_posix = _resolve_manual_storage_and_folder(
+                db, ctx, node.get("storage_id"), node.get("relative_path"), node.get("path")
+            )
+            if folder:
+                require_folder_action(ctx, folder, "read")
+                if storage and rel_posix:
+                    node["storage_id"] = storage.id
+                    node["relative_path"] = rel_posix
+
+    # 2. Image Overlays
+    overlays = (filter_cfg or {}).get("overlays") or []
+    if isinstance(overlays, list):
+        for ov in overlays:
+            if not isinstance(ov, dict) or ov.get("type") != "image":
+                continue
+            asset_id = ov.get("media_asset_id")
+            if asset_id is not None and str(asset_id).strip() != "":
+                try:
+                    aid = int(asset_id)
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=400, detail="Invalid overlay media_asset_id")
+                asset = db.query(MediaAsset).filter(MediaAsset.id == aid).first()
+                if not asset:
+                    raise HTTPException(status_code=404, detail="Selected overlay image asset not found")
+                folder = db.query(MediaFolder).filter(MediaFolder.id == asset.folder_id).first()
+                storage = db.query(Storage).filter(Storage.id == asset.storage_id).first()
+                if not folder or not storage:
+                    raise HTTPException(status_code=404, detail="Selected overlay image storage/folder not found")
+                if not ctx.is_owner:
+                    require_folder_action(ctx, folder, "read")
+                ov["media_source_mode"] = "managed"
+                ov["media_asset_id"] = asset.id
+                ov["storage_id"] = asset.storage_id
+                ov["relative_path"] = asset.relative_path
+                ov["path"] = resolve_safe_path(storage.path, asset.relative_path)
+            elif not ctx.is_owner:
+                storage, folder, rel_posix = _resolve_manual_storage_and_folder(
+                    db, ctx, ov.get("storage_id"), ov.get("relative_path"), ov.get("path")
+                )
+                if folder:
+                    require_folder_action(ctx, folder, "read")
+                    if storage and rel_posix:
+                        ov["storage_id"] = storage.id
+                        ov["relative_path"] = rel_posix
+
+    # 3. Output file destination
+    if isinstance(output_cfg, dict) and output_cfg.get("type") == "file":
+        folder_id = output_cfg.get("media_folder_id")
+        if folder_id is not None and str(folder_id).strip() != "":
+            try:
+                fid = int(folder_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid output media_folder_id")
+            folder = db.query(MediaFolder).filter(MediaFolder.id == fid).first()
+            if not folder:
+                raise HTTPException(status_code=404, detail="Selected output media folder not found")
+            storage = db.query(Storage).filter(Storage.id == folder.storage_id).first()
+            if not storage:
+                raise HTTPException(status_code=404, detail="Selected output media storage not found")
+            if not ctx.is_owner:
+                require_folder_action(ctx, folder, "upload")
+            raw_prefix = output_cfg.get("filename_prefix")
+            if raw_prefix is not None and str(raw_prefix).strip() != "":
+                try:
+                    sanitize_name(str(raw_prefix))
+                except ValueError as ve:
+                    raise HTTPException(status_code=400, detail=f"Invalid filename_prefix: {ve}")
+            output_cfg["media_source_mode"] = "managed"
+            output_cfg["media_folder_id"] = folder.id
+            output_cfg["storage_id"] = storage.id
+            output_cfg["relative_path"] = folder.relative_dir
+        elif not ctx.is_owner:
+            storage, folder, rel_posix = _resolve_manual_storage_and_folder(
+                db, ctx, output_cfg.get("storage_id"), output_cfg.get("relative_path"), output_cfg.get("path")
+            )
+            if folder:
+                require_folder_action(ctx, folder, "upload")
+                if storage and rel_posix:
+                    output_cfg["storage_id"] = storage.id
+                    output_cfg["relative_path"] = rel_posix
+
