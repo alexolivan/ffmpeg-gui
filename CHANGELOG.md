@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.81.2] - 2026-11-30
+
+### Fixed
+- **Media Manager Active Storage Card Visual Highlight (`index.css`, `MediaManagerView.tsx`)**:
+  - Added theme-aware `.glass-card.glass-card-active` styling in `index.css` so unlayered `.glass-card` border/background rules no longer override active storage selection styling across Tailwind v4 themes.
+  - Added an active indicator dot, highlighted item badge, `aria-pressed`, and inactive opacity dimming on storage selector cards in `MediaManagerView` for clear toggle feedback.
+
 ## [2.81.1] - 2026-11-30
 
 ### Fixed

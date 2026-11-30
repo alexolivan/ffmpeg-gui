@@ -370,18 +370,34 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
               <button
                 key={st.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => handleStorageChange(st.id)}
                 className={`text-left glass-card p-3.5 rounded-2xl border transition-all cursor-pointer space-y-2 ${
                   active
-                    ? 'border-brand-lime/50 bg-brand-lime/5'
-                    : 'border-[var(--glass-border)] hover:border-brand-lime/30'
+                    ? 'glass-card-active'
+                    : 'opacity-75 hover:opacity-100'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <strong className="text-xs font-bold text-[var(--text-primary)] truncate">
-                    {st.name}
-                  </strong>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-secondary)]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 transition-all ${
+                        active
+                          ? 'bg-brand-lime shadow-[0_0_8px_var(--accent-lime)]'
+                          : 'bg-[var(--glass-border)]'
+                      }`}
+                    />
+                    <strong className="text-xs font-bold text-[var(--text-primary)] truncate">
+                      {st.name}
+                    </strong>
+                  </div>
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border shrink-0 transition-colors ${
+                      active
+                        ? 'bg-brand-lime/15 border-brand-lime/40 text-brand-lime font-bold'
+                        : 'bg-[var(--input-bg)] border-[var(--glass-border)] text-[var(--text-secondary)]'
+                    }`}
+                  >
                     {st.asset_count} {t('media.itemsLabel', 'items')}
                   </span>
                 </div>
