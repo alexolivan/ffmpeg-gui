@@ -231,6 +231,9 @@ def get_real_client_ip(request: Request) -> str:
 
 app = FastAPI(title="FFMPEG Orchestrator API")
 
+from api.media_routes import router as media_router
+app.include_router(media_router)
+
 is_reload_mode: bool = False
 _startup_lock = threading.Lock()
 _startup_initialized = False
@@ -4825,6 +4828,16 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start discovery beacon on startup: {e}")
 
+    try:
+        from core.media_manager import ensure_all_media_storage_folders, cleanup_stale_uploads
+        with SessionLocal() as db_media:
+            ensure_all_media_storage_folders(db_media)
+            removed_parts = cleanup_stale_uploads(db_media)
+            if removed_parts:
+                logger.info(f"Startup: Cleaned {removed_parts} stale chunked upload file(s).")
+    except Exception as e:
+        logger.warning(f"Failed initializing Media Manager storage folders on startup: {e}")
+
     global cloud_tunnel_client
     try:
         from core.cloud_tunnel_client import CloudTunnelClient
@@ -9286,6 +9299,12 @@ def create_storage(storage_in: StorageCreate, db: Session = Depends(get_db)):
     db.add(db_storage)
     db.commit()
     db.refresh(db_storage)
+    if db_storage.type == "media":
+        try:
+            from core.media_manager import ensure_storage_system_folders
+            ensure_storage_system_folders(db, db_storage)
+        except Exception as me:
+            logger.warning(f"Could not provision media folders for new storage #{db_storage.id}: {me}")
     refresh_hls_routes_cache(db)
     return db_storage
 
@@ -9328,6 +9347,12 @@ def update_storage(id: int, storage_in: StorageUpdate, db: Session = Depends(get
     db_storage.name = storage_in.name
     db.commit()
     db.refresh(db_storage)
+    if db_storage.type == "media":
+        try:
+            from core.media_manager import ensure_storage_system_folders
+            ensure_storage_system_folders(db, db_storage)
+        except Exception as me:
+            logger.warning(f"Could not ensure media folders for storage #{db_storage.id}: {me}")
     refresh_hls_routes_cache(db)
     return db_storage
 
@@ -9344,6 +9369,18 @@ def delete_storage(id: int, db: Session = Depends(get_db)):
     in_use = db.query(FfmpegBuild).filter(FfmpegBuild.storage_id == id).first()
     if in_use:
         raise HTTPException(status_code=400, detail="Cannot delete storage: it is currently in use by build profile(s).")
+
+    if db_storage.type == "media":
+        from database.models import MediaAsset, MediaFolder
+        recording_asset = (
+            db.query(MediaAsset)
+            .filter(MediaAsset.storage_id == id, MediaAsset.status.in_(("recording", "ingesting")))
+            .first()
+        )
+        if recording_asset:
+            raise HTTPException(status_code=409, detail="Cannot delete media storage while a file is recording or ingesting.")
+        db.query(MediaAsset).filter(MediaAsset.storage_id == id).delete(synchronize_session=False)
+        db.query(MediaFolder).filter(MediaFolder.storage_id == id).delete(synchronize_session=False)
         
     db.delete(db_storage)
     db.commit()

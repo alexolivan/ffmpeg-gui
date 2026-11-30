@@ -534,6 +534,22 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
             return None if ctx.has_domain("forge", "manage") else "Forge 'manage' permission required"
         return None if ctx.has_domain("forge", "admin") else "Forge 'admin' permission required"
 
+    # 5b. Media Manager
+    if path == "/api/media" or path.startswith("/api/media/"):
+        if path.startswith("/api/media/uploads"):
+            return None if ctx.has_domain("media", "operate") else "Media 'operate' permission required"
+        if path == "/api/media/folders" and method == "POST":
+            return None if ctx.has_domain("media", "operate") else "Media 'operate' permission required"
+        if path == "/api/media/rescan" and method == "POST":
+            return None if ctx.has_domain("media", "manage") else "Media 'manage' permission required"
+        if method == "PATCH":
+            return None if ctx.has_domain("media", "manage") else "Media 'manage' permission required"
+        if method == "DELETE" or path == "/api/media/assets/purge-missing":
+            return None if ctx.has_domain("media", "admin") else "Media 'admin' permission required"
+        if method == "GET":
+            return None if ctx.has_domain("media", "monitor") else "Media 'monitor' permission required"
+        return None if ctx.has_domain("media", "admin") else "Media 'admin' permission required"
+
     # 6. Services / Processes
     if path in ("/processes", "/api/services") and method == "GET":
         return None  # Filtered & redacted per service inside route handler
