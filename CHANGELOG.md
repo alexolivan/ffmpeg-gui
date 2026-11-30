@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.81.3] - 2026-11-30
+
+### Fixed
+- **CloudHub Tunnel Upload `502` / WebSocket `1009` Disconnect (`cloud_tunnel_client.py`, `media_manager.py`, `media_routes.py`, `mediaHelpers.ts`)**:
+  - Raised the outbound CloudHub tunnel client `websockets.connect(..., max_size=...)` from the `1 MiB` library default to `16 MiB` (`MAX_TUNNEL_WS_MESSAGE_BYTES`), preventing `1009 (message too big)` tunnel drops when forwarding base64-encoded request frames larger than ~750 KB.
+  - Added `CLOUDHUB_SAFE_CHUNK_SIZE` (`512 KiB` raw / ~`683 KiB` base64 JSON frame) when `uploads/init` originates over CloudHub (`ctx.channel == "cloudhub"` or `server == ("cloudhub-tunnel", 0)`), keeping every upload chunk safely below reverse-proxy `1 MiB` frame/body limits even when the UI requests `2 MiB`.
+  - Enabled chunked tunnel streaming (`http_resp_start`/`http_resp_chunk`) for `Content-Disposition: attachment` and `Accept-Ranges: bytes` responses (e.g., large image downloads/streams), and added abort-aware `500ms`/`1000ms` retry backoff in `uploadFileChunked`.
+
 ## [2.81.2] - 2026-11-30
 
 ### Fixed
