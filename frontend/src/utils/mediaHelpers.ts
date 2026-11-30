@@ -244,3 +244,34 @@ export async function uploadFileChunked({
     throw err;
   }
 }
+
+export interface ResolveFolderSelectionOptions {
+  preferredFolderId?: number | null;
+  fallbackFolderId?: number | null;
+}
+
+/**
+ * Resolves a valid folder ID from the refreshed folder list, preventing stale IDs
+ * after deletions or disk rescans while honoring preferred/fallback targets.
+ */
+export function resolveNextSelectedFolderId(
+  folders: MediaFolderItem[],
+  currentFolderId: number | null,
+  options?: ResolveFolderSelectionOptions
+): number | null {
+  if (folders.length === 0) return null;
+
+  const hasFolder = (id: number | null | undefined): id is number =>
+    id != null && folders.some((f) => f.id === id);
+
+  if (hasFolder(options?.preferredFolderId)) {
+    return options.preferredFolderId;
+  }
+  if (hasFolder(currentFolderId)) {
+    return currentFolderId;
+  }
+  if (hasFolder(options?.fallbackFolderId)) {
+    return options.fallbackFolderId;
+  }
+  return folders[0]?.id ?? null;
+}

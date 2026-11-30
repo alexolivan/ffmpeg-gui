@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.81.1] - 2026-11-30
+
+### Fixed
+- **Media Manager Folder Deletion Stale-Selection 404 (`mediaHelpers.ts`, `MediaManagerView.tsx`)**:
+  - Fixed a stale-closure bug in `MediaManagerView` where deleting the currently selected folder (or an ancestor folder) updated `selectedFolderId` asynchronously while `fetchAssets()` still requested the deleted `folder_id`, triggering `Failed loading media assets (404)`.
+  - Added `resolveNextSelectedFolderId` (preferring the folder's `parent_id` as fallback on deletion) and centralized post-mutation refreshes through `refreshView` with `AbortController` cancellation on superseded asset queries.
+
 ## [2.81.0] - 2026-11-30
 
 ### Added

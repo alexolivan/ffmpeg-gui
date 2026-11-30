@@ -15,6 +15,7 @@ import {
 import {
   formatAssetSpecs,
   formatBytes,
+  resolveNextSelectedFolderId,
   toErrorMessage,
   type MediaAssetItem,
   type MediaFolderItem,
@@ -67,7 +68,10 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
   const canManageGlobal = canAccessDomain(permissions, 'media', 'manage');
   const canAdminGlobal = canAccessDomain(permissions, 'media', 'admin');
 
-  const fetchStoragesAndFolders = useCallback(async (preferredStorageId?: number | null) => {
+  const fetchStoragesAndFolders = useCallback(async (
+    preferredStorageId?: number | null,
+    folderOptions?: { preferredFolderId?: number | null; fallbackFolderId?: number | null }
+  ): Promise<{ storageId: number | null; folderId: number | null } | null> => {
     try {
       setError(null);
       const stRes = await fetch(`${API}/api/media/storages`);
@@ -88,46 +92,66 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
         if (!fRes.ok) throw new Error(`Failed loading media folders (${fRes.status})`);
         const fData: MediaFolderItem[] = await fRes.json();
         setFolders(fData);
-        setSelectedFolderId((prev) =>
-          prev && fData.some((f) => f.id === prev) ? prev : fData[0]?.id ?? null
-        );
+        const nextFolderId = resolveNextSelectedFolderId(fData, selectedFolderId, folderOptions);
+        setSelectedFolderId(nextFolderId);
+        return { storageId: activeStId, folderId: nextFolderId };
       } else {
         setFolders([]);
         setSelectedFolderId(null);
+        return { storageId: null, folderId: null };
       }
     } catch (err: unknown) {
       setError(toErrorMessage(err, 'Error loading media storages'));
+      return null;
     } finally {
       setLoading(false);
     }
-  }, [API, selectedStorageId]);
+  }, [API, selectedStorageId, selectedFolderId]);
 
-  const fetchAssets = useCallback(async () => {
-    if (selectedStorageId === null) {
+  const fetchAssets = useCallback(async (
+    overrideStorageId?: number | null,
+    overrideFolderId?: number | null,
+    signal?: AbortSignal
+  ) => {
+    const effectiveStorageId = overrideStorageId !== undefined ? overrideStorageId : selectedStorageId;
+    const effectiveFolderId = overrideFolderId !== undefined ? overrideFolderId : selectedFolderId;
+    if (effectiveStorageId === null) {
       setAssets([]);
       setTotalAssets(0);
       return;
     }
     try {
       const params = new URLSearchParams();
-      params.set('storage_id', String(selectedStorageId));
-      if (selectedFolderId !== null) {
-        params.set('folder_id', String(selectedFolderId));
+      params.set('storage_id', String(effectiveStorageId));
+      if (effectiveFolderId !== null) {
+        params.set('folder_id', String(effectiveFolderId));
       }
       if (includeSubfolders) params.set('include_subfolders', 'true');
       if (kindFilter !== 'all') params.set('media_kind', kindFilter);
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
       params.set('limit', '200');
 
-      const res = await fetch(`${API}/api/media/assets?${params.toString()}`);
+      const res = await fetch(`${API}/api/media/assets?${params.toString()}`, { signal });
       if (!res.ok) throw new Error(`Failed loading media assets (${res.status})`);
       const data = await res.json();
       setAssets(Array.isArray(data.items) ? data.items : []);
       setTotalAssets(Number(data.total || 0));
     } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setError(toErrorMessage(err, 'Error loading media assets'));
     }
   }, [API, selectedStorageId, selectedFolderId, includeSubfolders, kindFilter, searchQuery]);
+
+  const refreshView = useCallback(async (
+    preferredStorageId?: number | null,
+    folderOptions?: { preferredFolderId?: number | null; fallbackFolderId?: number | null }
+  ) => {
+    const resolved = await fetchStoragesAndFolders(preferredStorageId, folderOptions);
+    if (!resolved) return;
+    if (resolved.storageId === selectedStorageId && resolved.folderId === selectedFolderId) {
+      await fetchAssets(resolved.storageId, resolved.folderId);
+    }
+  }, [fetchStoragesAndFolders, fetchAssets, selectedStorageId, selectedFolderId]);
 
   useEffect(() => {
     let active = true;
@@ -143,13 +167,13 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
   }, []);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     const loadAssets = async () => {
-      if (active) await fetchAssets();
+      await fetchAssets(undefined, undefined, controller.signal);
     };
     void loadAssets();
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [fetchAssets]);
 
@@ -174,8 +198,6 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
   );
 
   const handleStorageChange = async (stId: number) => {
-    setSelectedStorageId(stId);
-    setSelectedFolderId(null);
     await fetchStoragesAndFolders(stId);
   };
 
@@ -199,8 +221,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || 'Rescan failed');
       }
-      await fetchStoragesAndFolders(selectedStorageId);
-      await fetchAssets();
+      await refreshView(selectedStorageId);
     } catch (err: unknown) {
       setError(toErrorMessage(err, 'Rescan error'));
     } finally {
@@ -220,8 +241,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
         body: JSON.stringify({ storage_id: selectedStorageId }),
       });
       if (res.ok) {
-        await fetchStoragesAndFolders(selectedStorageId);
-        await fetchAssets();
+        await refreshView(selectedStorageId);
       }
     } catch (err: unknown) {
       setError(toErrorMessage(err, 'Purge missing error'));
@@ -250,8 +270,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || 'Failed to delete asset');
       }
-      await fetchStoragesAndFolders(selectedStorageId);
-      await fetchAssets();
+      await refreshView(selectedStorageId);
     } catch (err: unknown) {
       setError(toErrorMessage(err, 'Delete failed'));
     }
@@ -270,11 +289,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || 'Failed to delete folder');
       }
-      if (selectedFolderId === folder.id) {
-        setSelectedFolderId(null);
-      }
-      await fetchStoragesAndFolders(selectedStorageId);
-      await fetchAssets();
+      await refreshView(selectedStorageId, { fallbackFolderId: folder.parent_id });
     } catch (err: unknown) {
       setError(toErrorMessage(err, 'Delete folder failed'));
     }
@@ -685,8 +700,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
           folder={selectedFolder}
           onClose={() => setShowUploadModal(false)}
           onUploaded={() => {
-            fetchStoragesAndFolders(selectedStorageId);
-            fetchAssets();
+            void refreshView(selectedStorageId);
           }}
         />
       )}
@@ -715,8 +729,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
               }
               const created: MediaFolderItem = await res.json();
               setFolderModalState(null);
-              await fetchStoragesAndFolders(selectedStorageId);
-              setSelectedFolderId(created.id);
+              await refreshView(selectedStorageId, { preferredFolderId: created.id });
             } else if (folderModalState.folder) {
               const res = await fetch(`${API}/api/media/folders/${folderModalState.folder.id}`, {
                 method: 'PATCH',
@@ -728,8 +741,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
                 throw new Error(errData.detail || 'Failed updating folder');
               }
               setFolderModalState(null);
-              await fetchStoragesAndFolders(selectedStorageId);
-              await fetchAssets();
+              await refreshView(selectedStorageId);
             }
           }}
         />
@@ -751,8 +763,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
               throw new Error(errData.detail || 'Failed updating media asset');
             }
             setEditingAsset(null);
-            await fetchStoragesAndFolders(selectedStorageId);
-            await fetchAssets();
+            await refreshView(selectedStorageId);
           }}
         />
       )}
