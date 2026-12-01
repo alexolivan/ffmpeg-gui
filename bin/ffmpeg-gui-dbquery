@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Direct SQLite query CLI for ffmpeg-gui hosts without needing the `sqlite3` binary.
+
+Defaults to strict read-only mode (`mode=ro`) against the automatically resolved
+active database (`/var/lib/ffmpeg-gui/ffmpeg_gui.db`, `/etc/ffmpeg-gui/ffmpeg-gui.conf`, etc.).
+
+Usage examples:
+  ./bin/ffmpeg-gui-dbquery "SELECT id, status, filename FROM media_assets ORDER BY id"
+  ./bin/ffmpeg-gui-dbquery --tables
+  ./bin/ffmpeg-gui-dbquery --schema media_assets
+  ./bin/ffmpeg-gui-dbquery --format json "SELECT id, name, status FROM services"
+  ./bin/ffmpeg-gui-dbquery --write "UPDATE media_assets SET status='ingesting' WHERE id=8"
+"""
+
+import argparse
+import csv
+import io
+import json
+import os
+import sqlite3
+import sys
+from typing import Optional, Sequence
+
+PROJ_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BACKEND_DIR = os.path.join(PROJ_DIR, "backend")
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from utils.cli_db import (  # noqa: E402
+    open_db_connection,
+    print_table,
+    resolve_db_path,
+)
+
+
+def _format_output(headers: Sequence[str], rows: Sequence[sqlite3.Row], fmt: str) -> None:
+    if fmt == "json":
+        payload = [{h: r[h] for h in headers} for r in rows]
+        print(json.dumps(payload, indent=2, default=str))
+        return
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(headers)
+        for r in rows:
+            writer.writerow([r[h] for h in headers])
+        print(buf.getvalue(), end="")
+        return
+
+    if fmt == "raw":
+        for r in rows:
+            print("|".join("" if r[h] is None else str(r[h]) for h in headers))
+        return
+
+    print_table(headers, [[r[h] for h in headers] for r in rows], max_col_width=96)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Direct SQLite query CLI for ffmpeg-gui (stdlib-only replacement for sqlite3 CLI)"
+    )
+    parser.add_argument("query", nargs="?", help="SQL statement to execute (or pipe via stdin)")
+    parser.add_argument("--db", help="Explicit path to SQLite DB (defaults to active ffmpeg-gui DB)")
+    parser.add_argument("--tables", action="store_true", help="List all tables in the database")
+    parser.add_argument("--schema", nargs="?", const="", default=None, help="Show CREATE SQL for TABLE (or all tables)")
+    parser.add_argument("--format", choices=("table", "json", "csv", "raw"), default="table", help="Output format")
+    parser.add_argument("--write", action="store_true", help="Open DB read-write and commit changes (default: read-only)")
+    parser.add_argument("--show-db", action="store_true", help="Print resolved DB path to stderr")
+
+    args = parser.parse_args(argv)
+
+    sql: Optional[str] = args.query
+    if args.tables:
+        sql = "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+    elif args.schema is not None:
+        if args.schema:
+            sql = None  # executed parameterized below
+        else:
+            sql = "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name"
+    elif not sql:
+        if not sys.stdin.isatty():
+            sql = sys.stdin.read().strip()
+        if not sql:
+            parser.print_help()
+            return 1
+
+    db_path = resolve_db_path(args.db, project_root=PROJ_DIR)
+    if args.show_db:
+        print(f"DB: {db_path} ({'RW' if args.write else 'RO'})", file=sys.stderr)
+
+    try:
+        con = open_db_connection(db_path, read_only=not args.write)
+    except Exception as err:
+        print(f"Error opening DB '{db_path}': {err}", file=sys.stderr)
+        return 1
+
+    try:
+        cur = con.cursor()
+        if args.schema is not None and args.schema:
+            cur.execute(
+                "SELECT type, name, sql FROM sqlite_master WHERE name = ? AND sql IS NOT NULL",
+                (args.schema,),
+            )
+            rows = cur.fetchall()
+            if args.format == "table":
+                if not rows:
+                    print(f"No schema found for '{args.schema}'.")
+                for r in rows:
+                    print(r["sql"] + ";")
+                return 0
+            headers = [d[0] for d in cur.description]
+            _format_output(headers, rows, args.format)
+            return 0
+
+        assert sql is not None
+        cur.execute(sql)
+        if cur.description:
+            headers = [d[0] for d in cur.description]
+            rows = cur.fetchall()
+            if args.format == "table" and not rows:
+                print("(0 rows)")
+            else:
+                _format_output(headers, rows, args.format)
+        else:
+            if args.write:
+                con.commit()
+            print(f"OK (rows affected: {cur.rowcount})")
+        return 0
+    except sqlite3.Error as err:
+        print(f"SQLite error: {err}", file=sys.stderr)
+        return 2
+    finally:
+        con.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

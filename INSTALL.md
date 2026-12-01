@@ -172,6 +172,21 @@ If you are locked out of the web interface (due to forgotten passwords, brute-fo
 ./bin/ffmpeg-gui-admin reset-all
 ```
 
+For read-only host & database inspection over SSH (pure Python stdlib — no `sqlite3` package or virtualenv required, auto-resolves the active database path from `/etc/ffmpeg-gui/ffmpeg-gui.conf` or `/var/lib/ffmpeg-gui/ffmpeg_gui.db`):
+
+```bash
+# High-level diagnostic summary, media assets, services, storages, and active FFmpeg segments
+./bin/ffmpeg-gui-diagnose summary
+./bin/ffmpeg-gui-diagnose media --service-id 17
+./bin/ffmpeg-gui-diagnose services
+./bin/ffmpeg-gui-diagnose storages
+./bin/ffmpeg-gui-diagnose segments
+
+# Direct SQLite queries (read-only by default; supports --tables, --schema, --format json|csv, --write)
+./bin/ffmpeg-gui-dbquery --tables
+./bin/ffmpeg-gui-dbquery "SELECT id, status, filename FROM media_assets ORDER BY id DESC LIMIT 20"
+```
+
 ---
 
 ## 7. Uninstallation

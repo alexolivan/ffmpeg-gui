@@ -1,148 +1,56 @@
 #!/usr/bin/env python3
-"""Read-only diagnostics CLI for ffmpeg-gui hosts (pure Python stdlib, zero sqlite3-bin/venv deps).
+"""Read-only diagnostics CLI for ffmpeg-gui hosts (pure Python stdlib, no venv required).
 
-Usage examples (from project root):
-  python3 backend/scripts/ffgui_diag.py summary
-  python3 backend/scripts/ffgui_diag.py media --service-id 17
-  python3 backend/scripts/ffgui_diag.py media --status recording
-  python3 backend/scripts/ffgui_diag.py services
-  python3 backend/scripts/ffgui_diag.py storages
-  python3 backend/scripts/ffgui_diag.py segments
+Usage:
+  ./bin/ffmpeg-gui-diagnose summary
+  ./bin/ffmpeg-gui-diagnose media [--service-id N] [--status S] [--limit N]
+  ./bin/ffmpeg-gui-diagnose services [--id N]
+  ./bin/ffmpeg-gui-diagnose storages
+  ./bin/ffmpeg-gui-diagnose segments
 """
 
 import argparse
-import configparser
 import json
 import os
 import shutil
 import sqlite3
 import sys
 from typing import Any, List, Optional, Sequence
-from urllib.parse import quote
 
+PROJ_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BACKEND_DIR = os.path.join(PROJ_DIR, "backend")
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
 
-def resolve_db_path(explicit_db: Optional[str] = None) -> str:
-    """Resolve the active SQLite database path mirroring backend/database/db.py."""
-    if explicit_db:
-        return os.path.abspath(os.path.expanduser(explicit_db))
-    if os.environ.get("DATABASE_PATH"):
-        return os.path.abspath(os.environ["DATABASE_PATH"])
-
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    backend_dir = os.path.dirname(script_dir)
-    project_root = os.path.dirname(backend_dir)
-
-    config_candidates = [
-        os.environ.get("CONFIG_FILE_PATH"),
-        "/etc/ffmpeg-gui/ffmpeg-gui.conf",
-        os.path.expanduser("~/.config/ffmpeg-gui/ffmpeg-gui.conf"),
-        os.path.join(project_root, "ffmpeg-gui.conf"),
-        os.path.join(backend_dir, "ffmpeg-gui.conf"),
-        "ffmpeg-gui.conf",
-    ]
-    for conf in config_candidates:
-        if conf and os.path.isfile(conf):
-            try:
-                cp = configparser.ConfigParser()
-                cp.read(conf)
-                if cp.has_section("server") and cp.has_option("server", "database"):
-                    db_val = cp.get("server", "database").strip()
-                    if db_val:
-                        return os.path.abspath(os.path.expanduser(db_val))
-            except Exception:
-                pass
-
-    for candidate in (
-        "/var/lib/ffmpeg-gui/ffmpeg_gui.db",
-        os.path.expanduser("~/.local/share/ffmpeg-gui/ffmpeg_gui.db"),
-        os.path.join(backend_dir, "ffmpeg_gui.db"),
-        os.path.join(project_root, "backend", "ffmpeg_gui.db"),
-    ):
-        if os.path.isfile(candidate):
-            return os.path.abspath(candidate)
-    return os.path.join(backend_dir, "ffmpeg_gui.db")
-
-
-def open_ro_connection(db_path: str) -> sqlite3.Connection:
-    if not os.path.isfile(db_path):
-        raise FileNotFoundError(f"Database file not found: {db_path}")
-    uri = f"file:{quote(db_path)}?mode=ro"
-    con = sqlite3.connect(uri, uri=True, timeout=5.0)
-    con.row_factory = sqlite3.Row
-    return con
-
-
-def _table_exists(con: sqlite3.Connection, table_name: str) -> bool:
-    row = con.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-        (table_name,),
-    ).fetchone()
-    return row is not None
-
-
-def _print_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> None:
-    str_rows = [["" if v is None else str(v) for v in r] for r in rows]
-    widths = [len(h) for h in headers]
-    for r in str_rows:
-        for i, cell in enumerate(r):
-            if len(cell) > widths[i]:
-                widths[i] = min(72, len(cell))
-
-    def _fmt(vals: Sequence[str]) -> str:
-        return " | ".join(
-            (v[: widths[i] - 1] + "…" if len(v) > widths[i] else v).ljust(widths[i])
-            for i, v in enumerate(vals)
-        )
-
-    print(_fmt(list(headers)))
-    print("-+-".join("-" * w for w in widths))
-    for r in str_rows:
-        print(_fmt(r))
-
-
-def _human_bytes(val: Any) -> str:
-    if val is None:
-        return "0 B"
-    num = float(val)
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if abs(num) < 1024.0 or unit == "TiB":
-            return f"{int(num)} {unit}" if unit == "B" else f"{num:.1f} {unit}"
-        num /= 1024.0
-    return f"{num:.1f} TiB"
-
-
-def _read_app_version() -> str:
-    ver_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "version.py")
-    if os.path.isfile(ver_file):
-        try:
-            with open(ver_file, "r", encoding="utf-8") as f:
-                for line in f:
-                    if "__version__" in line and "=" in line:
-                        return line.split("=", 1)[1].strip().strip("\"'")
-        except OSError:
-            pass
-    return "unknown"
+from utils.cli_db import (  # noqa: E402
+    human_bytes,
+    open_db_connection,
+    print_table,
+    read_app_version,
+    resolve_db_path,
+    table_exists,
+)
 
 
 def cmd_summary(con: sqlite3.Connection, db_path: str, _args: argparse.Namespace) -> int:
     schema_ver = "unknown"
-    if _table_exists(con, "schema_info"):
+    if table_exists(con, "schema_info"):
         row = con.execute("SELECT version FROM schema_info ORDER BY id DESC LIMIT 1").fetchone()
         if row:
             schema_ver = str(row["version"])
 
     print(f"DB Path      : {db_path}")
-    print(f"App Version  : {_read_app_version()}")
+    print(f"App Version  : {read_app_version(PROJ_DIR)}")
     print(f"Schema Ver   : {schema_ver}")
 
     counts = []
     for tbl in ("services", "scheduled_tasks", "storages", "media_folders", "media_assets"):
-        if _table_exists(con, tbl):
+        if table_exists(con, tbl):
             cnt = con.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
             counts.append(f"{tbl}={cnt}")
     print("Table Counts : " + (", ".join(counts) if counts else "none"))
 
-    if _table_exists(con, "media_assets"):
+    if table_exists(con, "media_assets"):
         status_rows = con.execute(
             "SELECT status, COUNT(*) AS cnt FROM media_assets GROUP BY status ORDER BY status"
         ).fetchall()
@@ -154,14 +62,14 @@ def cmd_summary(con: sqlite3.Connection, db_path: str, _args: argparse.Namespace
         ).fetchall()
         if flagged:
             print("\nActive / Flagged Media Assets:")
-            _print_table(
+            print_table(
                 ("id", "status", "kind", "size", "svc_id", "filename", "updated_at"),
                 [
                     (
                         r["id"],
                         r["status"],
                         r["media_kind"],
-                        _human_bytes(r["size_bytes"]),
+                        human_bytes(r["size_bytes"]),
                         r["source_service_id"],
                         r["filename"],
                         r["updated_at"],
@@ -173,7 +81,7 @@ def cmd_summary(con: sqlite3.Connection, db_path: str, _args: argparse.Namespace
 
 
 def cmd_media(con: sqlite3.Connection, _db_path: str, args: argparse.Namespace) -> int:
-    if not _table_exists(con, "media_assets"):
+    if not table_exists(con, "media_assets"):
         print("Table media_assets not found in this DB.")
         return 1
     clauses: List[str] = []
@@ -191,7 +99,7 @@ def cmd_media(con: sqlite3.Connection, _db_path: str, args: argparse.Namespace) 
     )
     params.append(args.limit)
     rows = con.execute(sql, params).fetchall()
-    _print_table(
+    print_table(
         ("id", "folder", "status", "kind", "size", "svc_id", "filename", "updated_at"),
         [
             (
@@ -199,7 +107,7 @@ def cmd_media(con: sqlite3.Connection, _db_path: str, args: argparse.Namespace) 
                 r["folder_id"],
                 r["status"],
                 r["media_kind"],
-                _human_bytes(r["size_bytes"]),
+                human_bytes(r["size_bytes"]),
                 r["source_service_id"],
                 r["filename"],
                 r["updated_at"],
@@ -211,7 +119,7 @@ def cmd_media(con: sqlite3.Connection, _db_path: str, args: argparse.Namespace) 
 
 
 def cmd_services(con: sqlite3.Connection, _db_path: str, args: argparse.Namespace) -> int:
-    if not _table_exists(con, "services"):
+    if not table_exists(con, "services"):
         print("Table services not found in this DB.")
         return 1
     sql = "SELECT id, name, service_type, status, pid, config FROM services"
@@ -223,7 +131,6 @@ def cmd_services(con: sqlite3.Connection, _db_path: str, args: argparse.Namespac
     rows = con.execute(sql, params).fetchall()
     formatted = []
     for r in rows:
-        out_desc = ""
         try:
             cfg = json.loads(r["config"]) if isinstance(r["config"], str) else (r["config"] or {})
             out_cfg = cfg.get("output_config") or {}
@@ -233,12 +140,12 @@ def cmd_services(con: sqlite3.Connection, _db_path: str, args: argparse.Namespac
         except Exception:
             out_desc = "?"
         formatted.append((r["id"], r["name"], r["service_type"], r["status"], r["pid"], out_desc))
-    _print_table(("id", "name", "type", "status", "pid", "output"), formatted)
+    print_table(("id", "name", "type", "status", "pid", "output"), formatted)
     return 0
 
 
 def cmd_storages(con: sqlite3.Connection, _db_path: str, _args: argparse.Namespace) -> int:
-    if not _table_exists(con, "storages"):
+    if not table_exists(con, "storages"):
         print("Table storages not found in this DB.")
         return 1
     rows = con.execute("SELECT id, name, type, is_default, path FROM storages ORDER BY id ASC").fetchall()
@@ -249,11 +156,11 @@ def cmd_storages(con: sqlite3.Connection, _db_path: str, _args: argparse.Namespa
         free_str = "-"
         if exists:
             try:
-                free_str = _human_bytes(shutil.disk_usage(path).free)
+                free_str = human_bytes(shutil.disk_usage(path).free)
             except OSError:
                 free_str = "err"
         formatted.append((r["id"], r["name"], r["type"], "yes" if r["is_default"] else "no", "yes" if exists else "NO", free_str, path))
-    _print_table(("id", "name", "type", "default", "exists", "free", "path"), formatted)
+    print_table(("id", "name", "type", "default", "exists", "free", "path"), formatted)
     return 0
 
 
@@ -304,9 +211,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if cmd == "segments":
         return cmd_segments(None, "", args)
 
-    db_path = resolve_db_path(args.db)
+    db_path = resolve_db_path(args.db, project_root=PROJ_DIR)
     try:
-        con = open_ro_connection(db_path)
+        con = open_db_connection(db_path, read_only=True)
     except Exception as err:
         print(f"Error opening DB '{db_path}': {err}", file=sys.stderr)
         return 1
