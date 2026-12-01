@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.85.0] - 2026-12-01
+
+### Added
+- **Scheduled Media Retention & Cleanup (`system://media_cleanup`) (`media_manager.py`, `task_manager.py`, `main.py`, `MediaCleanupTaskForm.tsx`, `TaskTypePickerModal.tsx`)**:
+  - Added `system://media_cleanup` system task supporting retention by max age (`max_age_hours`), FIFO disk usage quota (`max_usage_percent` via `shutil.disk_usage`), optional subfolder recursion (`include_subfolders`), optional pruning of orphaned/`missing` catalog records (`purge_missing_records`), `origin_filter` (`ffmpeg_output_only` vs `all`), and `dry_run` simulation mode.
+  - Enforced inviolable safeguards skipping `recording`/`ingesting` assets and any asset referenced by active or stopped Services/Tasks (`find_asset_references`), plus full RBAC (`is_owner` or CloudHub `media:admin` strictly confined to `_cloudhub/` via `scope_cloudhub_only`).
+  - Added `MediaCleanupTaskForm.tsx`, 4th category card in `TaskTypePickerModal.tsx`, card/details/log integration in `ScheduledTasks.tsx`, symmetric `en`/`es`/`ca` translations, and backend/frontend unit tests (`test_media_cleanup_task.py`, `taskOrchestratorHelpers.test.ts`).
+
+### Changed
+- **Service Orchestrator Evolution (`start` / `stop` / `restart`) (`task_manager.py`, `main.py`, `ServiceRestartTaskForm.tsx`, `ScheduledTasks.tsx`)**:
+  - Evolved `system://service_restart` backward-compatibly with `input_config.action` (`'start' | 'stop' | 'restart'`, defaulting to `'restart'`), enabling scheduled startup and graceful shutdown without Watchdog resurrection, idempotent skipping of already active/stopped services, staggered delays, and `SERVICE_START` / `SERVICE_STOP` / `SERVICE_RESTART` audit events.
+  - Updated `TaskTypePickerModal.tsx`, `ServiceRestartTaskForm.tsx`, and `ScheduledTasks.tsx` with a 3-way action selector, focused target options, action-colored card badges, and `en`/`es`/`ca` i18n keys.
+- **Public Documentation (`README.md`)**:
+  - Updated Scheduler and Storage/Media sections covering Media Manager, wallclock-aligned continuous recording, `system://media_cleanup`, and Service Orchestrator actions.
+
 ## [2.84.0] - 2026-12-01
 
 ### Added
