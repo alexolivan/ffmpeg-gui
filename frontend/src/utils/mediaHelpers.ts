@@ -387,10 +387,26 @@ export const RECORDING_CONTAINERS_AUDIO: RecordingContainerOption[] = [
 
 export const SEGMENT_DURATION_PRESETS = [
   { seconds: 300, label: '5m' },
+  { seconds: 600, label: '10m' },
   { seconds: 900, label: '15m' },
   { seconds: 1800, label: '30m' },
   { seconds: 3600, label: '60m' },
 ];
+
+export function isValidWallclockSegmentDuration(seconds: number): boolean {
+  return Number.isInteger(seconds) && seconds >= 60 && seconds <= 3600 && 3600 % seconds === 0;
+}
+
+export function formatWallclockBoundaryExamples(seconds: number): string {
+  if (!isValidWallclockSegmentDuration(seconds)) return '';
+  const slots: string[] = [];
+  for (let t = 0; t < 7200 && slots.length < 4; t += seconds) {
+    const hh = String(Math.floor(t / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
+    slots.push(`${hh}:${mm}`);
+  }
+  return `${slots.join(', ')}…`;
+}
 
 export type MediaPickerKindFilter = 'image' | 'audio_compatible' | 'video_compatible' | 'any';
 
@@ -480,6 +496,7 @@ export function buildOutputPatternPreview(opts: {
   container?: string | null;
   isTask?: boolean;
   collisionMode?: string | null;
+  alignToClock?: boolean;
 }): string {
   const folder = (opts.folderRelativeDir || '').trim().replace(/^\/+|\/+$/g, '');
   const prefixRaw = (opts.filenamePrefix || '').trim() || (opts.isTask ? 'task_output' : 'recording');
@@ -488,7 +505,8 @@ export function buildOutputPatternPreview(opts: {
 
   let filename: string;
   if (!opts.isTask) {
-    filename = `${prefixRaw}_YYYY-MM-DD_HH-MM-SS.${ext}`;
+    const tzSuffix = opts.alignToClock ? '_TZ' : '';
+    filename = `${prefixRaw}_YYYY-MM-DD_HH-MM-SS${tzSuffix}.${ext}`;
   } else if (opts.collisionMode === 'overwrite') {
     filename = `${prefixRaw}.${ext}`;
   } else {

@@ -1960,6 +1960,10 @@
     "recipeFileVideoTaskTitle": "Local Recording (Task)",
     "recipeFileVideoServiceTitle": "Continuous 24/7 Recording (Segmented)",
     "recipeFileVideoDetails": "Local file muxer. In 24/7 Services it automatically splits into crash-safe segments without data loss.",
+    "alignToWallclock": "Align segments to wallclock boundaries",
+    "wallclockBoundariesPreview": "Clock cuts: {{examples}}",
+    "wallclockFifoDstHint": "Appends timezone suffix (_TZ) to prevent DST overlap collisions. Partial startup/recovery segments align at the next boundary and count toward Max Kept Segments (FIFO).",
+    "wallclockDurationError": "Wallclock alignment requires a segment duration that evenly divides 1 hour (60s–3600s, e.g. 5m, 10m, 15m, 20m, 30m, 60m).",
     "mediaFolderRequired": "Target media folder is required",
     "filenamePrefixRequired": "Filename prefix is required"
   },

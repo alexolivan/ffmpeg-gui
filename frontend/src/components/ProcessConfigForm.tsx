@@ -25,6 +25,7 @@ import {
   resolveCompatibleAudioCodecForFileContainer,
   resolveEffectiveFileContainer,
 } from '../utils/codecRecipeEvaluator';
+import { isValidWallclockSegmentDuration } from '../utils/mediaHelpers';
 
 const VIDEO_ALLOWED_TYPES = ['file', 'desktop', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'v4l2', 'lavfi_video', 'rtmp', 'hls'];
 const AUDIO_ALLOWED_TYPES = ['file', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'alsa', 'lavfi_audio', 'http_audio', 'rtmp', 'hls', 'pipewire'];
@@ -293,6 +294,15 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
         errors.icecast_mount = 'Icecast mountpoint is required';
       }
     } else if (out.type === 'file') {
+      if (!isTask && out.align_to_clock) {
+        const segDur = Number(out.segment_duration_seconds ?? 1800);
+        if (!isValidWallclockSegmentDuration(segDur)) {
+          errors.segment_duration_seconds = t(
+            'destinations.wallclockDurationError',
+            'Wallclock alignment requires a segment duration that evenly divides 1 hour (60s–3600s, e.g. 5m, 10m, 15m, 20m, 30m, 60m).'
+          );
+        }
+      }
       const isManagedOut =
         out.media_source_mode === 'managed' ||
         (out.media_source_mode !== 'manual' && Boolean(out.media_folder_id));

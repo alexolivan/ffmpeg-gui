@@ -918,17 +918,31 @@ class FFmpegCommandBuilder:
 
         if output_type == 'file':
             if is_service:
-                from core.media_recording import build_service_segment_pattern, get_segment_list_path
+                from core.media_recording import (
+                    build_service_segment_pattern,
+                    compute_wallclock_keyframe_expr,
+                    get_segment_list_path,
+                )
                 pattern, _out_dir, _prefix, spec = build_service_segment_pattern(
                     output_cfg,
                     has_video=effective_has_video,
                 )
+                align_to_clock = bool(output_cfg.get('align_to_clock'))
                 seg_dur = max(10, min(86400, int(output_cfg.get('segment_duration_seconds') or 1800)))
                 if effective_has_video and vcodec_low not in ('copy', 'none', ''):
-                    cmd += ["-force_key_frames", f"expr:gte(t,n_forced*{seg_dur})"]
+                    kf_expr = (
+                        compute_wallclock_keyframe_expr(seg_dur)
+                        if align_to_clock
+                        else f"expr:gte(t,n_forced*{seg_dur})"
+                    )
+                    cmd += ["-force_key_frames", kf_expr]
                 cmd += [
                     "-f", "segment",
                     "-segment_time", str(seg_dur),
+                ]
+                if align_to_clock:
+                    cmd += ["-segment_atclocktime", "1"]
+                cmd += [
                     "-strftime", "1",
                     "-reset_timestamps", "1",
                     "-segment_format", spec["segment_format"],

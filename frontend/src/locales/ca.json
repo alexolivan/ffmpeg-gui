@@ -1960,6 +1960,10 @@
     "recipeFileVideoTaskTitle": "Gravació Local (Tasca)",
     "recipeFileVideoServiceTitle": "Gravació Contínua 24/7 (Fitxer Segmentat)",
     "recipeFileVideoDetails": "Muxer local per a bolcat a disc. En Serveis 24/7 segmenta automàticament en blocs tolerants a talls sense pèrdua.",
+    "alignToWallclock": "Alinear segments al rellotge (wallclock)",
+    "wallclockBoundariesPreview": "Talls exactes: {{examples}}",
+    "wallclockFifoDstHint": "Afig sufix de zona horària (_TZ) per a evitar col·lisions en canvis DST. Els segments parcials en arrancar o recuperar-se de caigudes s'ajusten al següent límit de rellotge i computen en la retenció FIFO.",
+    "wallclockDurationError": "L'alineació amb el rellotge exigeix una durada que dividisca exactament 1 hora (60s–3600s, p. ex. 5m, 10m, 15m, 20m, 30m, 60m).",
     "mediaFolderRequired": "La carpeta de destinació del Media Manager és obligatòria",
     "filenamePrefixRequired": "El prefix de fitxer és obligatori"
   },

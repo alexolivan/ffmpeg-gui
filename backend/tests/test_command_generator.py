@@ -1396,6 +1396,68 @@ class TestCommandGenerator(unittest.TestCase):
         cmd_ow = FFmpegCommandBuilder.build_cmd(overwrite_task, "ffmpeg", execution_id=51)
         self.assertIn("/media_vol/_cloudhub/daily_clip.mp4", cmd_ow)
 
+    def test_service_file_output_wallclock_alignment_and_keyframe_offset(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        from core.media_recording import compute_wallclock_keyframe_expr, is_valid_wallclock_segment_duration
+        import datetime
+
+        self.assertTrue(is_valid_wallclock_segment_duration(3600))
+        self.assertTrue(is_valid_wallclock_segment_duration(1800))
+        self.assertTrue(is_valid_wallclock_segment_duration(300))
+        self.assertFalse(is_valid_wallclock_segment_duration(420))
+        self.assertFalse(is_valid_wallclock_segment_duration(7200))
+
+        # Verify wallclock keyframe offset at 12:17:00 for 3600s -> first boundary in 2580s
+        expr = compute_wallclock_keyframe_expr(3600, now=datetime.datetime(2026, 12, 1, 12, 17, 0))
+        self.assertEqual(expr, "expr:gte(t,2580+n_forced*3600)")
+        expr_exact = compute_wallclock_keyframe_expr(3600, now=datetime.datetime(2026, 12, 1, 13, 0, 0))
+        self.assertEqual(expr_exact, "expr:gte(t,n_forced*3600)")
+
+        svc_video = {
+            "id": 825,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "host": "127.0.0.1", "port": "9000"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/rec",
+                "filename_prefix": "ch1",
+                "container": "mp4_frag",
+                "segment_duration_seconds": 3600,
+                "align_to_clock": True,
+            },
+        }
+        cmd = FFmpegCommandBuilder.build_cmd(svc_video, "ffmpeg")
+        cmd_str = " ".join(cmd)
+        self.assertIn("-segment_atclocktime 1", cmd_str)
+        self.assertIn("-segment_time 3600", cmd_str)
+        self.assertIn("/media_vol/rec/ch1_%Y-%m-%d_%H-%M-%S_%Z.mp4", cmd_str)
+        kf_idx = cmd.index("-force_key_frames")
+        self.assertRegex(cmd[kf_idx + 1], r"^expr:gte\(t,(?:\d+\+)?n_forced\*3600\)$")
+
+        # Audio-only with wallclock alignment uses _%Z and -segment_atclocktime 1 without -force_key_frames
+        svc_audio = {
+            "id": 826,
+            "type": "service",
+            "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "http_audio", "url": "http://127.0.0.1:8000/live.mp3"}},
+            "codec_config": {"vcodec": "none", "acodec": "libmp3lame"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/audio",
+                "filename_prefix": "radio",
+                "container": "mp3",
+                "segment_duration_seconds": 1800,
+                "align_to_clock": True,
+            },
+        }
+        cmd_a = FFmpegCommandBuilder.build_cmd(svc_audio, "ffmpeg")
+        cmd_a_str = " ".join(cmd_a)
+        self.assertIn("-segment_atclocktime 1", cmd_a_str)
+        self.assertIn("/media_vol/audio/radio_%Y-%m-%d_%H-%M-%S_%Z.mp3", cmd_a_str)
+        self.assertNotIn("-force_key_frames", cmd_a_str)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,8 +6,10 @@ import {
   formatAssetSpecs,
   formatBytes,
   formatDurationSec,
+  formatWallclockBoundaryExamples,
   getDirectChildFolders,
   getParentFolder,
+  isValidWallclockSegmentDuration,
   readMediaListPrefs,
   resolveNextSelectedFolderId,
   uploadFileChunked,
@@ -291,5 +293,29 @@ describe('Explorer hierarchy and persisted list preferences', () => {
     writeMediaListPrefs({ sortBy: 'size', sortDir: 'desc', pageSize: 25 });
     expect(readMediaListPrefs()).toEqual({ sortBy: 'size', sortDir: 'desc', pageSize: 25 });
     vi.unstubAllGlobals();
+  });
+
+  it('validates wallclock 1h divisors and previews boundary/TZ patterns cleanly', () => {
+    expect(isValidWallclockSegmentDuration(300)).toBe(true);
+    expect(isValidWallclockSegmentDuration(600)).toBe(true);
+    expect(isValidWallclockSegmentDuration(900)).toBe(true);
+    expect(isValidWallclockSegmentDuration(1800)).toBe(true);
+    expect(isValidWallclockSegmentDuration(3600)).toBe(true);
+    expect(isValidWallclockSegmentDuration(420)).toBe(false);
+    expect(isValidWallclockSegmentDuration(7200)).toBe(false);
+
+    expect(formatWallclockBoundaryExamples(3600)).toBe('00:00, 01:00…');
+    expect(formatWallclockBoundaryExamples(1800)).toBe('00:00, 00:30, 01:00, 01:30…');
+    expect(formatWallclockBoundaryExamples(420)).toBe('');
+
+    expect(
+      buildOutputPatternPreview({
+        folderRelativeDir: '_cloudhub/rec',
+        filenamePrefix: 'radio',
+        container: 'mp3',
+        isTask: false,
+        alignToClock: true,
+      })
+    ).toBe('_cloudhub/rec/radio_YYYY-MM-DD_HH-MM-SS_TZ.mp3');
   });
 });
