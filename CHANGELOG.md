@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.85.1] - 2026-12-01
+
+### Fixed
+- **Media Cleanup Task Card UI Consistency (`ScheduledTasks.tsx`)**:
+  - Removed the inconsistent trash icon next to the title on `system://media_cleanup` task cards so card headers stay visually aligned with Service Orchestrator and System tasks.
+  - Hid the "Copy as Service" (`clone-as-service`) button on `system://media_cleanup` task cards in both Active and Paused task lists.
+
 ## [2.85.0] - 2026-12-01
 
 ### Added
