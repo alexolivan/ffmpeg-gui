@@ -536,7 +536,7 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
 
     # 5b. Media Manager
     if path == "/api/media" or path.startswith("/api/media/"):
-        if re.match(r"^/api/media/assets/\d+/summary$", path) and method == "GET":
+        if re.match(r"^/api/media/assets/\d+/(?:summary|thumb)$", path) and method == "GET":
             if ctx.has_domain("media", "monitor") or ctx.has_any_process_level(db, "monitor"):
                 return None
             return "Media 'monitor' or referencing process 'monitor' permission required"

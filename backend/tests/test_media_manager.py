@@ -505,3 +505,86 @@ class TestMediaManagerAPIAndRBAC(unittest.TestCase):
         stored_path = resolve_safe_path(self.tmp_dir, asset_data["relative_path"])
         with open(stored_path, "rb") as f:
             self.assertEqual(f.read(), payload_bytes)
+
+    def test_list_assets_sorting_and_pagination(self):
+        assets_data = [
+            ("zeta.mp3", "audio", 300),
+            ("alpha.mp4", "video", 900),
+            ("beta.png", "image", 100),
+        ]
+        for fname, kind, size_val in assets_data:
+            abs_p = resolve_safe_path(self.tmp_dir, fname)
+            with open(abs_p, "wb") as f:
+                f.write(b"x" * size_val)
+            self.db.add(
+                MediaAsset(
+                    storage_id=self.storage.id,
+                    folder_id=self.owner_root.id,
+                    relative_path=fname,
+                    filename=fname,
+                    media_kind=kind,
+                    status="ready",
+                    origin="upload",
+                    size_bytes=size_val,
+                )
+            )
+        self.db.commit()
+
+        # Default order: filename ASC (case-insensitive)
+        r_def = self.client.get(
+            f"/api/media/assets?storage_id={self.storage.id}&folder_id={self.owner_root.id}"
+        )
+        self.assertEqual(r_def.status_code, 200)
+        self.assertEqual(r_def.json()["total"], 3)
+        self.assertEqual([i["filename"] for i in r_def.json()["items"]], ["alpha.mp4", "beta.png", "zeta.mp3"])
+
+        # Size DESC + pagination limit=2 offset=1
+        r_sz = self.client.get(
+            f"/api/media/assets?storage_id={self.storage.id}&folder_id={self.owner_root.id}&sort_by=size&sort_dir=desc&limit=2&offset=1"
+        )
+        self.assertEqual(r_sz.status_code, 200)
+        self.assertEqual(r_sz.json()["total"], 3)
+        self.assertEqual([i["filename"] for i in r_sz.json()["items"]], ["zeta.mp3", "beta.png"])
+
+    def test_thumbnail_generation_serving_delete_and_orphan_prune(self):
+        from PIL import Image
+        from core.media_manager import THUMBS_CACHE_DIR, get_asset_thumb_path, get_thumbs_dir
+
+        png_path = os.path.join(self.tmp_dir, "overlay_alpha.png")
+        img = Image.new("RGBA", (320, 240), (0, 255, 128, 180))
+        img.save(png_path, format="PNG")
+
+        rescan_res = self.client.post("/api/media/rescan", json={"storage_id": self.storage.id})
+        self.assertEqual(rescan_res.status_code, 200)
+
+        asset = self.db.query(MediaAsset).filter(
+            MediaAsset.storage_id == self.storage.id,
+            MediaAsset.relative_path == "overlay_alpha.png",
+        ).first()
+        self.assertIsNotNone(asset)
+
+        thumb_file = get_asset_thumb_path(self.tmp_dir, asset.id)
+        self.assertTrue(os.path.isfile(thumb_file))
+        self.assertIn(THUMBS_CACHE_DIR, thumb_file)
+
+        # Serve cached thumbnail via API
+        resp_thumb = self.client.get(f"/api/media/assets/{asset.id}/thumb")
+        self.assertEqual(resp_thumb.status_code, 200)
+        self.assertEqual(resp_thumb.headers.get("content-type"), "image/jpeg")
+
+        # Stray orphan thumbnail in .ffmpeg_gui_thumbs gets pruned on rescan without indexing it as a media asset
+        stray_thumb = os.path.join(get_thumbs_dir(self.tmp_dir, create=True), "999999.jpg")
+        with open(stray_thumb, "wb") as sf:
+            sf.write(b"fake-orphan-thumb")
+        rescan2 = self.client.post("/api/media/rescan", json={"storage_id": self.storage.id})
+        self.assertEqual(rescan2.status_code, 200)
+        self.assertGreaterEqual(rescan2.json()["pruned_thumbs"], 1)
+        self.assertFalse(os.path.exists(stray_thumb))
+        self.assertIsNone(
+            self.db.query(MediaAsset).filter(MediaAsset.relative_path.like(f"%{THUMBS_CACHE_DIR}%")).first()
+        )
+
+        # Deleting asset immediately unlinks its cached thumbnail
+        del_res = self.client.delete(f"/api/media/assets/{asset.id}")
+        self.assertEqual(del_res.status_code, 200)
+        self.assertFalse(os.path.exists(thumb_file))

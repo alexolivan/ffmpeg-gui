@@ -2563,6 +2563,23 @@
     "pickerUploadHere": "Pujar aquí",
     "pickerNoCompatibleAssets": "No s'han trobat medis compatibles en aquesta carpeta.",
     "pickerSelectedFolderLabel": "Carpeta de destinació",
-    "pickerUseFolder": "Usar aquesta carpeta"
+    "pickerUseFolder": "Usar aquesta carpeta",
+    "sortLabel": "Ordre",
+    "sortByName": "Nom",
+    "sortByDate": "Data",
+    "sortBySize": "Mida",
+    "sortByKind": "Tipus",
+    "sortAsc": "Ascendent",
+    "sortDesc": "Descendent",
+    "parentFolderUp": "Tornar a la carpeta superior",
+    "subfolderBadge": "Carpeta",
+    "itemsInFolder": "{{count}} element(s)",
+    "paginationRange": "{{from}}–{{to}} de {{total}}",
+    "perPageLabel": "Per pàgina",
+    "pageOf": "Pàgina {{page}} / {{totalPages}}",
+    "firstPage": "Primera pàgina",
+    "prevPage": "Pàgina anterior",
+    "nextPage": "Pàgina següent",
+    "lastPage": "Última pàgina"
   }
 }

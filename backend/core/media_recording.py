@@ -392,7 +392,7 @@ def enforce_service_max_segments(
     max_keep = int(max_segments)
 
     from database.models import MediaAsset, Storage
-    from core.media_manager import find_asset_references, resolve_safe_path
+    from core.media_manager import delete_asset_thumbnail, find_asset_references, resolve_safe_path
 
     removed = 0
     with db_session_factory() as db:
@@ -431,6 +431,7 @@ def enforce_service_max_segments(
                         os.unlink(abs_file)
                 except Exception as err:
                     logger.debug(f"Failed unlinking pruned segment {asset.relative_path}: {err}")
+                delete_asset_thumbnail(st_path, asset.id)
 
             db.delete(asset)
             removed += 1

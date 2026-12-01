@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import {
   MediaLibraryIcon,
   PencilIcon,
-  PlayIcon,
   PlusIcon,
   RefreshIcon,
   TrashIcon,
@@ -15,13 +14,21 @@ import {
 import {
   formatAssetSpecs,
   formatBytes,
+  getDirectChildFolders,
+  getParentFolder,
+  readMediaListPrefs,
   resolveNextSelectedFolderId,
   toErrorMessage,
+  writeMediaListPrefs,
   type MediaAssetItem,
   type MediaFolderItem,
+  type MediaSortBy,
+  type MediaSortDir,
   type MediaStorageInfo,
 } from '../../utils/mediaHelpers';
 import { formatDateTime24h } from '../../utils/dateTimeFormat';
+import { FolderKindIcon, MediaKindThumbnail } from '../media/MediaKindThumbnail';
+import { MediaPaginationBar } from '../media/MediaPaginationBar';
 import { MediaPreviewModal } from '../modals/MediaPreviewModal';
 import { MediaUploadModal } from '../modals/MediaUploadModal';
 import { MediaFolderModal } from '../modals/MediaFolderModal';
@@ -32,13 +39,6 @@ interface MediaManagerViewProps {
   permissions?: EdgePermissionsSummary | null;
 }
 
-const KIND_BADGE_MAP: Record<string, string> = {
-  video: 'bg-brand-orange/15 text-brand-orange border-brand-orange/30',
-  audio: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30',
-  image: 'bg-purple-500/15 text-purple-400 border-purple-500/30',
-  other: 'bg-[var(--input-bg)] text-[var(--text-secondary)] border-[var(--glass-border)]',
-};
-
 export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permissions }) => {
   const { t } = useTranslation();
 
@@ -46,12 +46,16 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
   const [selectedStorageId, setSelectedStorageId] = useState<number | null>(null);
   const [folders, setFolders] = useState<MediaFolderItem[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<number | null>(null);
-  const [includeSubfolders, setIncludeSubfolders] = useState<boolean>(true);
+  const [includeSubfolders, setIncludeSubfolders] = useState<boolean>(false);
   const [assets, setAssets] = useState<MediaAssetItem[]>([]);
   const [totalAssets, setTotalAssets] = useState<number>(0);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [kindFilter, setKindFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<MediaSortBy>(() => readMediaListPrefs().sortBy);
+  const [sortDir, setSortDir] = useState<MediaSortDir>(() => readMediaListPrefs().sortDir);
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(() => readMediaListPrefs().pageSize);
   const [loading, setLoading] = useState<boolean>(true);
   const [rescanning, setRescanning] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -129,7 +133,10 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
       if (includeSubfolders) params.set('include_subfolders', 'true');
       if (kindFilter !== 'all') params.set('media_kind', kindFilter);
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
-      params.set('limit', '200');
+      params.set('sort_by', sortBy);
+      params.set('sort_dir', sortDir);
+      params.set('limit', String(pageSize));
+      params.set('offset', String(Math.max(0, (page - 1) * pageSize)));
 
       const res = await fetch(`${API}/api/media/assets?${params.toString()}`, { signal });
       if (!res.ok) throw new Error(`Failed loading media assets (${res.status})`);
@@ -140,7 +147,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setError(toErrorMessage(err, 'Error loading media assets'));
     }
-  }, [API, selectedStorageId, selectedFolderId, includeSubfolders, kindFilter, searchQuery]);
+  }, [API, selectedStorageId, selectedFolderId, includeSubfolders, kindFilter, searchQuery, sortBy, sortDir, page, pageSize]);
 
   const refreshView = useCallback(async (
     preferredStorageId?: number | null,
@@ -198,8 +205,26 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
   );
 
   const handleStorageChange = async (stId: number) => {
+    setPage(1);
     await fetchStoragesAndFolders(stId);
   };
+
+  const selectFolderAndResetPage = (folderId: number) => {
+    setSelectedFolderId(folderId);
+    setPage(1);
+  };
+
+  const parentFolder = useMemo(
+    () => getParentFolder(folders, selectedFolder),
+    [folders, selectedFolder]
+  );
+
+  const visibleSubfolders = useMemo(() => {
+    if (includeSubfolders || page !== 1) return [];
+    const direct = getDirectChildFolders(folders, selectedFolderId);
+    const q = searchQuery.trim().toLowerCase();
+    return q ? direct.filter((f) => f.name.toLowerCase().includes(q)) : direct;
+  }, [folders, selectedFolderId, includeSubfolders, page, searchQuery]);
 
   const handleRescan = async () => {
     if (selectedStorageId === null || rescanning) return;
@@ -460,7 +485,7 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
                 return (
                   <div
                     key={folder.id}
-                    onClick={() => setSelectedFolderId(folder.id)}
+                    onClick={() => selectFolderAndResetPage(folder.id)}
                     style={{ paddingLeft: `${8 + depth * 12}px` }}
                     className={`group flex items-center justify-between gap-2 p-2 rounded-xl cursor-pointer transition-all text-xs border ${
                       isSelected
@@ -527,7 +552,10 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
                   <button
                     key={k}
                     type="button"
-                    onClick={() => setKindFilter(k)}
+                    onClick={() => {
+                      setKindFilter(k);
+                      setPage(1);
+                    }}
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider border transition-all cursor-pointer ${
                       kindFilter === k
                         ? 'bg-brand-lime/15 text-brand-lime border-brand-lime/40'
@@ -539,12 +567,53 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
                 ))}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 flex-1 justify-end">
+              <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
+                <div className="flex items-center gap-1 bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2 py-1">
+                  <span className="text-[10px] uppercase font-bold text-[var(--text-secondary)]">
+                    {t('media.sortLabel', 'Sort')}:
+                  </span>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => {
+                      const next = e.target.value as MediaSortBy;
+                      setSortBy(next);
+                      setPage(1);
+                      writeMediaListPrefs({ sortBy: next });
+                    }}
+                    className="bg-transparent text-xs font-bold text-[var(--text-primary)] outline-none cursor-pointer"
+                  >
+                    <option value="name">{t('media.sortByName', 'Name')}</option>
+                    <option value="date">{t('media.sortByDate', 'Date')}</option>
+                    <option value="size">{t('media.sortBySize', 'Size')}</option>
+                    <option value="kind">{t('media.sortByKind', 'Type')}</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextDir: MediaSortDir = sortDir === 'asc' ? 'desc' : 'asc';
+                      setSortDir(nextDir);
+                      setPage(1);
+                      writeMediaListPrefs({ sortDir: nextDir });
+                    }}
+                    title={
+                      sortDir === 'asc'
+                        ? t('media.sortAsc', 'Ascending')
+                        : t('media.sortDesc', 'Descending')
+                    }
+                    className="px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--glass-border)] text-xs font-mono text-[var(--text-primary)] hover:border-brand-lime/40 cursor-pointer"
+                  >
+                    {sortDir === 'asc' ? '↑' : '↓'}
+                  </button>
+                </div>
+
                 <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={includeSubfolders}
-                    onChange={(e) => setIncludeSubfolders(e.target.checked)}
+                    onChange={(e) => {
+                      setIncludeSubfolders(e.target.checked);
+                      setPage(1);
+                    }}
                     className="accent-brand-lime w-3.5 h-3.5 cursor-pointer"
                   />
                   <span>{t('media.includeSubfolders', 'Include subfolders')}</span>
@@ -553,15 +622,18 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
                 <input
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setPage(1);
+                  }}
                   placeholder={t('media.searchPlaceholder', 'Search filename or notes...')}
-                  className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-1.5 text-xs text-[var(--text-primary)] focus:border-brand-lime outline-none min-w-[190px]"
+                  className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-1.5 text-xs text-[var(--text-primary)] focus:border-brand-lime outline-none min-w-[180px]"
                 />
               </div>
             </div>
 
-            {/* Assets List */}
-            {assets.length === 0 ? (
+            {/* Assets & Subfolders List */}
+            {assets.length === 0 && visibleSubfolders.length === 0 && !(!includeSubfolders && page === 1 && parentFolder) ? (
               <div className="glass-card p-10 text-center space-y-2 border border-[var(--glass-border)]">
                 <p className="text-sm font-bold text-[var(--text-primary)]">
                   {t('media.emptyFolderTitle', 'No media assets found')}
@@ -574,15 +646,76 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
               </div>
             ) : (
               <div className="space-y-2">
-                <div className="text-[11px] text-[var(--text-secondary)] px-1 flex justify-between">
-                  <span>
-                    {t('media.showingCount', 'Showing {{shown}} of {{total}} asset(s)', {
-                      shown: assets.length,
-                      total: totalAssets,
-                    })}
-                  </span>
-                </div>
+                {/* Parent folder shortcut row */}
+                {!includeSubfolders && page === 1 && parentFolder && (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => selectFolderAndResetPage(parentFolder.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        selectFolderAndResetPage(parentFolder.id);
+                      }
+                    }}
+                    className="glass-card p-3 border border-[var(--glass-border)] hover:border-brand-lime/40 transition-all flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <FolderKindIcon isParent size="md" />
+                      <div className="min-w-0">
+                        <strong className="text-sm font-mono font-bold text-[var(--text-primary)] block truncate">
+                          .. ({parentFolder.name})
+                        </strong>
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          {t('media.parentFolderUp', 'Return to parent folder')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
+                {/* Direct subfolders */}
+                {visibleSubfolders.map((sub) => (
+                  <div
+                    key={`sub-${sub.id}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => selectFolderAndResetPage(sub.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        selectFolderAndResetPage(sub.id);
+                      }
+                    }}
+                    className="glass-card p-3 border border-[var(--glass-border)] hover:border-brand-lime/45 transition-all flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <FolderKindIcon isOwner={sub.is_owner_folder} size="md" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <strong className="text-sm font-bold text-[var(--text-primary)] truncate">
+                            {sub.name}
+                          </strong>
+                          <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-brand-lime/12 text-brand-lime border border-brand-lime/30">
+                            {t('media.subfolderBadge', 'Folder')}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] font-mono text-[var(--text-secondary)]">
+                          <span>{sub.visibility}</span>
+                          <span>·</span>
+                          <span>
+                            {t('media.itemsInFolder', '{{count}} item(s)', {
+                              count: sub.asset_count ?? 0,
+                            })}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-xs font-mono text-[var(--text-secondary)] px-2">›</span>
+                  </div>
+                ))}
+
+                {/* Asset rows — click anywhere on card to open preview modal */}
                 {assets.map((asset) => {
                   const assetFolder = folders.find((f) => f.id === asset.folder_id) || selectedFolder;
                   const canEditAsset = Boolean(assetFolder?.permissions.can_manage);
@@ -595,69 +728,66 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
                   return (
                     <div
                       key={asset.id}
-                      className="glass-card p-3.5 border border-[var(--glass-border)] hover:border-brand-lime/30 transition-all flex flex-col md:flex-row md:items-center justify-between gap-3"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setPreviewAsset(asset)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setPreviewAsset(asset);
+                        }
+                      }}
+                      title={t('media.inspectOrPreview', 'Preview & Details')}
+                      className="glass-card p-3 border border-[var(--glass-border)] hover:border-brand-lime/45 transition-all flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer"
                     >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span
-                            className={`text-[9px] font-black uppercase px-2 py-0.5 rounded border tracking-wider ${
-                              KIND_BADGE_MAP[asset.media_kind] || KIND_BADGE_MAP.other
-                            }`}
-                          >
-                            {asset.media_kind}
-                          </span>
-                          <strong
-                            onClick={() => setPreviewAsset(asset)}
-                            className="text-sm font-bold text-[var(--text-primary)] truncate cursor-pointer hover:text-brand-lime transition-colors"
-                          >
-                            {asset.filename}
-                          </strong>
-                          {asset.status === 'recording' && (
-                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30 animate-pulse">
-                              REC
-                            </span>
-                          )}
-                          {asset.status === 'missing' && (
-                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
-                              {t('media.statusMissing', 'Missing')}
-                            </span>
-                          )}
-                          {asset.browser_playable && asset.status === 'ready' && (
-                            <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-brand-lime/10 text-brand-lime border border-brand-lime/25">
-                              ▶ {t('media.previewReady', 'Preview')}
-                            </span>
-                          )}
-                          {asset.used_by && asset.used_by.length > 0 && (
-                            <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
-                              🔗 {asset.used_by.length} {t('media.inUse', 'In Use')}
-                            </span>
-                          )}
-                        </div>
+                      <div className="min-w-0 flex-1 flex items-center gap-3">
+                        <MediaKindThumbnail API={API} asset={asset} size="md" />
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-[var(--text-secondary)]">
-                          <span>{formatAssetSpecs(asset)}</span>
-                          <span>·</span>
-                          <span>{formatBytes(asset.size_bytes)}</span>
-                          <span>·</span>
-                          <span className="truncate max-w-[260px]" title={asset.relative_path}>
-                            {asset.relative_path}
-                          </span>
-                          <span>·</span>
-                          <span>{formatDateTime24h(asset.updated_at || asset.created_at)}</span>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <strong className="text-sm font-bold text-[var(--text-primary)] truncate">
+                              {asset.filename}
+                            </strong>
+                            {asset.status === 'recording' && (
+                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30 animate-pulse">
+                                REC
+                              </span>
+                            )}
+                            {asset.status === 'missing' && (
+                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
+                                {t('media.statusMissing', 'Missing')}
+                              </span>
+                            )}
+                            {asset.browser_playable && asset.status === 'ready' && (
+                              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-brand-lime/10 text-brand-lime border border-brand-lime/25">
+                                ▶ {t('media.previewReady', 'Preview')}
+                              </span>
+                            )}
+                            {asset.used_by && asset.used_by.length > 0 && (
+                              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
+                                🔗 {asset.used_by.length} {t('media.inUse', 'In Use')}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-[var(--text-secondary)]">
+                            <span>{formatAssetSpecs(asset)}</span>
+                            <span>·</span>
+                            <span>{formatBytes(asset.size_bytes)}</span>
+                            <span>·</span>
+                            <span className="truncate max-w-[260px]" title={asset.relative_path}>
+                              {asset.relative_path}
+                            </span>
+                            <span>·</span>
+                            <span>{formatDateTime24h(asset.updated_at || asset.created_at)}</span>
+                          </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewAsset(asset)}
-                          className="px-2.5 py-1.5 rounded-lg bg-brand-lime/10 hover:bg-brand-lime/20 text-brand-lime border border-brand-lime/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                          title={t('media.inspectOrPreview', 'Preview & Details')}
-                        >
-                          <PlayIcon size={13} />
-                          <span>{t('media.previewBtn', 'Inspect')}</span>
-                        </button>
-
+                      <div
+                        className="flex items-center gap-2 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         {asset.status !== 'missing' && (
                           <a
                             href={`${API}/api/media/assets/${asset.id}/download`}
@@ -694,6 +824,20 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ API, permiss
                     </div>
                   );
                 })}
+
+                {totalAssets > 0 && (
+                  <MediaPaginationBar
+                    page={page}
+                    pageSize={pageSize}
+                    total={totalAssets}
+                    onPageChange={setPage}
+                    onPageSizeChange={(nextSize) => {
+                      setPageSize(nextSize);
+                      setPage(1);
+                      writeMediaListPrefs({ pageSize: nextSize });
+                    }}
+                  />
+                )}
               </div>
             )}
           </section>

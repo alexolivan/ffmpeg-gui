@@ -20,6 +20,7 @@ logger = logging.getLogger("MediaManager")
 
 CLOUDHUB_ROOT_DIR = "_cloudhub"
 UPLOADS_STAGING_DIR = ".ffmpeg_gui_uploads"
+THUMBS_CACHE_DIR = ".ffmpeg_gui_thumbs"
 DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024      # 2 MiB for direct LAN uploads
 CLOUDHUB_SAFE_CHUNK_SIZE = 512 * 1024     # 512 KiB raw -> ~683 KiB base64 JSON frame (safe under 1 MiB proxies)
 MAX_CHUNK_SIZE = 5 * 1024 * 1024          # 5 MiB hard ceiling per chunk
@@ -37,7 +38,7 @@ def sanitize_name(name: str, *, allow_reserved: bool = False) -> str:
         raise ValueError("Name cannot contain path separators or null bytes")
     if any(ord(ch) < 32 for ch in cleaned):
         raise ValueError("Name contains invalid control characters")
-    if not allow_reserved and cleaned in (CLOUDHUB_ROOT_DIR, UPLOADS_STAGING_DIR):
+    if not allow_reserved and cleaned in (CLOUDHUB_ROOT_DIR, UPLOADS_STAGING_DIR, THUMBS_CACHE_DIR):
         raise ValueError(f"Name '{cleaned}' is reserved by the system")
     if cleaned.startswith(".ffmpeg_gui"):
         raise ValueError("Name cannot use internal staging prefix")
@@ -54,8 +55,8 @@ def normalize_rel_posix(rel: Optional[str]) -> str:
     parts = [p for p in raw.split("/") if p and p != "."]
     if any(p == ".." for p in parts):
         raise ValueError("Path traversal ('..') is forbidden")
-    if parts and parts[0] == UPLOADS_STAGING_DIR:
-        raise ValueError("Access to staging directory is forbidden")
+    if parts and parts[0] in (UPLOADS_STAGING_DIR, THUMBS_CACHE_DIR):
+        raise ValueError("Access to internal system directory is forbidden")
     return posixpath.normpath("/".join(parts))
 
 
@@ -81,6 +82,65 @@ def get_staging_dir(storage_path: str) -> str:
     staging = os.path.join(root, UPLOADS_STAGING_DIR)
     os.makedirs(staging, exist_ok=True)
     return staging
+
+
+def get_thumbs_dir(storage_path: str, create: bool = False) -> str:
+    root = os.path.realpath(os.path.abspath(storage_path))
+    thumbs = os.path.join(root, THUMBS_CACHE_DIR)
+    if create:
+        os.makedirs(thumbs, exist_ok=True)
+    return thumbs
+
+
+def get_asset_thumb_path(storage_path: str, asset_id: int) -> str:
+    return os.path.join(get_thumbs_dir(storage_path, create=False), f"{int(asset_id)}.jpg")
+
+
+def delete_asset_thumbnail(storage_path: str, asset_id: int) -> bool:
+    if not storage_path or asset_id is None:
+        return False
+    try:
+        thumb_path = get_asset_thumb_path(storage_path, int(asset_id))
+        if os.path.isfile(thumb_path):
+            os.unlink(thumb_path)
+            return True
+    except OSError as err:
+        logger.debug(f"Failed deleting thumbnail for asset #{asset_id}: {err}")
+    return False
+
+
+def prune_orphan_thumbnails(db: Session, storage: Storage) -> int:
+    """Remove cached .ffmpeg_gui_thumbs/*.jpg files whose MediaAsset is deleted or missing."""
+    thumbs_dir = get_thumbs_dir(storage.path, create=False)
+    if not os.path.isdir(thumbs_dir):
+        return 0
+    live_ids = {
+        row[0]
+        for row in db.query(MediaAsset.id)
+        .filter(MediaAsset.storage_id == storage.id, MediaAsset.status != "missing")
+        .all()
+    }
+    pruned = 0
+    try:
+        entries = list(os.scandir(thumbs_dir))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.is_file(follow_symlinks=False):
+            continue
+        stem, ext = os.path.splitext(entry.name)
+        if ext.lower() != ".jpg":
+            continue
+        keep = False
+        if stem.isdigit() and int(stem) in live_ids:
+            keep = True
+        if not keep:
+            try:
+                os.unlink(entry.path)
+                pruned += 1
+            except OSError:
+                pass
+    return pruned
 
 
 def ensure_storage_system_folders(db: Session, storage: Storage) -> Tuple[MediaFolder, MediaFolder]:
@@ -701,10 +761,10 @@ async def rescan_storage(
 
     if os.path.isdir(scan_abs):
         for current_root, dirnames, filenames in os.walk(scan_abs, followlinks=False):
-            # Prune staging dir and hidden directories
+            # Prune staging, thumbs and hidden directories
             dirnames[:] = sorted(
                 d for d in dirnames
-                if d != UPLOADS_STAGING_DIR and not d.startswith(".")
+                if d not in (UPLOADS_STAGING_DIR, THUMBS_CACHE_DIR) and not d.startswith(".")
             )
             rel_dir_raw = os.path.relpath(current_root, storage_real)
             rel_dir = "" if rel_dir_raw == "." else rel_dir_raw.replace(os.sep, "/").strip("/")
@@ -805,6 +865,7 @@ async def rescan_storage(
         if asset.relative_path not in seen_rel_paths:
             if asset.status != "missing":
                 asset.status = "missing"
+                delete_asset_thumbnail(storage.path, asset.id)
                 missing += 1
     db.commit()
 
@@ -814,12 +875,15 @@ async def rescan_storage(
         if res and res.get("status") == "error":
             errors += 1
 
+    pruned_thumbs = prune_orphan_thumbnails(db, storage)
+
     return {
         "scanned": scanned,
         "added": added,
         "updated": updated,
         "missing": missing,
         "errors": errors,
+        "pruned_thumbs": pruned_thumbs,
     }
 
 

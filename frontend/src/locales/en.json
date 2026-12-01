@@ -2563,6 +2563,23 @@
     "pickerUploadHere": "Upload Here",
     "pickerNoCompatibleAssets": "No compatible media assets found in this folder.",
     "pickerSelectedFolderLabel": "Target Folder",
-    "pickerUseFolder": "Use This Folder"
+    "pickerUseFolder": "Use This Folder",
+    "sortLabel": "Sort",
+    "sortByName": "Name",
+    "sortByDate": "Date",
+    "sortBySize": "Size",
+    "sortByKind": "Type",
+    "sortAsc": "Ascending",
+    "sortDesc": "Descending",
+    "parentFolderUp": "Return to parent folder",
+    "subfolderBadge": "Folder",
+    "itemsInFolder": "{{count}} item(s)",
+    "paginationRange": "{{from}}–{{to}} of {{total}}",
+    "perPageLabel": "Per page",
+    "pageOf": "Page {{page}} / {{totalPages}}",
+    "firstPage": "First page",
+    "prevPage": "Previous page",
+    "nextPage": "Next page",
+    "lastPage": "Last page"
   }
 }

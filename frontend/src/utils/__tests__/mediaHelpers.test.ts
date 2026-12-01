@@ -6,8 +6,12 @@ import {
   formatAssetSpecs,
   formatBytes,
   formatDurationSec,
+  getDirectChildFolders,
+  getParentFolder,
+  readMediaListPrefs,
   resolveNextSelectedFolderId,
   uploadFileChunked,
+  writeMediaListPrefs,
   type MediaAssetItem,
   type MediaFolderItem,
 } from '../mediaHelpers';
@@ -255,5 +259,37 @@ describe('Phase 2 picker & scheduling helpers', () => {
         collisionMode: 'timestamp',
       })
     ).toBe('_cloudhub/exports/report_YYYY-MM-DD_HH-MM-SS.flac');
+  });
+});
+
+describe('Explorer hierarchy and persisted list preferences', () => {
+  it('computes sorted direct child folders and parent folder cleanly', () => {
+    const rootOwner = makeFolder({ id: 1, name: 'Local / Owner', relative_dir: '', is_system: true });
+    const rootCloud = makeFolder({ id: 2, name: 'Shared / CloudHub', relative_dir: '_cloudhub', is_system: true });
+    const subB = makeFolder({ id: 10, parent_id: 2, name: 'News', relative_dir: '_cloudhub/News' });
+    const subA = makeFolder({ id: 11, parent_id: 2, name: 'Events', relative_dir: '_cloudhub/Events' });
+    const nested = makeFolder({ id: 12, parent_id: 10, name: 'Daily', relative_dir: '_cloudhub/News/Daily' });
+    const folders = [rootOwner, rootCloud, subB, subA, nested];
+
+    const directChildren = getDirectChildFolders(folders, 2);
+    expect(directChildren.map((f) => f.name)).toEqual(['Events', 'News']);
+    expect(getParentFolder(folders, subB)?.id).toBe(2);
+    expect(getParentFolder(folders, rootOwner)).toBeNull();
+  });
+
+  it('reads and persists media list preferences with safe defaults', () => {
+    const store: Record<string, string> = {};
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => (k in store ? store[k] : null),
+        setItem: (k: string, v: string) => {
+          store[k] = v;
+        },
+      },
+    });
+    expect(readMediaListPrefs()).toEqual({ sortBy: 'name', sortDir: 'asc', pageSize: 15 });
+    writeMediaListPrefs({ sortBy: 'size', sortDir: 'desc', pageSize: 25 });
+    expect(readMediaListPrefs()).toEqual({ sortBy: 'size', sortDir: 'desc', pageSize: 25 });
+    vi.unstubAllGlobals();
   });
 });

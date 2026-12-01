@@ -1,23 +1,27 @@
 import os
 import posixpath
 import shutil
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from core.audit_logger import audit_logger
 from core.authz import AuthzContext
+from core.media_ingestor import media_ingestor
 from core.media_manager import (
     abort_chunked_upload,
     can_folder_action,
     complete_chunked_upload,
     create_subfolder,
+    delete_asset_thumbnail,
     ensure_storage_system_folders,
     find_asset_references,
     find_upload_storage,
+    get_asset_thumb_path,
     init_chunked_upload,
     require_folder_action,
     rescan_storage,
@@ -336,10 +340,14 @@ def delete_media_folder(
             raise HTTPException(status_code=409, detail=f"Cannot delete folder: '{asset.filename}' is in use by a running service")
 
     abs_dir = resolve_safe_path(storage.path, rel_prefix)
+    deleted_asset_ids = [a.id for a in subtree_assets]
     # Delete deepest child folders first cleanly
     for sf in sorted(subtree_folders, key=lambda x: len(x.relative_dir), reverse=True):
         db.delete(sf)
     db.commit()
+
+    for aid in deleted_asset_ids:
+        delete_asset_thumbnail(storage.path, aid)
 
     if os.path.isdir(abs_dir):
         shutil.rmtree(abs_dir, ignore_errors=True)
@@ -369,6 +377,8 @@ def list_media_assets(
     origin: Optional[str] = Query(None),
     q: Optional[str] = Query(None),
     only_browser_playable: bool = Query(False),
+    sort_by: str = Query("name"),
+    sort_dir: str = Query("asc"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
@@ -423,9 +433,25 @@ def list_media_assets(
             (MediaAsset.filename.ilike(like)) | (MediaAsset.notes.ilike(like))
         )
 
+    sort_key = (sort_by or "name").strip().lower()
+    desc_order = (sort_dir or "asc").strip().lower() == "desc"
+
+    def _order_expr(col, case_insensitive: bool = False):
+        expr = func.lower(col) if case_insensitive else col
+        return expr.desc() if desc_order else expr.asc()
+
+    sort_clauses_map = {
+        "name": [_order_expr(MediaAsset.filename, case_insensitive=True)],
+        "date": [_order_expr(func.coalesce(MediaAsset.updated_at, MediaAsset.created_at)), _order_expr(MediaAsset.filename, case_insensitive=True)],
+        "size": [_order_expr(MediaAsset.size_bytes), _order_expr(MediaAsset.filename, case_insensitive=True)],
+        "kind": [_order_expr(MediaAsset.media_kind), _order_expr(MediaAsset.filename, case_insensitive=True)],
+    }
+    order_clauses = sort_clauses_map.get(sort_key, sort_clauses_map["name"])
+    tie_breaker = MediaAsset.id.desc() if desc_order else MediaAsset.id.asc()
+
     total = query.count()
     assets = (
-        query.order_by(MediaAsset.updated_at.desc(), MediaAsset.id.desc())
+        query.order_by(*order_clauses, tie_breaker)
         .offset(offset)
         .limit(limit)
         .all()
@@ -458,11 +484,31 @@ def get_media_asset(asset_id: int, request: Request, db: Session = Depends(get_d
     return serialize_asset(asset, folder=folder, used_by=refs)
 
 
+def _has_asset_summary_access(
+    ctx: AuthzContext,
+    db: Session,
+    asset: MediaAsset,
+    folder: MediaFolder,
+    storage_path: str,
+) -> Tuple[bool, bool]:
+    """Return (can_read_folder, has_view_or_ref_access)."""
+    from core.authz import has_min_level
+
+    can_read_folder = can_folder_action(ctx, folder, "read")
+    if can_read_folder:
+        return True, True
+    refs = find_asset_references(db, asset, storage_path=storage_path)
+    has_ref_access = any(
+        (r["entity_type"] == "service" and has_min_level(ctx.service_level(db, int(r["id"])), "monitor"))
+        or (r["entity_type"] == "task" and has_min_level(ctx.task_level(int(r["id"]), db=db), "monitor"))
+        for r in refs
+    )
+    return False, has_ref_access
+
+
 @router.get("/assets/{asset_id}/summary")
 def get_media_asset_summary(asset_id: int, request: Request, db: Session = Depends(get_db)):
     """Return safe ffprobe summary for an asset readable directly or referenced by a visible service/task."""
-    from core.authz import has_min_level
-
     ctx = AuthzContext.from_request(request)
     asset = db.query(MediaAsset).filter(MediaAsset.id == asset_id).first()
     if not asset:
@@ -472,16 +518,9 @@ def get_media_asset_summary(asset_id: int, request: Request, db: Session = Depen
         raise HTTPException(status_code=404, detail="Asset folder not found")
     storage = _get_media_storage_or_404(db, asset.storage_id)
 
-    can_read_folder = can_folder_action(ctx, folder, "read")
-    if not can_read_folder:
-        refs = find_asset_references(db, asset, storage_path=storage.path)
-        has_ref_access = any(
-            (r["entity_type"] == "service" and has_min_level(ctx.service_level(db, int(r["id"])), "monitor"))
-            or (r["entity_type"] == "task" and has_min_level(ctx.task_level(int(r["id"]), db=db), "monitor"))
-            for r in refs
-        )
-        if not has_ref_access:
-            raise HTTPException(status_code=403, detail="Insufficient permissions to view media asset summary")
+    can_read_folder, allowed = _has_asset_summary_access(ctx, db, asset, folder, storage.path)
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Insufficient permissions to view media asset summary")
 
     return {
         "id": asset.id,
@@ -502,6 +541,57 @@ def get_media_asset_summary(asset_id: int, request: Request, db: Session = Depen
         "browser_playable": bool(asset.browser_playable),
         "can_preview": can_read_folder,
     }
+
+
+@router.get("/assets/{asset_id}/thumb")
+async def get_media_asset_thumbnail(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    """Serve disk-cached JPEG thumbnail for image/video assets, generating on-demand if missing."""
+    ctx = AuthzContext.from_request(request)
+    asset = db.query(MediaAsset).filter(MediaAsset.id == asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Media asset not found")
+    folder = db.query(MediaFolder).filter(MediaFolder.id == asset.folder_id).first()
+    if not folder:
+        raise HTTPException(status_code=404, detail="Asset folder not found")
+    storage = _get_media_storage_or_404(db, asset.storage_id)
+
+    _can_read, allowed = _has_asset_summary_access(ctx, db, asset, folder, storage.path)
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Insufficient permissions to view thumbnail")
+
+    if asset.status != "ready" or asset.media_kind not in ("image", "video"):
+        raise HTTPException(status_code=404, detail="Thumbnail not available for this media type")
+
+    thumb_path = get_asset_thumb_path(storage.path, asset.id)
+    needs_regen = not os.path.isfile(thumb_path)
+    if not needs_regen and asset.mtime_ns:
+        try:
+            thumb_stat = os.stat(thumb_path)
+            if thumb_stat.st_mtime_ns < asset.mtime_ns:
+                needs_regen = True
+        except OSError:
+            needs_regen = True
+
+    if needs_regen:
+        abs_path = resolve_safe_path(storage.path, asset.relative_path)
+        ok = await media_ingestor.generate_thumbnail(
+            abs_path,
+            thumb_path,
+            asset.media_kind,
+            duration_sec=asset.duration_sec,
+            db_session_factory=SessionLocal,
+        )
+        if not ok:
+            raise HTTPException(status_code=404, detail="Thumbnail unavailable")
+
+    if not os.path.isfile(thumb_path):
+        raise HTTPException(status_code=404, detail="Thumbnail unavailable")
+
+    return FileResponse(
+        thumb_path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
 
 
 @router.patch("/assets/{asset_id}")
@@ -629,6 +719,7 @@ def delete_media_asset(
             os.unlink(abs_path)
         except OSError:
             pass
+    delete_asset_thumbnail(storage.path, asset_id)
 
     actor = audit_logger.extract_actor_info(request)
     audit_logger.log(
@@ -697,12 +788,19 @@ def purge_missing_assets(
     missing_assets = q.all()
 
     folder_cache: Dict[int, MediaFolder] = {f.id: f for f in db.query(MediaFolder).all()}
+    storage_paths: Dict[int, str] = {
+        s.id: s.path for s in db.query(Storage).filter(Storage.type == "media").all()
+    }
     purged = 0
     for asset in missing_assets:
         folder = folder_cache.get(asset.folder_id)
         if not folder or not can_folder_action(ctx, folder, "delete"):
             continue
+        st_path = storage_paths.get(asset.storage_id, "")
+        aid = asset.id
         db.delete(asset)
+        if st_path:
+            delete_asset_thumbnail(st_path, aid)
         purged += 1
     db.commit()
     return {"purged": purged}

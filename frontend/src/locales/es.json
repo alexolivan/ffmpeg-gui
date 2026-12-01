@@ -2563,6 +2563,23 @@
     "pickerUploadHere": "Subir aquí",
     "pickerNoCompatibleAssets": "No se encontraron medios compatibles en esta carpeta.",
     "pickerSelectedFolderLabel": "Carpeta de destino",
-    "pickerUseFolder": "Usar esta carpeta"
+    "pickerUseFolder": "Usar esta carpeta",
+    "sortLabel": "Orden",
+    "sortByName": "Nombre",
+    "sortByDate": "Fecha",
+    "sortBySize": "Tamaño",
+    "sortByKind": "Tipo",
+    "sortAsc": "Ascendente",
+    "sortDesc": "Descendente",
+    "parentFolderUp": "Volver a la carpeta superior",
+    "subfolderBadge": "Carpeta",
+    "itemsInFolder": "{{count}} elemento(s)",
+    "paginationRange": "{{from}}–{{to}} de {{total}}",
+    "perPageLabel": "Por página",
+    "pageOf": "Página {{page}} / {{totalPages}}",
+    "firstPage": "Primera página",
+    "prevPage": "Página anterior",
+    "nextPage": "Página siguiente",
+    "lastPage": "Última página"
   }
 }
