@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.84.0] - 2026-12-01
+
+### Added
+- **Optional Wallclock-Aligned Segmented Recording (`media_recording.py`, `media_manager.py`, `ffmpeg_builder.py`, `DestinationPanel.tsx`, `ProcessConfigForm.tsx`, `mediaHelpers.ts`)**:
+  - Added `align_to_clock` option to 24/7 segmented `file` services: enables FFmpeg `-segment_atclocktime 1`, calculates clock-aligned initial `-force_key_frames expr:gte(t,<rem>+n_forced*<seg_dur>)` offsets when re-encoding video (`compute_wallclock_keyframe_expr`), and appends `_%Z` timezone suffix (`build_service_segment_pattern`) to prevent DST overlap collisions.
+  - Enforced strict 1-hour divisor validation (`60s–3600s` with `3600 % seg_dur == 0`) both in the React form (`ProcessConfigForm.validateConfig`, `DestinationPanel`) and in backend CRUD validation (`validate_and_sync_media_io_config`, HTTP `400`), preventing invalid configurations from ever being saved.
+  - Added `10m` (`600s`) preset alongside `5m`/`15m`/`30m`/`60m`, live clock-cut boundary preview (`00:00, 00:30, 01:00…`), and `en`/`es`/`ca` i18n keys.
+
 ## [2.83.2] - 2026-12-01
 
 ### Changed
