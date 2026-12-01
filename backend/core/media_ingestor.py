@@ -317,6 +317,134 @@ class MediaIngestor:
                 logger.debug(f"Could not inspect SoftwareBuild for ffprobe_binary: {err}")
         return shutil.which("ffprobe")
 
+    @staticmethod
+    def resolve_ffmpeg_binary(db_session_factory: Optional[Callable] = None) -> Optional[str]:
+        if db_session_factory is not None:
+            try:
+                from database.models import SoftwareBuild
+
+                with db_session_factory() as db:
+                    builds = (
+                        db.query(SoftwareBuild)
+                        .filter(
+                            SoftwareBuild.software_type == "ffmpeg",
+                            SoftwareBuild.status == "ready",
+                        )
+                        .order_by(SoftwareBuild.is_default.desc(), SoftwareBuild.id.desc())
+                        .all()
+                    )
+                    for b in builds:
+                        for candidate in (b.ffmpeg_binary, b.binary_path):
+                            if candidate and os.path.isfile(candidate):
+                                return candidate
+                        if b.ffprobe_binary:
+                            sibling = os.path.join(os.path.dirname(b.ffprobe_binary), "ffmpeg")
+                            if os.path.isfile(sibling):
+                                return sibling
+            except Exception as err:
+                logger.debug(f"Could not inspect SoftwareBuild for ffmpeg_binary: {err}")
+        local_bin = os.path.abspath("./ffmpeg_bin/bin/ffmpeg")
+        if os.path.isfile(local_bin):
+            return local_bin
+        return shutil.which("ffmpeg")
+
+    @staticmethod
+    def _generate_image_thumbnail_sync(abs_path: str, thumb_path: str) -> bool:
+        from PIL import Image, ImageOps
+
+        tmp_path = f"{thumb_path}.tmp"
+        try:
+            os.makedirs(os.path.dirname(thumb_path), exist_ok=True)
+            with Image.open(abs_path) as im:
+                im = ImageOps.exif_transpose(im)
+                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (31, 36, 45))
+                    bg.paste(rgba, mask=rgba.split()[-1])
+                    rgb = bg
+                else:
+                    rgb = im.convert("RGB")
+                rgb.thumbnail((160, 160), Image.Resampling.LANCZOS)
+                rgb.save(tmp_path, format="JPEG", quality=82, optimize=True)
+            os.replace(tmp_path, thumb_path)
+            return True
+        except Exception as err:
+            logger.debug(f"Image thumbnail skipped for {abs_path}: {err}")
+            try:
+                if os.path.isfile(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+            return False
+
+    async def generate_thumbnail(
+        self,
+        abs_path: str,
+        thumb_path: str,
+        media_kind: str,
+        duration_sec: Optional[float] = None,
+        db_session_factory: Optional[Callable] = None,
+    ) -> bool:
+        if media_kind not in ("image", "video") or not os.path.isfile(abs_path):
+            return False
+        ext = os.path.splitext(abs_path)[1].lower()
+        if media_kind == "image":
+            if ext == ".svg":
+                return False
+            return await asyncio.to_thread(self._generate_image_thumbnail_sync, abs_path, thumb_path)
+
+        ffmpeg_bin = self.resolve_ffmpeg_binary(db_session_factory)
+        if not ffmpeg_bin:
+            return False
+
+        os.makedirs(os.path.dirname(thumb_path), exist_ok=True)
+        tmp_path = f"{thumb_path}.tmp"
+        seek_candidates = ["1"] if (duration_sec is None or duration_sec >= 2.0) else ["0"]
+        if seek_candidates[0] != "0":
+            seek_candidates.append("0")
+
+        try:
+            async with self._semaphore:
+                for seek_s in seek_candidates:
+                    proc = await asyncio.create_subprocess_exec(
+                        ffmpeg_bin,
+                        "-v",
+                        "error",
+                        "-ss",
+                        seek_s,
+                        "-i",
+                        abs_path,
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale=160:160:force_original_aspect_ratio=decrease",
+                        "-q:v",
+                        "6",
+                        "-f",
+                        "image2",
+                        "-y",
+                        tmp_path,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    try:
+                        await asyncio.wait_for(proc.communicate(), timeout=10.0)
+                    except asyncio.TimeoutError:
+                        proc.kill()
+                        await proc.wait()
+                        continue
+                    if proc.returncode == 0 and os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 0:
+                        os.replace(tmp_path, thumb_path)
+                        return True
+        except Exception as err:
+            logger.debug(f"Video thumbnail generation failed for {abs_path}: {err}")
+        try:
+            if os.path.isfile(tmp_path):
+                os.unlink(tmp_path)
+        except OSError:
+            pass
+        return False
+
     async def probe_file(self, abs_path: str, db_session_factory: Optional[Callable] = None) -> Dict[str, Any]:
         filename = os.path.basename(abs_path)
         ext = os.path.splitext(filename)[1].lower()
@@ -410,13 +538,26 @@ class MediaIngestor:
                 asset.status = "ready"
                 db.commit()
                 db.refresh(asset)
-                return {
+                out_meta = {
                     "id": asset.id,
                     "status": asset.status,
                     "media_kind": asset.media_kind,
                     "size_bytes": asset.size_bytes,
                     "browser_playable": asset.browser_playable,
                 }
+                asset_kind = asset.media_kind
+                asset_dur = asset.duration_sec
+
+            if asset_kind in ("video", "image"):
+                thumb_path = os.path.join(root_path, ".ffmpeg_gui_thumbs", f"{asset_id}.jpg")
+                await self.generate_thumbnail(
+                    abs_path,
+                    thumb_path,
+                    asset_kind,
+                    duration_sec=asset_dur,
+                    db_session_factory=db_session_factory,
+                )
+            return out_meta
         except Exception as err:
             logger.warning(f"MediaIngestor failed for asset #{asset_id} ({abs_path}): {err}")
             with db_session_factory() as db:
