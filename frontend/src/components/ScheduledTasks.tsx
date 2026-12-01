@@ -589,9 +589,6 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           {!task.is_system && !isServiceRestart && !isForgeBuild && !isMediaCleanup && (
                             <EngineLogo softwareType="ffmpeg" size={16} API={API} />
                           )}
-                          {isMediaCleanup && (
-                            <TrashIcon size={16} className="text-emerald-400 shrink-0" />
-                          )}
                           {isForgeBuild && (
                             <ForgeIcon size={16} className="text-brand-orange shrink-0" />
                           )}
@@ -850,7 +847,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             <ClipboardIcon size={16} />
                           </button>
 
-                          {!isServiceRestart && !isForgeBuild && canConvertService && (
+                          {!isServiceRestart && !isForgeBuild && !isMediaCleanup && canConvertService && (
                             <button 
                               disabled={taskTriggerPending[task.id]}
                               onClick={async () => {
@@ -1199,7 +1196,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             <ClipboardIcon size={16} />
                           </button>
 
-                          {!isServiceRestart && !isForgeBuild && canConvertService && (
+                          {!isServiceRestart && !isForgeBuild && !isMediaCleanup && canConvertService && (
                             <button 
                               disabled={taskTriggerPending[task.id]}
                               onClick={async () => {
