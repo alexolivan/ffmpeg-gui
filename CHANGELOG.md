@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.83.2] - 2026-12-01
+
+### Changed
+- **Standardized SSH Diagnostics CLIs in `bin/` (`bin/ffmpeg-gui-diagnose`, `bin/ffmpeg-gui-dbquery`, `backend/utils/cli_db.py`, `INSTALL.md`)**:
+  - Replaced `backend/scripts/ffgui_diag.py` with executable `./bin/ffmpeg-gui-diagnose` alongside `./bin/ffmpeg-gui-admin`, backed by pure-stdlib helper `backend/utils/cli_db.py`.
+  - Added `./bin/ffmpeg-gui-dbquery`, a stdlib-only direct SQLite query CLI (defaulting to strict read-only `mode=ro` against the auto-resolved active DB, supporting `--tables`, `--schema [TABLE]`, `--format {table,json,csv,raw}`, stdin queries, and `--write`).
+
 ## [2.83.1] - 2026-12-01
 
 ### Fixed
