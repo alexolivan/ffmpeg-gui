@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.83.0] - 2026-12-01
+
+### Added
+- **Media Explorer Thumbnails, Server-Side Sorting, Folder Rows & Pagination (`media_manager.py`, `media_ingestor.py`, `media_routes.py`, `authz.py`, `media_recording.py`, `MediaKindThumbnail.tsx`, `MediaPaginationBar.tsx`)**:
+  - Added self-contained per-storage thumbnail cache (`.ffmpeg_gui_thumbs/{asset_id}.jpg`) generated during `MediaIngestor.ingest_asset` or on demand via `GET /api/media/assets/{asset_id}/thumb` (Pillow for images onto neutral slate background, FFmpeg frame capture at `1s`/`0s` fallback for video).
+  - Enforced zero-orphan thumbnail cleanup on asset deletion, bulk `purge-missing`, recursive folder deletion, FIFO segment pruning (`enforce_service_max_segments`), missing transition in `rescan_storage`, plus full orphan sweep `prune_orphan_thumbnails` during disk rescan.
+  - Added `sort_by` (`name`, `date`, `size`, `kind`) and `sort_dir` (`asc`, `desc`) SQL ordering to `GET /api/media/assets`, defaulting to `name ASC`.
+  - Added semantic SVG kind icons (`MediaKindThumbnail`, `FolderKindIcon`), direct subfolder & `..` parent navigation rows, and `MediaPaginationBar` (`10 / 15 / 25 / 50 / 100` items/page, default `15`, preferences stored in `localStorage`).
+
+### Changed
+- **Homogenized `MediaManagerView` and `MediaPickerModal`**:
+  - Disabled recursive flattening by default (`includeSubfolders = false`) so directory hierarchy partitions storage cleanly unless recursive search is toggled on.
+  - Clicking an asset card opens `MediaPreviewModal` directly across both views (removing the redundant `Inspect` button) while keeping secondary actions (`Download`, `Edit`, `Delete`, `Select`) click-isolated, with full `en`/`es`/`ca` i18n parity.
+
 ## [2.82.2] - 2026-11-30
 
 ### Fixed
