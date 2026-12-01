@@ -1960,6 +1960,10 @@
     "recipeFileVideoTaskTitle": "Grabación Local (Tarea)",
     "recipeFileVideoServiceTitle": "Grabación Continua 24/7 (Archivo Segmentado)",
     "recipeFileVideoDetails": "Muxer local para volcado a disco. En Servicios 24/7 segmenta automáticamente en bloques tolerantes a cortes sin pérdida.",
+    "alignToWallclock": "Alinear segmentos al reloj (wallclock)",
+    "wallclockBoundariesPreview": "Cortes exactos: {{examples}}",
+    "wallclockFifoDstHint": "Añade sufijo de zona horaria (_TZ) para evitar colisiones en cambios DST. Los segmentos parciales al arrancar o recuperarse de caídas se ajustan al siguiente límite de reloj y computan en la retención FIFO.",
+    "wallclockDurationError": "La alineación con el reloj exige una duración que divida exactamente 1 hora (60s–3600s, p. ej. 5m, 10m, 15m, 20m, 30m, 60m).",
     "mediaFolderRequired": "La carpeta destino de Media Manager es obligatoria",
     "filenamePrefixRequired": "El prefijo de archivo es obligatorio"
   },

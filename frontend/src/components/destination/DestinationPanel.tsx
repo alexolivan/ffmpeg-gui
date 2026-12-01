@@ -18,6 +18,8 @@ import {
   SEGMENT_DURATION_PRESETS,
   buildOutputPatternPreview,
   estimateCronIntervalSeconds,
+  formatWallclockBoundaryExamples,
+  isValidWallclockSegmentDuration,
 } from '../../utils/mediaHelpers';
 
 const buildOutputProviderOptions = (
@@ -83,6 +85,7 @@ export interface OutputConfig {
   media_folder_id?: number | null;
   filename_prefix?: string;
   segment_duration_seconds?: number;
+  align_to_clock?: boolean;
   max_segments?: number;
   output_collision_mode?: 'timestamp' | 'overwrite';
   storage_id?: number | null;
@@ -2956,6 +2959,9 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
           serviceContainers[0];
 
         const segDur = Number(config.segment_duration_seconds) || 1800;
+        const alignToClock = Boolean(config.align_to_clock);
+        const wallclockDurationValid = isValidWallclockSegmentDuration(segDur);
+        const wallclockDurationInvalid = !isTask && alignToClock && !wallclockDurationValid;
         const isPresetSeg = SEGMENT_DURATION_PRESETS.some((p) => p.seconds === segDur);
         const maxSegs = Number(config.max_segments ?? 0);
         const isVideoCopy = codecConfig?.vcodec === 'copy';
@@ -2985,6 +2991,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
               container: activeContainerVal,
               isTask,
               collisionMode: effectiveCollision,
+              alignToClock,
             })
           : buildOutputPatternPreview({
               folderRelativeDir: undefined,
@@ -2992,6 +2999,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
               container: activeContainerVal,
               isTask,
               collisionMode: effectiveCollision,
+              alignToClock,
             });
 
         return (
@@ -3191,7 +3199,11 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       type="number"
                       min={60}
                       max={86400}
-                      className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1 text-xs font-mono text-[var(--text-primary)] outline-none focus:border-brand-lime"
+                      className={`w-full bg-[var(--bg-card)] border rounded-lg px-2.5 py-1 text-xs font-mono text-[var(--text-primary)] outline-none ${
+                        wallclockDurationInvalid || validationErrors?.segment_duration_seconds
+                          ? 'border-red-500/70 bg-red-500/10 focus:border-red-500'
+                          : 'border-[var(--glass-border)] focus:border-brand-lime'
+                      }`}
                       value={segDur}
                       onChange={(e) => update({ segment_duration_seconds: Math.max(60, Math.min(86400, parseInt(e.target.value || '1800', 10) || 1800)) })}
                     />
@@ -3221,6 +3233,45 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                         : t('destinations.maxSegmentsLimitHint', 'Deletes oldest closed segment above {{count}}.', { count: maxSegs })}
                     </span>
                   </div>
+                </div>
+
+                {/* Wallclock Alignment Option */}
+                <div className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] space-y-1.5">
+                  <label className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={alignToClock}
+                      onChange={(e) => update({ align_to_clock: e.target.checked })}
+                      className="accent-brand-lime w-3.5 h-3.5 cursor-pointer"
+                    />
+                    <span>{t('destinations.alignToWallclock', 'Align segments to wallclock boundaries')}</span>
+                  </label>
+
+                  {alignToClock && !wallclockDurationInvalid && (
+                    <div className="space-y-1 pl-5">
+                      <div className="text-[11px] font-mono text-brand-lime">
+                        {t('destinations.wallclockBoundariesPreview', 'Clock cuts: {{examples}}', {
+                          examples: formatWallclockBoundaryExamples(segDur),
+                        })}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-secondary)] leading-snug">
+                        {t(
+                          'destinations.wallclockFifoDstHint',
+                          'Appends timezone suffix (_TZ) to prevent DST overlap collisions. Partial startup/recovery segments align at the next boundary and count toward Max Kept Segments (FIFO).'
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {wallclockDurationInvalid && (
+                    <div className="pl-5 text-[11px] text-red-400 font-medium leading-snug">
+                      ⚠{' '}
+                      {t(
+                        'destinations.wallclockDurationError',
+                        'Wallclock alignment requires a segment duration that evenly divides 1 hour (60s–3600s, e.g. 5m, 10m, 15m, 20m, 30m, 60m).'
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="text-[10px] text-[var(--text-secondary)]">
@@ -3302,9 +3353,9 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
               </div>
             )}
 
-            {(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path || validationErrors?.media_folder_id || validationErrors?.filename_prefix) && (
+            {(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path || validationErrors?.media_folder_id || validationErrors?.filename_prefix || validationErrors?.segment_duration_seconds) && (
               <span className="text-[10px] text-red-400 block mt-1">
-                {validationErrors.media_folder_id || validationErrors.filename_prefix || validationErrors.storage_id || validationErrors.relative_path || validationErrors.path}
+                {validationErrors.segment_duration_seconds || validationErrors.media_folder_id || validationErrors.filename_prefix || validationErrors.storage_id || validationErrors.relative_path || validationErrors.path}
               </span>
             )}
             {validationWarnings?.path && !(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path) && (
