@@ -1084,6 +1084,17 @@ def validate_and_sync_media_io_config(
 
     # 3. Output file destination
     if isinstance(output_cfg, dict) and output_cfg.get("type") == "file":
+        if bool(output_cfg.get("align_to_clock")):
+            from core.media_recording import is_valid_wallclock_segment_duration
+
+            seg_dur_val = output_cfg.get("segment_duration_seconds")
+            effective_seg_dur = 1800 if seg_dur_val is None else seg_dur_val
+            if not is_valid_wallclock_segment_duration(effective_seg_dur):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Wallclock alignment requires segment_duration_seconds to evenly divide 3600s (1 hour), e.g. 300, 600, 900, 1200, 1800, or 3600.",
+                )
+
         folder_id = output_cfg.get("media_folder_id")
         if folder_id is not None and str(folder_id).strip() != "":
             try:

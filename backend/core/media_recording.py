@@ -136,6 +136,32 @@ def get_segment_list_path(service_id: Any) -> str:
     return os.path.join(SEGMENTS_LIST_DIR, f"svc_{_clean_entity_id(service_id)}_segments.txt")
 
 
+def is_valid_wallclock_segment_duration(seconds: Any) -> bool:
+    """Return True iff seconds cleanly divides 3600s (1h) within [60, 3600]."""
+    try:
+        dur = int(seconds)
+    except (TypeError, ValueError):
+        return False
+    if dur < 60 or dur > 3600:
+        return False
+    return (3600 % dur) == 0
+
+
+def compute_wallclock_keyframe_expr(
+    seg_dur: int,
+    now: Optional[datetime.datetime] = None,
+) -> str:
+    """Return an FFmpeg -force_key_frames expr aligned to the next wallclock boundary."""
+    cur = now or datetime.datetime.now()
+    secs_since_midnight = cur.hour * 3600 + cur.minute * 60 + cur.second
+    rem = seg_dur - (secs_since_midnight % seg_dur)
+    if rem == seg_dur:
+        rem = 0
+    if rem > 0:
+        return f"expr:gte(t,{rem}+n_forced*{seg_dur})"
+    return f"expr:gte(t,n_forced*{seg_dur})"
+
+
 def build_service_segment_pattern(
     output_cfg: dict,
     has_video: bool = True,
@@ -166,7 +192,8 @@ def build_service_segment_pattern(
                 default="recording",
             )
 
-    pattern = os.path.join(out_dir, f"{prefix}_%Y-%m-%d_%H-%M-%S.{spec['ext']}")
+    tz_suffix = "_%Z" if bool(output_cfg.get("align_to_clock")) else ""
+    pattern = os.path.join(out_dir, f"{prefix}_%Y-%m-%d_%H-%M-%S{tz_suffix}.{spec['ext']}")
     return pattern, out_dir, prefix, spec
 
 

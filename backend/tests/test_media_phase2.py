@@ -591,3 +591,58 @@ class TestMediaPhase2Integration(unittest.TestCase):
         self.assertIsNotNone(seg_row)
         self.assertEqual(seg_row.status, "ready")
         self.assertEqual(dead_row.status, "ready")
+
+    def test_wallclock_alignment_rejects_non_hour_divisor_and_accepts_valid(self):
+        ch_mgr_scopes = {
+            "dashboard": "admin",
+            "hardware": "admin",
+            "media": "manage",
+            "settings": "none",
+            "forge": "none",
+            "processes": {"default": "admin", "by_type": {"ffmpeg_stream": "admin"}, "services": {}, "tasks": {}},
+        }
+        bad_payload = json.dumps({
+            "name": "Invalid Wallclock 7m",
+            "alias": "BADWC",
+            "service_type": "ffmpeg_stream",
+            "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "http_audio", "url": "http://127.0.0.1:8000/live.mp3"}},
+            "output_config": {
+                "type": "file",
+                "media_source_mode": "managed",
+                "media_folder_id": self.cloudhub_root.id,
+                "filename_prefix": "wc_bad",
+                "container": "mp3",
+                "segment_duration_seconds": 420,
+                "align_to_clock": True,
+                "max_segments": 3,
+            },
+            "codec_config": {"vcodec": "none", "acodec": "libmp3lame"},
+            "filter_config": {},
+        }).encode()
+        sc_bad, err_data = self._tunnel_http("POST", "/processes", "bruno", ch_mgr_scopes, body=bad_payload)
+        self.assertEqual(sc_bad, 400)
+        self.assertIn("3600", str(err_data.get("detail", "")))
+
+        good_payload = json.dumps({
+            "name": "Valid Wallclock 30m",
+            "alias": "OKWC",
+            "service_type": "ffmpeg_stream",
+            "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "http_audio", "url": "http://127.0.0.1:8000/live.mp3"}},
+            "output_config": {
+                "type": "file",
+                "media_source_mode": "managed",
+                "media_folder_id": self.cloudhub_root.id,
+                "filename_prefix": "wc_ok",
+                "container": "mp3",
+                "segment_duration_seconds": 1800,
+                "align_to_clock": True,
+                "max_segments": 3,
+            },
+            "codec_config": {"vcodec": "none", "acodec": "libmp3lame"},
+            "filter_config": {},
+        }).encode()
+        sc_ok, ok_data = self._tunnel_http("POST", "/processes", "bruno", ch_mgr_scopes, body=good_payload)
+        self.assertEqual(sc_ok, 200)
+        saved_out = ok_data.get("output_config") or ok_data["config"]["output_config"]
+        self.assertTrue(saved_out["align_to_clock"])
+        self.assertEqual(saved_out["segment_duration_seconds"], 1800)
