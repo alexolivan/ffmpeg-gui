@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.83.1] - 2026-12-01
+
+### Fixed
+- **24/7 Segment Watcher Reattachment & Single-`REC` Invariant (`media_recording.py`, `process_manager.py`, `main.py`)**:
+  - Restored `ServiceSegmentWatcher` via `attach_existing(started_at_ts=...)` inside `ProcessManager.reattach_process()` so live segmented recording services keep ingesting closed segments and enforcing FIFO `max_segments` across `ffmpeg-gui` service restarts.
+  - Prevented Watchdog restarts from hijacking older segments back into `status='recording'` (timestamp cutoff via `_started_at_ns`, ready-path filtering, idempotent `segment_list` reads, and preventing `ready -> recording` downgrades).
+  - Enforced a single active `recording` asset per service in `ServiceSegmentWatcher.poll_once()` via `_heal_stale_recordings` and added startup `reconcile_orphaned_recordings()` in `main.py`.
+  - Inferred initial `media_kind` from file extension in `upsert_and_ingest_media_file()` so active `.mp3`/`.mp4` recordings display semantic `audio`/`video` types instead of `other` prior to `ffprobe`.
+
+### Added
+- **Read-Only SSH Diagnostics CLI (`backend/scripts/ffgui_diag.py`)**:
+  - Added pure-stdlib Python diagnostics tool (`summary`, `media`, `services`, `storages`, `segments`) opening the active SQLite database in read-only mode without requiring `sqlite3` CLI or venv activation.
+
 ## [2.83.0] - 2026-12-01
 
 ### Added

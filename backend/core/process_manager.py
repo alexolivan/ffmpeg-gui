@@ -541,30 +541,8 @@ class ProcessManager:
                     self._resolve_config_paths(val_input, val_output, val_filter)
                     self._validate_paths(val_input, val_output, val_filter)
 
-                    if val_output.get("type") == "file":
-                        from core.authz import is_video_stream_enabled
-                        from core.media_recording import (
-                            ServiceSegmentWatcher,
-                            build_service_segment_pattern,
-                            get_segment_list_path,
-                        )
-                        val_codec = cfg.get("codec_config", {}) or {}
-                        eff_has_video = is_video_stream_enabled(val_input, val_codec)
-                        _pat, out_dir, prefix, spec = build_service_segment_pattern(
-                            val_output,
-                            has_video=eff_has_video,
-                        )
-                        seg_list_path = get_segment_list_path(process_id)
-                        max_segs = int(val_output.get("max_segments") or 0)
-                        segment_watcher = ServiceSegmentWatcher(
-                            service_id=process_id,
-                            db_session_factory=self.db_session_factory,
-                            out_dir=out_dir,
-                            prefix=prefix,
-                            ext=spec["ext"],
-                            segment_list_path=seg_list_path,
-                            max_segments=max_segs,
-                        )
+                    segment_watcher = self._build_segment_watcher(process_id, media_proc, cfg)
+                    if segment_watcher is not None:
                         segment_watcher.prepare()
 
                     cmd = self._build_ffmpeg_cmd(media_proc, ffmpeg_bin)
@@ -5182,7 +5160,41 @@ class ProcessManager:
                 del self.processes[process_id]
             self.mediamtx_stats_cache.pop(process_id, None)
 
+    def _build_segment_watcher(self, process_id: int, media_proc: Any, cfg: Optional[dict] = None):
+        """Construct a ServiceSegmentWatcher if process outputs to a local file/Media Storage."""
+        raw_cfg = cfg if cfg is not None else (getattr(media_proc, "config", None) or {})
+        val_input = copy.deepcopy(raw_cfg.get("input_config") or getattr(media_proc, "input_config", None) or {})
+        val_output = copy.deepcopy(raw_cfg.get("output_config") or getattr(media_proc, "output_config", None) or {})
+        val_filter = copy.deepcopy(raw_cfg.get("filter_config") or getattr(media_proc, "filter_config", None) or {})
+        val_codec = raw_cfg.get("codec_config") or getattr(media_proc, "codec_config", None) or {}
+        if val_output.get("type") != "file":
+            return None
+
+        self._resolve_config_paths(val_input, val_output, val_filter)
+        from core.authz import is_video_stream_enabled
+        from core.media_recording import (
+            ServiceSegmentWatcher,
+            build_service_segment_pattern,
+            get_segment_list_path,
+        )
+
+        eff_has_video = is_video_stream_enabled(val_input, val_codec)
+        _pat, out_dir, prefix, spec = build_service_segment_pattern(
+            val_output,
+            has_video=eff_has_video,
+        )
+        return ServiceSegmentWatcher(
+            service_id=process_id,
+            db_session_factory=self.db_session_factory,
+            out_dir=out_dir,
+            prefix=prefix,
+            ext=spec["ext"],
+            segment_list_path=get_segment_list_path(process_id),
+            max_segments=int(val_output.get("max_segments") or 0),
+        )
+
     def reattach_process(self, process_id: int, pid: int) -> List[int]:
+        reattach_segment_watcher = None
         with self.db_session_factory() as session:
             from database.models import Service
             media_proc = session.get(Service, process_id) if hasattr(session, "get") else session.query(Service).get(process_id)
@@ -5193,10 +5205,29 @@ class ProcessManager:
             log_path = self.get_process_log_path(process_id, media_proc.log_storage_id, session=session)
             out_cfg = (media_proc.config or {}).get("output_config") or media_proc.output_config
             proc_name = media_proc.name
+            if svc_type not in ("mediamtx_hub", "icecast_server", "pipewire_hub", "desktop", "kiosk_browser"):
+                try:
+                    reattach_segment_watcher = self._build_segment_watcher(process_id, media_proc)
+                except Exception as sw_err:
+                    self.logger.warning(f"Failed building segment watcher for reattached service {process_id}: {sw_err}")
 
         self.processes[process_id] = None
         self.reattached_pids[process_id] = pid
         self.watchdog_tasks[process_id] = asyncio.create_task(self._watchdog(process_id, pid=pid))
+
+        if reattach_segment_watcher is not None:
+            proc_create_time: Optional[float] = None
+            try:
+                proc_create_time = psutil.Process(pid).create_time()
+            except Exception:
+                pass
+            old_watcher = self.segment_watchers.pop(process_id, None)
+            if old_watcher:
+                old_watcher._running = False
+            reattach_segment_watcher.attach_existing(started_at_ts=proc_create_time)
+            reattach_segment_watcher.start()
+            self.segment_watchers[process_id] = reattach_segment_watcher
+            self.logger.info(f"Re-attached ServiceSegmentWatcher for service {process_id} (PID {pid}).")
 
         # Discover and register auxiliary processes (e.g. x11vnc, browser for desktop, or ptp4l/phc2sys for pipewire)
         if svc_type == "desktop":

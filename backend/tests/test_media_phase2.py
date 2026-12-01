@@ -19,6 +19,7 @@ from core.media_manager import (
 from core.media_recording import (
     ServiceSegmentWatcher,
     enforce_service_max_segments,
+    reconcile_orphaned_recordings,
     upsert_and_ingest_media_file,
 )
 from core.scheduler import Scheduler
@@ -382,3 +383,211 @@ class TestMediaPhase2Integration(unittest.TestCase):
         saved_out = ok_data.get("output_config") or ok_data["config"]["output_config"]
         self.assertEqual(saved_out["storage_id"], self.storage.id)
         self.assertEqual(saved_out["media_folder_id"], self.cloudhub_root.id)
+
+    def test_segment_watcher_infers_audio_kind_never_hijacks_and_heals_stale_rec(self):
+        from core.media_ingestor import media_ingestor
+
+        rec_dir = os.path.join(self.tmp_dir, CLOUDHUB_ROOT_DIR, "radio_fix")
+        os.makedirs(rec_dir, exist_ok=True)
+        seg_list = os.path.join(self.tmp_dir, "svc_92_segments.txt")
+
+        svc = Service(
+            name="Audio Stream Recorder",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={
+                "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "http_audio", "url": "http://127.0.0.1:8000/live.mp3"}},
+                "output_config": {"type": "file", "media_folder_id": self.cloudhub_root.id, "filename_prefix": "IBGR", "container": "mp3", "max_segments": 2},
+                "codec_config": {"vcodec": "none", "acodec": "libmp3lame"},
+            },
+        )
+        self.db.add(svc)
+        self.db.commit()
+        self.db.refresh(svc)
+
+        async def _fake_probe(*_args, **_kwargs):
+            return {
+                "media_kind": "audio",
+                "mime_type": "audio/mpeg",
+                "container_format": "mp3",
+                "duration_sec": 3600.0,
+                "width": None,
+                "height": None,
+                "fps": None,
+                "video_codec": None,
+                "audio_codec": "mp3",
+                "audio_channels": 2,
+                "sample_rate": 44100,
+                "bitrate_kbps": 128,
+                "has_alpha": False,
+                "browser_playable": True,
+            }
+
+        # Pre-existing finalized asset and a stale orphan REC asset from an earlier crash
+        old_ready = os.path.join(rec_dir, "IBGR_2026-11-30_21-00-00.mp3")
+        stale_rec = os.path.join(rec_dir, "IBGR_2026-11-30_22-13-05.mp3")
+        with open(old_ready, "wb") as f:
+            f.write(b"READY_MP3")
+        with open(stale_rec, "wb") as f:
+            f.write(b"STALE_REC_MP3")
+        past_ts = time.time() - 120.0
+        os.utime(old_ready, (past_ts - 3600.0, past_ts - 3600.0))
+        os.utime(stale_rec, (past_ts, past_ts))
+
+        with patch.object(media_ingestor, "probe_file", side_effect=_fake_probe):
+            asyncio.run(upsert_and_ingest_media_file(
+                SessionLocal, old_ready, status="ingesting", source_service_id=svc.id, run_probe=True
+            ))
+            asyncio.run(upsert_and_ingest_media_file(
+                SessionLocal, stale_rec, status="recording", source_service_id=svc.id, run_probe=False
+            ))
+
+            watcher = ServiceSegmentWatcher(
+                service_id=svc.id,
+                db_session_factory=SessionLocal,
+                out_dir=rec_dir,
+                prefix="IBGR",
+                ext="mp3",
+                segment_list_path=seg_list,
+                max_segments=2,
+            )
+            watcher.prepare()
+
+            # Watchdog startup gap before a new file is opened: attempting to mark old_ready as recording must never downgrade status='ready'
+            asyncio.run(upsert_and_ingest_media_file(
+                SessionLocal, old_ready, status="recording", source_service_id=svc.id, run_probe=False
+            ))
+            self.db.expire_all()
+            old_row = self.db.query(MediaAsset).filter(MediaAsset.filename == "IBGR_2026-11-30_21-00-00.mp3").first()
+            self.assertEqual(old_row.status, "ready")
+
+            # Now new FFmpeg run creates a closed + an active segment; stale_rec must be healed to ready & pruned once max_segments=2 is exceeded
+            new_ready = os.path.join(rec_dir, "IBGR_2026-12-01_00-00-00.mp3")
+            new_active = os.path.join(rec_dir, "IBGR_2026-12-01_01-00-00.mp3")
+            with open(new_ready, "wb") as f:
+                f.write(b"SEG2")
+            with open(new_active, "wb") as f:
+                f.write(b"LIVE_SEG3")
+            with open(seg_list, "w", encoding="utf-8") as sf:
+                sf.write(f"{new_ready}\n")
+
+            asyncio.run(watcher.poll_once())
+
+        self.db.expire_all()
+        rec_rows = self.db.query(MediaAsset).filter(
+            MediaAsset.source_service_id == svc.id,
+            MediaAsset.status == "recording",
+        ).all()
+        self.assertEqual(len(rec_rows), 1)
+        self.assertEqual(rec_rows[0].filename, "IBGR_2026-12-01_01-00-00.mp3")
+        # Inferred immediately from .mp3 extension without waiting for ffprobe!
+        self.assertEqual(rec_rows[0].media_kind, "audio")
+
+        ready_rows = self.db.query(MediaAsset).filter(
+            MediaAsset.source_service_id == svc.id,
+            MediaAsset.status == "ready",
+        ).order_by(MediaAsset.id.asc()).all()
+        self.assertEqual(len(ready_rows), 2)
+        self.assertFalse(os.path.exists(old_ready))
+
+    def test_reattach_watcher_and_startup_orphan_reconciliation(self):
+        from core.media_ingestor import media_ingestor
+        from core.process_manager import ProcessManager
+
+        rec_dir = os.path.join(self.tmp_dir, CLOUDHUB_ROOT_DIR, "reattach_rec")
+        os.makedirs(rec_dir, exist_ok=True)
+        seg_file = os.path.join(rec_dir, "feed_2026-12-01_08-00-00.mp3")
+        live_file = os.path.join(rec_dir, "feed_2026-12-01_09-00-00.mp3")
+        with open(seg_file, "wb") as f:
+            f.write(b"CLOSED_PRE_REATTACH")
+        with open(live_file, "wb") as f:
+            f.write(b"ACTIVE_POST_REATTACH")
+
+        svc = Service(
+            name="Reattach Recorder",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={
+                "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "http_audio", "url": "http://127.0.0.1:8000/live.mp3"}},
+                "output_config": {
+                    "type": "file",
+                    "media_source_mode": "managed",
+                    "media_folder_id": self.cloudhub_root.id,
+                    "path": os.path.join(self.tmp_dir, CLOUDHUB_ROOT_DIR, "reattach_rec"),
+                    "_resolved_dir": rec_dir,
+                    "filename_prefix": "feed",
+                    "container": "mp3",
+                    "max_segments": 3,
+                },
+                "codec_config": {"vcodec": "none", "acodec": "libmp3lame"},
+            },
+        )
+        stopped_svc = Service(
+            name="Stopped Crash Recorder",
+            service_type="ffmpeg_stream",
+            status="stopped",
+            config={
+                "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "http_audio", "url": "http://127.0.0.1:8000/live2.mp3"}},
+                "output_config": {"type": "file", "media_folder_id": self.cloudhub_root.id, "filename_prefix": "dead", "container": "mp3", "max_segments": 3},
+                "codec_config": {"vcodec": "none", "acodec": "libmp3lame"},
+            },
+        )
+        self.db.add_all([svc, stopped_svc])
+        self.db.commit()
+        self.db.refresh(svc)
+        self.db.refresh(stopped_svc)
+
+        # Create orphaned 'recording' asset for stopped_svc
+        dead_rec = os.path.join(rec_dir, "dead_2026-12-01_05-00-00.mp3")
+        with open(dead_rec, "wb") as f:
+            f.write(b"ORPHAN_CRASH_DATA")
+        asyncio.run(upsert_and_ingest_media_file(
+            SessionLocal, dead_rec, status="recording", source_service_id=stopped_svc.id, run_probe=False
+        ))
+
+        pm = ProcessManager(SessionLocal)
+        seg_list = os.path.join(self.tmp_dir, f"svc_{svc.id}_segments.txt")
+        with open(seg_list, "w", encoding="utf-8") as sf:
+            sf.write(f"{seg_file}\n")
+
+        async def _fake_probe(*_args, **_kwargs):
+            return {
+                "media_kind": "audio",
+                "mime_type": "audio/mpeg",
+                "container_format": "mp3",
+                "duration_sec": 3600.0,
+                "width": None,
+                "height": None,
+                "fps": None,
+                "video_codec": None,
+                "audio_codec": "mp3",
+                "audio_channels": 2,
+                "sample_rate": 44100,
+                "bitrate_kbps": 128,
+                "has_alpha": False,
+                "browser_playable": True,
+            }
+
+        async def _fake_watchdog(*_args, **_kwargs):
+            return None
+
+        async def _exercise_reattach():
+            with patch("core.media_recording.SEGMENTS_LIST_DIR", self.tmp_dir), \
+                 patch.object(media_ingestor, "probe_file", side_effect=_fake_probe), \
+                 patch.object(pm, "_watchdog", side_effect=_fake_watchdog):
+                pm.reattach_process(svc.id, os.getpid())
+                self.assertIn(svc.id, pm.segment_watchers)
+                watcher = pm.segment_watchers[svc.id]
+                await watcher.poll_once()
+                await watcher.stop_and_finalize()
+
+                healed = await reconcile_orphaned_recordings(SessionLocal, active_service_ids={svc.id})
+                self.assertEqual(healed, 1)
+
+        asyncio.run(_exercise_reattach())
+        self.db.expire_all()
+        seg_row = self.db.query(MediaAsset).filter(MediaAsset.filename == "feed_2026-12-01_08-00-00.mp3").first()
+        dead_row = self.db.query(MediaAsset).filter(MediaAsset.filename == "dead_2026-12-01_05-00-00.mp3").first()
+        self.assertIsNotNone(seg_row)
+        self.assertEqual(seg_row.status, "ready")
+        self.assertEqual(dead_row.status, "ready")

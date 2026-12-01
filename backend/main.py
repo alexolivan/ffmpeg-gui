@@ -4725,6 +4725,13 @@ async def startup_event():
     except Exception as e:
         logger.error(f"Failed to clean up rogue processes on startup: {e}")
 
+    try:
+        from core.media_recording import reconcile_orphaned_recordings
+        active_svc_ids = set(process_manager.processes.keys()) | set(process_manager.reattached_pids.keys())
+        asyncio.create_task(reconcile_orphaned_recordings(SessionLocal, active_svc_ids))
+    except Exception as e:
+        logger.warning(f"Failed scheduling orphaned media recording reconciliation: {e}")
+
     # Start LCD Manager if enabled
     global lcd_manager
     try:
