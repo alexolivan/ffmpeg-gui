@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   MediaLibraryIcon,
-  PlayIcon,
   PlusIcon,
   RefreshIcon,
 } from '../Icons';
@@ -11,13 +10,21 @@ import {
   filterAssetsForPicker,
   formatAssetSpecs,
   formatBytes,
+  getDirectChildFolders,
+  getParentFolder,
+  readMediaListPrefs,
   resolveNextSelectedFolderId,
   toErrorMessage,
+  writeMediaListPrefs,
   type MediaAssetItem,
   type MediaFolderItem,
   type MediaPickerKindFilter,
+  type MediaSortBy,
+  type MediaSortDir,
   type MediaStorageInfo,
 } from '../../utils/mediaHelpers';
+import { FolderKindIcon, MediaKindThumbnail } from '../media/MediaKindThumbnail';
+import { MediaPaginationBar } from '../media/MediaPaginationBar';
 import { MediaPreviewModal } from './MediaPreviewModal';
 import { MediaUploadModal } from './MediaUploadModal';
 import { MediaFolderModal } from './MediaFolderModal';
@@ -62,7 +69,13 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
   const [folders, setFolders] = useState<MediaFolderItem[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<number | null>(initialFolderId);
   const [assets, setAssets] = useState<MediaAssetItem[]>([]);
+  const [totalAssets, setTotalAssets] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState('');
+  const [includeSubfolders, setIncludeSubfolders] = useState<boolean>(false);
+  const [sortBy, setSortBy] = useState<MediaSortBy>(() => readMediaListPrefs().sortBy);
+  const [sortDir, setSortDir] = useState<MediaSortDir>(() => readMediaListPrefs().sortDir);
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(() => readMediaListPrefs().pageSize);
   const [filenamePrefix, setFilenamePrefix] = useState(
     initialFilenamePrefix || (isTask ? 'task_output' : 'recording')
   );
@@ -144,29 +157,37 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
     stId: number,
     fId: number | null,
     signal?: AbortSignal
-  ): Promise<MediaAssetItem[]> => {
+  ): Promise<{ items: MediaAssetItem[]; total: number }> => {
     const params = new URLSearchParams();
     params.set('storage_id', String(stId));
     if (fId !== null) params.set('folder_id', String(fId));
-    params.set('include_subfolders', 'true');
+    if (includeSubfolders) params.set('include_subfolders', 'true');
     if (kindFilter === 'image') params.set('media_kind', 'image');
     if (searchQuery.trim()) params.set('q', searchQuery.trim());
-    params.set('limit', '200');
+    params.set('sort_by', sortBy);
+    params.set('sort_dir', sortDir);
+    params.set('limit', String(pageSize));
+    params.set('offset', String(Math.max(0, (page - 1) * pageSize)));
 
     const res = await fetch(`${API}/api/media/assets?${params.toString()}`, { signal });
     if (!res.ok) throw new Error(`Failed loading assets (${res.status})`);
     const data = await res.json();
-    return Array.isArray(data.items) ? data.items : [];
-  }, [API, kindFilter, searchQuery]);
+    return {
+      items: Array.isArray(data.items) ? data.items : [],
+      total: Number(data.total || 0),
+    };
+  }, [API, includeSubfolders, kindFilter, searchQuery, sortBy, sortDir, page, pageSize]);
 
   const loadAssets = useCallback(async (signal?: AbortSignal) => {
     if (mode !== 'selectAsset' || selectedStorageId === null) {
       setAssets([]);
+      setTotalAssets(0);
       return;
     }
     try {
-      const items = await fetchAssetsList(selectedStorageId, selectedFolderId, signal);
-      setAssets(items);
+      const res = await fetchAssetsList(selectedStorageId, selectedFolderId, signal);
+      setAssets(res.items);
+      setTotalAssets(res.total);
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setError(toErrorMessage(err, 'Failed loading media assets'));
@@ -198,8 +219,11 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
     }
     const controller = new AbortController();
     fetchAssetsList(selectedStorageId, selectedFolderId, controller.signal)
-      .then((items) => {
-        if (!controller.signal.aborted) setAssets(items);
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setAssets(res.items);
+          setTotalAssets(res.total);
+        }
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -222,6 +246,23 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
     () => displayedFolders.find((f) => f.id === selectedFolderId) || null,
     [displayedFolders, selectedFolderId]
   );
+
+  const selectPickerFolder = (folderId: number) => {
+    setSelectedFolderId(folderId);
+    setPage(1);
+  };
+
+  const parentFolder = useMemo(
+    () => getParentFolder(displayedFolders, selectedFolder),
+    [displayedFolders, selectedFolder]
+  );
+
+  const visibleSubfolders = useMemo(() => {
+    if (mode !== 'selectAsset' || includeSubfolders || page !== 1) return [];
+    const direct = getDirectChildFolders(displayedFolders, selectedFolderId);
+    const q = searchQuery.trim().toLowerCase();
+    return q ? direct.filter((f) => f.name.toLowerCase().includes(q)) : direct;
+  }, [mode, displayedFolders, selectedFolderId, includeSubfolders, page, searchQuery]);
 
   const filteredAssets = useMemo(
     () =>
@@ -291,7 +332,10 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
               <button
                 key={st.id}
                 type="button"
-                onClick={() => void loadTree(st.id)}
+                onClick={() => {
+                  setPage(1);
+                  void loadTree(st.id);
+                }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-2 ${
                   active
                     ? 'bg-brand-lime/15 text-brand-lime border-brand-lime/50 shadow-sm'
@@ -371,7 +415,7 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
                         <button
                           key={f.id}
                           type="button"
-                          onClick={() => setSelectedFolderId(f.id)}
+                          onClick={() => selectPickerFolder(f.id)}
                           style={{ paddingLeft: `${8 + folderDepth(f) * 12}px` }}
                           className={`w-full text-left flex items-center justify-between gap-2 p-2 rounded-xl border text-xs transition-all cursor-pointer ${
                             active
@@ -395,15 +439,67 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
 
               {/* Right Column: Asset Browser OR Folder Output Prefix Config */}
               {mode === 'selectAsset' ? (
-                <div className="md:col-span-8 space-y-3">
+                <div className="md:col-span-8 space-y-2.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="text"
                       value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setPage(1);
+                      }}
                       placeholder={t('media.searchPlaceholder', 'Search filename or notes...')}
-                      className="flex-1 min-w-[160px] bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime"
+                      className="flex-1 min-w-[140px] bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime"
                     />
+
+                    <div className="flex items-center gap-1 bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2 py-1">
+                      <select
+                        value={sortBy}
+                        onChange={(e) => {
+                          const next = e.target.value as MediaSortBy;
+                          setSortBy(next);
+                          setPage(1);
+                          writeMediaListPrefs({ sortBy: next });
+                        }}
+                        className="bg-transparent text-[11px] font-bold text-[var(--text-primary)] outline-none cursor-pointer"
+                      >
+                        <option value="name">{t('media.sortByName', 'Name')}</option>
+                        <option value="date">{t('media.sortByDate', 'Date')}</option>
+                        <option value="size">{t('media.sortBySize', 'Size')}</option>
+                        <option value="kind">{t('media.sortByKind', 'Type')}</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextDir: MediaSortDir = sortDir === 'asc' ? 'desc' : 'asc';
+                          setSortDir(nextDir);
+                          setPage(1);
+                          writeMediaListPrefs({ sortDir: nextDir });
+                        }}
+                        title={
+                          sortDir === 'asc'
+                            ? t('media.sortAsc', 'Ascending')
+                            : t('media.sortDesc', 'Descending')
+                        }
+                        className="px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--glass-border)] text-[11px] font-mono text-[var(--text-primary)] hover:border-brand-lime/40 cursor-pointer"
+                      >
+                        {sortDir === 'asc' ? '↑' : '↓'}
+                      </button>
+                    </div>
+
+                    <label className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={includeSubfolders}
+                        onChange={(e) => {
+                          setIncludeSubfolders(e.target.checked);
+                          setPage(1);
+                        }}
+                        className="accent-brand-lime w-3.5 h-3.5 cursor-pointer"
+                      />
+                      <span>{t('media.includeSubfolders', 'Include subfolders')}</span>
+                    </label>
+
                     {selectedFolder?.permissions.can_upload && selectedStorageId !== null && (
                       <button
                         type="button"
@@ -416,8 +512,69 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
                     )}
                   </div>
 
-                  <div className="space-y-2 max-h-[45vh] overflow-y-auto pr-1">
-                    {filteredAssets.length === 0 ? (
+                  <div className="space-y-2 max-h-[42vh] overflow-y-auto pr-1">
+                    {!includeSubfolders && page === 1 && parentFolder && (
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => selectPickerFolder(parentFolder.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            selectPickerFolder(parentFolder.id);
+                          }
+                        }}
+                        className="p-2 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] hover:border-brand-lime/40 flex items-center gap-2.5 cursor-pointer transition-all"
+                      >
+                        <FolderKindIcon isParent size="sm" />
+                        <div className="min-w-0">
+                          <strong className="text-xs font-mono font-bold text-[var(--text-primary)] truncate block">
+                            .. ({parentFolder.name})
+                          </strong>
+                          <span className="text-[10px] text-[var(--text-secondary)]">
+                            {t('media.parentFolderUp', 'Return to parent folder')}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {visibleSubfolders.map((sub) => (
+                      <div
+                        key={`picker-sub-${sub.id}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => selectPickerFolder(sub.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            selectPickerFolder(sub.id);
+                          }
+                        }}
+                        className="p-2 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] hover:border-brand-lime/45 flex items-center justify-between gap-2.5 cursor-pointer transition-all"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FolderKindIcon isOwner={sub.is_owner_folder} size="sm" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <strong className="text-xs font-bold text-[var(--text-primary)] truncate">
+                                {sub.name}
+                              </strong>
+                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-brand-lime/12 text-brand-lime border border-brand-lime/30">
+                                {t('media.subfolderBadge', 'Folder')}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono text-[var(--text-secondary)]">
+                              {t('media.itemsInFolder', '{{count}} item(s)', {
+                                count: sub.asset_count ?? 0,
+                              })}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-xs font-mono text-[var(--text-secondary)] px-1">›</span>
+                      </div>
+                    ))}
+
+                    {filteredAssets.length === 0 && visibleSubfolders.length === 0 && !(!includeSubfolders && page === 1 && parentFolder) ? (
                       <div className="p-8 text-center rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] text-xs text-[var(--text-secondary)]">
                         {t('media.pickerNoCompatibleAssets', 'No compatible media assets found in this folder.')}
                       </div>
@@ -427,30 +584,20 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
                         return (
                           <div
                             key={asset.id}
-                            className="p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] hover:border-brand-lime/40 flex items-center justify-between gap-3 transition-all"
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => setPreviewAsset(asset)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setPreviewAsset(asset);
+                              }
+                            }}
+                            title={t('media.inspectOrPreview', 'Preview & Details')}
+                            className="p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] hover:border-brand-lime/45 flex items-center justify-between gap-3 cursor-pointer transition-all"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              {asset.media_kind === 'image' && asset.browser_playable && ready ? (
-                                <div
-                                  className="w-11 h-11 rounded-lg border border-[var(--glass-border)] overflow-hidden shrink-0 flex items-center justify-center"
-                                  style={
-                                    asset.has_alpha
-                                      ? {
-                                          backgroundImage:
-                                            'linear-gradient(45deg, rgba(128,128,128,0.22) 25%, transparent 25%), linear-gradient(-45deg, rgba(128,128,128,0.22) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(128,128,128,0.22) 75%), linear-gradient(-45deg, transparent 75%, rgba(128,128,128,0.22) 75%)',
-                                          backgroundSize: '10px 10px',
-                                          backgroundPosition: '0 0, 0 5px, 5px -5px, -5px 0',
-                                        }
-                                      : undefined
-                                  }
-                                >
-                                  <img
-                                    src={`${API}/api/media/assets/${asset.id}/stream`}
-                                    alt={asset.filename}
-                                    className="max-w-full max-h-full object-contain"
-                                  />
-                                </div>
-                              ) : null}
+                              <MediaKindThumbnail API={API} asset={asset} size="sm" />
 
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -474,15 +621,10 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => setPreviewAsset(asset)}
-                                className="px-2 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-xs cursor-pointer"
-                                title={t('media.previewBtn', 'Inspect')}
-                              >
-                                <PlayIcon size={12} />
-                              </button>
+                            <div
+                              className="flex items-center gap-1.5 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               <button
                                 type="button"
                                 disabled={!ready && asset.status !== 'recording'}
@@ -500,6 +642,21 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
                       })
                     )}
                   </div>
+
+                  {totalAssets > 0 && (
+                    <MediaPaginationBar
+                      compact
+                      page={page}
+                      pageSize={pageSize}
+                      total={totalAssets}
+                      onPageChange={setPage}
+                      onPageSizeChange={(nextSize) => {
+                        setPageSize(nextSize);
+                        setPage(1);
+                        writeMediaListPrefs({ pageSize: nextSize });
+                      }}
+                    />
+                  )}
                 </div>
               ) : (
                 <div className="md:col-span-6 space-y-3 bg-[var(--input-bg)] p-4 rounded-xl border border-[var(--glass-border)] self-start">

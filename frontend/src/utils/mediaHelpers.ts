@@ -497,3 +497,82 @@ export function buildOutputPatternPreview(opts: {
 
   return folder ? `${folder}/${filename}` : filename;
 }
+
+export type MediaSortBy = 'name' | 'date' | 'size' | 'kind';
+export type MediaSortDir = 'asc' | 'desc';
+
+export const MEDIA_PAGE_SIZE_OPTIONS = [10, 15, 25, 50, 100] as const;
+
+export interface MediaListPrefs {
+  sortBy: MediaSortBy;
+  sortDir: MediaSortDir;
+  pageSize: number;
+}
+
+const MEDIA_LIST_PREFS_STORAGE_KEY = 'ffmpeg_gui_media_list_prefs_v1';
+const DEFAULT_MEDIA_LIST_PREFS: MediaListPrefs = {
+  sortBy: 'name',
+  sortDir: 'asc',
+  pageSize: 15,
+};
+
+export function readMediaListPrefs(): MediaListPrefs {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ...DEFAULT_MEDIA_LIST_PREFS };
+    }
+    const raw = window.localStorage.getItem(MEDIA_LIST_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_MEDIA_LIST_PREFS };
+    const parsed = JSON.parse(raw) as Partial<MediaListPrefs>;
+    const sortBy: MediaSortBy =
+      parsed.sortBy === 'name' ||
+      parsed.sortBy === 'date' ||
+      parsed.sortBy === 'size' ||
+      parsed.sortBy === 'kind'
+        ? parsed.sortBy
+        : DEFAULT_MEDIA_LIST_PREFS.sortBy;
+    const sortDir: MediaSortDir =
+      parsed.sortDir === 'asc' || parsed.sortDir === 'desc'
+        ? parsed.sortDir
+        : DEFAULT_MEDIA_LIST_PREFS.sortDir;
+    const pageSize =
+      typeof parsed.pageSize === 'number' &&
+      (MEDIA_PAGE_SIZE_OPTIONS as readonly number[]).includes(parsed.pageSize)
+        ? parsed.pageSize
+        : DEFAULT_MEDIA_LIST_PREFS.pageSize;
+    return { sortBy, sortDir, pageSize };
+  } catch {
+    return { ...DEFAULT_MEDIA_LIST_PREFS };
+  }
+}
+
+export function writeMediaListPrefs(patch: Partial<MediaListPrefs>): MediaListPrefs {
+  const next = { ...readMediaListPrefs(), ...patch };
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(MEDIA_LIST_PREFS_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+  return next;
+}
+
+export function getDirectChildFolders(
+  folders: MediaFolderItem[],
+  parentFolderId: number | null
+): MediaFolderItem[] {
+  if (parentFolderId === null) return [];
+  return folders
+    .filter((f) => f.parent_id === parentFolderId)
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+export function getParentFolder(
+  folders: MediaFolderItem[],
+  currentFolder: MediaFolderItem | null | undefined
+): MediaFolderItem | null {
+  if (!currentFolder || currentFolder.parent_id == null) return null;
+  return folders.find((f) => f.id === currentFolder.parent_id) || null;
+}
