@@ -8496,6 +8496,66 @@ def list_tasks(request: Request = None, db: Session = Depends(get_db)):
         items.append(redact_task_dict(item, t_lvl) if not ctx.is_owner else {**item, "effective_level": "admin"})
     return items
 
+def _validate_service_orchestrator_config(
+    db: Session,
+    ctx: AuthzContext,
+    in_cfg: Dict[str, Any],
+    *,
+    require_selected_ids: bool = True,
+) -> None:
+    """Validate and normalize Service Orchestrator (start/stop/restart) config and RBAC."""
+    action = str(in_cfg.get("action") or "restart").strip().lower()
+    if action not in ("restart", "start", "stop"):
+        raise HTTPException(status_code=400, detail="action must be 'start', 'stop', or 'restart'")
+    in_cfg["action"] = action
+
+    raw_tmode = in_cfg.get("target_mode")
+    if action in ("start", "stop"):
+        if raw_tmode and raw_tmode != "selected":
+            raise HTTPException(status_code=400, detail=f"target_mode must be 'selected' when action is '{action}'")
+        t_mode = "selected"
+        in_cfg["target_mode"] = "selected"
+    else:
+        t_mode = raw_tmode or "selected"
+        if t_mode not in ("selected", "all_pending_restart"):
+            raise HTTPException(status_code=400, detail="target_mode must be 'selected' or 'all_pending_restart'")
+
+    sids = in_cfg.get("service_ids")
+    if t_mode == "selected":
+        if require_selected_ids and (not sids or not isinstance(sids, list)):
+            raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
+        if not ctx.is_owner and isinstance(sids, list):
+            for raw_sid in sids:
+                if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Insufficient permissions to target service #{raw_sid} in service orchestrator task",
+                    )
+    elif not ctx.is_owner and not ctx.has_any_process_level(db, "operate"):
+        raise HTTPException(
+            status_code=403,
+            detail="Insufficient permissions to schedule global service restarts",
+        )
+
+
+def _require_media_cleanup_task_access(db: Session, ctx: AuthzContext, task: ScheduledTask) -> None:
+    """Enforce media:admin + _cloudhub confinement when CloudHub operators touch media_cleanup tasks."""
+    if ctx.is_owner:
+        return
+    if not ctx.has_domain("media", "admin"):
+        raise HTTPException(
+            status_code=403,
+            detail="Media 'admin' permission required to manage or trigger media cleanup tasks",
+        )
+    from core.media_manager import is_cloudhub_scoped_cleanup_task
+
+    if not is_cloudhub_scoped_cleanup_task(db, task.input_config):
+        raise HTTPException(
+            status_code=403,
+            detail="CloudHub operators cannot modify or trigger Owner-scoped media cleanup tasks",
+        )
+
+
 @app.post("/tasks")
 def create_task(payload: ScheduledTaskCreate, request: Request, db: Session = Depends(get_db)):
     try:
@@ -8534,26 +8594,13 @@ def create_task(payload: ScheduledTaskCreate, request: Request, db: Session = De
     filter_cfg_task = copy.deepcopy(payload.filter_config) if payload.filter_config is not None else None
     if cmd_val == "system://service_restart" or in_cfg.get("type") == "service_restart":
         cmd_val = "system://service_restart"
-        t_mode = in_cfg.get("target_mode") or "selected"
-        if t_mode not in ("selected", "all_pending_restart"):
-            raise HTTPException(status_code=400, detail="target_mode must be 'selected' or 'all_pending_restart'")
         ctx = AuthzContext.from_request(request)
-        if t_mode == "selected":
-            sids = in_cfg.get("service_ids")
-            if not sids or not isinstance(sids, list):
-                raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
-            if not ctx.is_owner:
-                for raw_sid in sids:
-                    if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
-                        raise HTTPException(
-                            status_code=403,
-                            detail=f"Insufficient permissions to target service #{raw_sid} in restart task",
-                        )
-        elif not ctx.is_owner and not ctx.has_any_process_level(db, "operate"):
-            raise HTTPException(
-                status_code=403,
-                detail="Insufficient permissions to schedule global service restarts",
-            )
+        _validate_service_orchestrator_config(db, ctx, in_cfg, require_selected_ids=True)
+    elif cmd_val == "system://media_cleanup" or in_cfg.get("type") == "media_cleanup":
+        cmd_val = "system://media_cleanup"
+        ctx = AuthzContext.from_request(request)
+        from core.media_manager import validate_media_cleanup_config
+        in_cfg = validate_media_cleanup_config(db, ctx, in_cfg)
     elif cmd_val == "system://forge_build" or in_cfg.get("type") == "forge_build":
         cmd_val = "system://forge_build"
         t_mode = in_cfg.get("target_mode") or ("all_pending" if not in_cfg.get("build_ids") else "selected")
@@ -8730,6 +8777,8 @@ def clone_task_as_service(task_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Task not found")
     if db_task.command == "system://service_restart" or (db_task.input_config and db_task.input_config.get("type") == "service_restart"):
         raise HTTPException(status_code=400, detail="Service maintenance tasks cannot be cloned as an FFmpeg service")
+    if db_task.command == "system://media_cleanup" or (db_task.input_config and db_task.input_config.get("type") == "media_cleanup"):
+        raise HTTPException(status_code=400, detail="Media cleanup tasks cannot be cloned as an FFmpeg service")
     if db_task.command == "system://forge_build" or (db_task.input_config and db_task.input_config.get("type") == "forge_build"):
         raise HTTPException(status_code=400, detail="Forge scheduled build tasks cannot be cloned as an FFmpeg service")
 
@@ -8799,7 +8848,7 @@ def preview_task_command(payload: ScheduledTaskCreate, db: Session = Depends(get
     return {"command": shlex.join(cmd)}
 
 @app.post("/tasks/import")
-def import_tasks(payload: dict, db: Session = Depends(get_db)):
+def import_tasks(payload: dict, request: Request = None, db: Session = Depends(get_db)):
     version = payload.get("version", 2)
     tasks_data = payload.get("tasks", [])
     if not tasks_data:
@@ -8840,7 +8889,15 @@ def import_tasks(payload: dict, db: Session = Depends(get_db)):
         cmd = td.get("command")
         if cmd == "system://service_restart" or (td.get("input_config") and td.get("input_config").get("type") == "service_restart"):
             cmd = "system://service_restart"
-            sanitized_input = td.get("input_config", {})
+            sanitized_input = copy.deepcopy(td.get("input_config", {}))
+            ctx = AuthzContext.from_request(request) if request is not None else AuthzContext.owner()
+            _validate_service_orchestrator_config(db, ctx, sanitized_input, require_selected_ids=True)
+            sanitized_output = td.get("output_config", {})
+        elif cmd == "system://media_cleanup" or (td.get("input_config") and td.get("input_config").get("type") == "media_cleanup"):
+            cmd = "system://media_cleanup"
+            ctx = AuthzContext.from_request(request) if request is not None else AuthzContext.owner()
+            from core.media_manager import validate_media_cleanup_config
+            sanitized_input = validate_media_cleanup_config(db, ctx, td.get("input_config", {}))
             sanitized_output = td.get("output_config", {})
         elif cmd == "system://forge_build" or (td.get("input_config") and td.get("input_config").get("type") == "forge_build"):
             cmd = "system://forge_build"
@@ -8961,19 +9018,29 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
     if 'output_config' in update_data and update_data['output_config']:
         sanitize_output_config_data(update_data['output_config'])
 
-    # Validate service maintenance restart inputs if applicable
+    # Validate service orchestrator / media cleanup / forge inputs if applicable
     effective_cmd = update_data.get('command', task.command)
-    in_cfg = update_data.get('input_config', task.input_config or {})
+    in_cfg = copy.deepcopy(update_data.get('input_config', task.input_config or {}))
     ctx = AuthzContext.from_request(request)
     is_task_admin = ctx.is_owner or has_min_level(ctx.task_level(task), "admin")
     old_is_restart = task.command == "system://service_restart" or (task.input_config or {}).get("type") == "service_restart"
     new_is_restart = effective_cmd == "system://service_restart" or (in_cfg or {}).get("type") == "service_restart"
     old_is_forge = task.command == "system://forge_build" or (task.input_config or {}).get("type") == "forge_build"
     new_is_forge = effective_cmd == "system://forge_build" or (in_cfg or {}).get("type") == "forge_build"
+    old_is_media_cleanup = task.command == "system://media_cleanup" or (task.input_config or {}).get("type") == "media_cleanup"
+    new_is_media_cleanup = effective_cmd == "system://media_cleanup" or (in_cfg or {}).get("type") == "media_cleanup"
+
+    if old_is_media_cleanup:
+        _require_media_cleanup_task_access(db, ctx, task)
+
     if not is_task_admin:
-        if old_is_restart != new_is_restart or old_is_forge != new_is_forge:
+        if (
+            old_is_restart != new_is_restart
+            or old_is_forge != new_is_forge
+            or old_is_media_cleanup != new_is_media_cleanup
+        ):
             raise HTTPException(status_code=403, detail="Changing task type requires 'admin' permission")
-        if not old_is_restart and not old_is_forge:
+        if not old_is_restart and not old_is_forge and not old_is_media_cleanup:
             eff_codec_cfg = update_data.get('codec_config', task.codec_config)
             if (
                 is_video_stream_enabled(in_cfg, eff_codec_cfg) != is_video_stream_enabled(task.input_config, task.codec_config)
@@ -8984,28 +9051,21 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
                     detail="Changing audio/video stream mode requires 'admin' permission",
                 )
     if new_is_restart:
-        t_mode = in_cfg.get("target_mode") or "selected"
-        if t_mode not in ("selected", "all_pending_restart"):
-            raise HTTPException(status_code=400, detail="target_mode must be 'selected' or 'all_pending_restart'")
-        sids = in_cfg.get("service_ids")
-        if t_mode == "selected":
-            if 'input_config' in update_data:
-                if not sids or not isinstance(sids, list):
-                    raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
-            if not ctx.is_owner and isinstance(sids, list):
-                for raw_sid in sids:
-                    if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
-                        raise HTTPException(
-                            status_code=403,
-                            detail=f"Insufficient permissions to target service #{raw_sid} in restart task",
-                        )
-        elif not ctx.is_owner and not ctx.has_any_process_level(db, "operate"):
-            raise HTTPException(
-                status_code=403,
-                detail="Insufficient permissions to schedule global service restarts",
-            )
+        _validate_service_orchestrator_config(
+            db,
+            ctx,
+            in_cfg,
+            require_selected_ids=('input_config' in update_data),
+        )
+        if 'input_config' in update_data:
+            update_data['input_config'] = in_cfg
         if not task.command:
             task.command = "system://service_restart"
+    elif new_is_media_cleanup:
+        from core.media_manager import validate_media_cleanup_config
+        normalized_cleanup_cfg = validate_media_cleanup_config(db, ctx, in_cfg)
+        update_data['input_config'] = normalized_cleanup_cfg
+        task.command = "system://media_cleanup"
     elif new_is_forge:
         t_mode = in_cfg.get("target_mode") or ("all_pending" if not in_cfg.get("build_ids") else "selected")
         if t_mode not in ("selected", "all_pending"):
@@ -9102,6 +9162,8 @@ def delete_task(task_id: int, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Task not found")
     if task.is_system:
         raise HTTPException(status_code=400, detail="Cannot delete system-defined tasks.")
+    if task.command == "system://media_cleanup" or (task.input_config or {}).get("type") == "media_cleanup":
+        _require_media_cleanup_task_access(db, AuthzContext.from_request(request), task)
     task_name = task.name
     db.delete(task)
     db.commit()
@@ -9137,6 +9199,8 @@ async def trigger_task(task_id: int, request: Request, db: Session = Depends(get
     task = db.query(ScheduledTask).get(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if task.command == "system://media_cleanup" or (task.input_config or {}).get("type") == "media_cleanup":
+        _require_media_cleanup_task_access(db, AuthzContext.from_request(request), task)
     
     execution = TaskExecution(
         task_id=task.id,

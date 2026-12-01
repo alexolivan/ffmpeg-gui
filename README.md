@@ -138,10 +138,11 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 ![Watchdog & In-Band Signal Failover Configuration](docs/assets/screenshot27.png)
 
 ### ⏰ 10. Task Scheduler & Service Maintenance Orchestration
-- **Automation Jobs**: Schedule recurring (cron-like) or one-shot encoding tasks (e.g., recording daily broadcasts, scheduled stream dumps).
-- **Service Maintenance Restarts**: Preventive, staggered restart tasks (`system://service_restart`) for 24/7 services to cleanly flush memory accumulation (e.g., long-running DeckLink playouts) and reset clocks with configurable inter-service delays and running-only safeguards.
+- **Automation Jobs**: Schedule recurring (cron-like) or one-shot encoding tasks (e.g., recording daily broadcasts, scheduled stream dumps) with an overlap guard that prevents parallel runs when a long media job is still active.
+- **Service Orchestrator (`Start` / `Stop` / `Restart`)**: Scheduled startup, graceful shutdown (closing active recordings cleanly without triggering Watchdog recovery), or staggered restart tasks (`system://service_restart`) for 24/7 services with configurable inter-service delays.
+- **Media Retention & Cleanup (`system://media_cleanup`)**: Scheduled cleanup tasks by maximum retention age (hours) and/or FIFO disk usage threshold (`%`), with optional subfolder recursion, optional pruning of orphaned catalog rows for externally deleted files, dry-run simulation mode, and safeguards protecting active recordings and assets referenced by services or tasks.
 - **Safety Runtime Limits**: Define max duration timers to automatically clean up active tasks.
-- **Bilateral Cloning**: Seamlessly convert any active or stopped media service into a scheduled task template, or duplicate a task config into a running daemon service with a single click.
+- **Bilateral Cloning**: Convert active or stopped media services into scheduled task templates, or duplicate an FFmpeg task config into a daemon service.
 
 ![Scheduled Tasks & Cron Automation](docs/assets/screenshot4.png)
 
@@ -156,7 +157,8 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 - **Selective Section Toggles**: Export and import specific configuration parts (e.g., backing up media services, PipeWire Audio Hubs & AES67 AoIP profiles, virtual desktops, web kiosks, scheduled tasks, storage volumes, software engines, and peer federation credentials while leaving SMTP credentials or network port configs unchanged).
 - **Format Verification & SSOT Synchronization**: Validates file integrity, application signature, and version compatibility before performing atomic SQLite database insertions (`SystemSettings`) and configuration file updates. Dynamic name re-resolution ensures web kiosks bind correctly to restored parent virtual desktops and virtual desktops re-link to designated PipeWire audio hubs.
 
-### 🗄️ 13. Storage, HTTP HLS Routes, Log Retention & Branding
+### 🗄️ 13. Media Manager, Storage, HTTP HLS Routes, Log Retention & Branding
+- **Integrated Media Manager & Continuous Recording**: Folder-scoped media browser over `media` storage volumes with chunked CloudHub-safe uploads, HTTP `Range` (`206`) browser preview, persistent per-storage thumbnails, and 24/7 segmented `file` recording (`mp4_frag`/`mkv`/`mpegts`/`mp3`) with optional wallclock alignment (`-segment_atclocktime 1` on exact 1-hour divisors) and `max_segments` FIFO pruning.
 - **Storage Management & HTTP HLS Delivery**: Configure local or mounted storage volumes, monitor disk space usage in real time, and map custom HTTP route paths (`/route_path -> HLS Storage`) with CORS and video caching headers to serve live and archived HLS manifests (`.m3u8`) and segments (`.ts`) directly through the web engine.
 - **Decoupled Logging & Automated Rotation**: Decouples application server logs (`ffmpeg-gui.log`) from HTTP access logs (`access.log`), with noise suppression for media chunks and copytruncate rotation with configurable retention periods.
 - **Branding Customization**: Customize the application name, panel headers, and console branding directly from the interface settings.

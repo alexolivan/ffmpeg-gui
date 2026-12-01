@@ -6,6 +6,10 @@ import { DateTime24hPicker } from '../common/DateTime24hPicker';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { getNextNightlyDatetimeLocal } from '../../utils/forgeBuildHelpers';
 import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../../utils/dateTimeFormat';
+import {
+  getOrchestratorAction,
+  type OrchestratorAction,
+} from '../../utils/taskOrchestratorHelpers';
 
 export interface ServiceRestartTaskFormProps {
   API: string;
@@ -45,18 +49,22 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
 
   const isEditing = Boolean(initialConfig && initialConfig.id);
   const inputCfg = initialConfig?.input_config || {};
+  const initialAction: OrchestratorAction = getOrchestratorAction(inputCfg);
 
   const initialTargetMode: 'all_pending_restart' | 'selected' =
-    inputCfg.target_mode === 'all_pending_restart' || inputCfg.target_mode === 'selected'
-      ? inputCfg.target_mode
-      : Array.isArray(inputCfg.service_ids) && inputCfg.service_ids.length > 0
-        ? 'selected'
-        : isEditing
+    initialAction !== 'restart'
+      ? 'selected'
+      : inputCfg.target_mode === 'all_pending_restart' || inputCfg.target_mode === 'selected'
+        ? inputCfg.target_mode
+        : Array.isArray(inputCfg.service_ids) && inputCfg.service_ids.length > 0
           ? 'selected'
-          : 'all_pending_restart';
+          : isEditing
+            ? 'selected'
+            : 'all_pending_restart';
 
   const [name, setName] = useState<string>(initialConfig?.name || '');
   const [alias, setAlias] = useState<string>(initialConfig?.alias || '');
+  const [action, setAction] = useState<OrchestratorAction>(initialAction);
   const [targetMode, setTargetMode] = useState<'all_pending_restart' | 'selected'>(initialTargetMode);
   const [serviceIds, setServiceIds] = useState<number[]>(
     Array.isArray(inputCfg.service_ids) ? inputCfg.service_ids.map(Number) : []
@@ -207,15 +215,30 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
     setServiceIds((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const effectiveTargetMode: 'all_pending_restart' | 'selected' =
+    action === 'restart' ? targetMode : 'selected';
+
+  const handleActionChange = (nextAction: OrchestratorAction) => {
+    setAction(nextAction);
+    if (nextAction !== 'restart') {
+      setTargetMode('selected');
+    }
+    setValidationError(null);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       setValidationError(t('common.nameRequired', 'Task name is required.'));
       return;
     }
-    if (targetMode === 'selected' && serviceIds.length === 0) {
+    if (effectiveTargetMode === 'selected' && serviceIds.length === 0) {
       setValidationError(
-        t('tasks.serviceRestart.noServicesSelectedError', 'Please add at least one service to the restart sequence.')
+        action === 'start'
+          ? t('tasks.serviceOrchestrator.noServicesSelectedStart', 'Please add at least one service to start.')
+          : action === 'stop'
+            ? t('tasks.serviceOrchestrator.noServicesSelectedStop', 'Please add at least one service to stop.')
+            : t('tasks.serviceRestart.noServicesSelectedError', 'Please add at least one service to the restart sequence.')
       );
       return;
     }
@@ -241,11 +264,17 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
       command: 'system://service_restart',
       input_config: {
         type: 'service_restart',
-        target_mode: targetMode,
-        service_ids: targetMode === 'selected' ? serviceIds : [],
+        action,
+        target_mode: effectiveTargetMode,
+        service_ids: effectiveTargetMode === 'selected' ? serviceIds : [],
         stagger_delay_seconds: Math.max(0, parseInt(String(staggerDelaySeconds), 10) || 0),
-        only_if_running: onlyIfRunning,
-        only_if_pending_restart: targetMode === 'all_pending_restart' ? true : onlyIfPendingRestart,
+        only_if_running: action === 'restart' ? onlyIfRunning : false,
+        only_if_pending_restart:
+          action === 'restart'
+            ? effectiveTargetMode === 'all_pending_restart'
+              ? true
+              : onlyIfPendingRestart
+            : false,
       },
       output_config: {},
       codec_config: {},
@@ -319,50 +348,101 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
         </div>
       </div>
 
+      {/* Orchestrator Action Selector */}
+      <div className="glass-card p-3 rounded-xl border border-[var(--glass-border)] space-y-2.5">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-cyan-400" />
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+              {t('tasks.serviceOrchestrator.actionLabel', 'Orchestrator Action')}
+            </h4>
+          </div>
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)]">
+            {([
+              { id: 'start', label: t('tasks.serviceOrchestrator.actionStart', 'Start'), activeClass: 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' },
+              { id: 'stop', label: t('tasks.serviceOrchestrator.actionStop', 'Stop'), activeClass: 'bg-amber-500/20 text-amber-400 border border-amber-500/40' },
+              { id: 'restart', label: t('tasks.serviceOrchestrator.actionRestart', 'Restart'), activeClass: 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40' },
+            ] as const).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleActionChange(opt.id)}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                  action === opt.id
+                    ? opt.activeClass
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {action !== 'restart' && (
+          <p className="text-[11px] text-[var(--text-secondary)] bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2">
+            {action === 'start'
+              ? t(
+                  'tasks.serviceOrchestrator.startHint',
+                  'Starts the selected services sequentially. Already active services are skipped cleanly.'
+                )
+              : t(
+                  'tasks.serviceOrchestrator.stopHint',
+                  'Gracefully stops active selected services without Watchdog resurrection (flushes active recordings cleanly).'
+                )}
+          </p>
+        )}
+      </div>
+
       {/* Target Mode & Service Queue */}
       <div className="glass-card p-3 rounded-xl border border-[var(--glass-border)] space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-brand-orange" />
             <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-              {t('tasks.serviceRestart.targetSectionTitle', 'Restart Targets')}
+              {action === 'start'
+                ? t('tasks.serviceOrchestrator.targetsStartTitle', 'Services to Start')
+                : action === 'stop'
+                  ? t('tasks.serviceOrchestrator.targetsStopTitle', 'Services to Stop')
+                  : t('tasks.serviceRestart.targetSectionTitle', 'Restart Targets')}
             </h4>
           </div>
 
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)]">
-            <button
-              type="button"
-              onClick={() => {
-                setTargetMode('all_pending_restart');
-                setOnlyIfPendingRestart(true);
-                setValidationError(null);
-              }}
-              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                targetMode === 'all_pending_restart'
-                  ? 'bg-brand-lime text-black'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {t('tasks.serviceRestart.modeAllPending', 'All Pending Restart Services')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTargetMode('selected');
-                setValidationError(null);
-              }}
-              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                targetMode === 'selected'
-                  ? 'bg-brand-lime text-black'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {t('tasks.serviceRestart.modeSelected', 'Selected Services')}
-            </button>
-          </div>
+          {action === 'restart' && (
+            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)]">
+              <button
+                type="button"
+                onClick={() => {
+                  setTargetMode('all_pending_restart');
+                  setOnlyIfPendingRestart(true);
+                  setValidationError(null);
+                }}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  effectiveTargetMode === 'all_pending_restart'
+                    ? 'bg-brand-lime text-black'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('tasks.serviceRestart.modeAllPending', 'All Pending Restart Services')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTargetMode('selected');
+                  setValidationError(null);
+                }}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  effectiveTargetMode === 'selected'
+                    ? 'bg-brand-lime text-black'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('tasks.serviceRestart.modeSelected', 'Selected Services')}
+              </button>
+            </div>
+          )}
         </div>
 
-        {targetMode === 'all_pending_restart' ? (
+        {effectiveTargetMode === 'all_pending_restart' ? (
           <div className="space-y-2.5">
             <div className="p-3 rounded-xl bg-brand-lime/10 border border-brand-lime/25 text-xs text-[var(--text-primary)]">
               {t(
@@ -456,7 +536,11 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
             {/* Add service bar */}
             <div className="flex items-center justify-between flex-wrap gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                {t('tasks.serviceRestart.sequenceTitle', 'Ordered Restart Sequence')}
+                {action === 'start'
+                  ? t('tasks.serviceOrchestrator.sequenceStartTitle', 'Ordered Startup Sequence')
+                  : action === 'stop'
+                    ? t('tasks.serviceOrchestrator.sequenceStopTitle', 'Ordered Shutdown Sequence')
+                    : t('tasks.serviceRestart.sequenceTitle', 'Ordered Restart Sequence')}
               </span>
               <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
                 <SearchableSelect
@@ -573,7 +657,7 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-[var(--glass-border)]">
           <div className="space-y-1">
             <label className="text-[11px] font-bold uppercase text-[var(--text-secondary)] tracking-wider block">
-              {t('tasks.serviceRestart.staggerDelay', 'Stagger Delay Between Restarts')}
+              {t('tasks.serviceOrchestrator.staggerDelay', 'Stagger Delay Between Operations')}
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -588,53 +672,55 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
               <span className="text-xs text-[var(--text-secondary)]">seconds</span>
             </div>
             <p className="text-[10px] text-[var(--text-secondary)]">
-              {t('tasks.serviceRestart.staggerDelayDesc', 'Seconds to wait before initiating the restart of the next service.')}
+              {t('tasks.serviceOrchestrator.staggerDelayDesc', 'Seconds to wait before advancing to the next service in the sequence.')}
             </p>
           </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between p-2.5 bg-[var(--input-bg)] rounded-xl border border-[var(--glass-border)]">
-              <div className="flex flex-col gap-0.5 pr-2">
-                <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {t('tasks.serviceRestart.onlyIfRunning', 'Only restart if currently running')}
-                </span>
-                <span className="text-[10px] text-[var(--text-secondary)]">
-                  {t('tasks.serviceRestart.onlyIfRunningDesc', 'Safeguard: Skips services that are stopped or disabled.')}
-                </span>
-              </div>
-              <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
-                <input
-                  type="checkbox"
-                  checked={onlyIfRunning}
-                  onChange={(e) => setOnlyIfRunning(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-9 h-5 bg-[var(--glass-border)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime" />
-              </label>
-            </div>
-
-            {targetMode === 'selected' && (
+          {action === 'restart' && (
+            <div className="space-y-2">
               <div className="flex items-center justify-between p-2.5 bg-[var(--input-bg)] rounded-xl border border-[var(--glass-border)]">
                 <div className="flex flex-col gap-0.5 pr-2">
                   <span className="text-xs font-semibold text-[var(--text-primary)]">
-                    {t('tasks.serviceRestart.onlyIfPendingRestart', 'Only restart if pending changes')}
+                    {t('tasks.serviceRestart.onlyIfRunning', 'Only restart if currently running')}
                   </span>
                   <span className="text-[10px] text-[var(--text-secondary)]">
-                    {t('tasks.serviceRestart.onlyIfPendingRestartDesc', 'Skips selected services whose running config already matches saved settings.')}
+                    {t('tasks.serviceRestart.onlyIfRunningDesc', 'Safeguard: Skips services that are stopped or disabled.')}
                   </span>
                 </div>
                 <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
                   <input
                     type="checkbox"
-                    checked={onlyIfPendingRestart}
-                    onChange={(e) => setOnlyIfPendingRestart(e.target.checked)}
+                    checked={onlyIfRunning}
+                    onChange={(e) => setOnlyIfRunning(e.target.checked)}
                     className="sr-only peer"
                   />
-                  <div className="w-9 h-5 bg-[var(--glass-border)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-orange" />
+                  <div className="w-9 h-5 bg-[var(--glass-border)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime" />
                 </label>
               </div>
-            )}
-          </div>
+
+              {effectiveTargetMode === 'selected' && (
+                <div className="flex items-center justify-between p-2.5 bg-[var(--input-bg)] rounded-xl border border-[var(--glass-border)]">
+                  <div className="flex flex-col gap-0.5 pr-2">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      {t('tasks.serviceRestart.onlyIfPendingRestart', 'Only restart if pending changes')}
+                    </span>
+                    <span className="text-[10px] text-[var(--text-secondary)]">
+                      {t('tasks.serviceRestart.onlyIfPendingRestartDesc', 'Skips selected services whose running config already matches saved settings.')}
+                    </span>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={onlyIfPendingRestart}
+                      onChange={(e) => setOnlyIfPendingRestart(e.target.checked)}
+                      className="sr-only peer"
+                    />
+                    <div className="w-9 h-5 bg-[var(--glass-border)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-orange" />
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

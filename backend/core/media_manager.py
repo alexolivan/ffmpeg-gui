@@ -1129,3 +1129,183 @@ def validate_and_sync_media_io_config(
                     output_cfg["storage_id"] = storage.id
                     output_cfg["relative_path"] = rel_posix
 
+
+def is_cloudhub_scoped_cleanup_task(db: Session, in_cfg: Optional[Dict[str, Any]]) -> bool:
+    """Return True if an existing media_cleanup task is safely confined to _cloudhub/."""
+    cfg = in_cfg if isinstance(in_cfg, dict) else {}
+    if bool(cfg.get("scope_cloudhub_only")):
+        return True
+    raw_fid = cfg.get("folder_id")
+    if raw_fid is None or str(raw_fid).strip() == "":
+        return False
+    try:
+        fid = int(raw_fid)
+    except (TypeError, ValueError):
+        return False
+    folder = db.query(MediaFolder).filter(MediaFolder.id == fid).first()
+    if not folder:
+        return False
+    return (not bool(folder.is_owner_folder)) and (
+        folder.relative_dir == CLOUDHUB_ROOT_DIR
+        or folder.relative_dir.startswith(CLOUDHUB_ROOT_DIR + "/")
+    )
+
+
+def validate_media_cleanup_config(
+    db: Session,
+    ctx: AuthzContext,
+    in_cfg: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Validate and normalize system://media_cleanup input_config with RBAC & CloudHub confinement."""
+    if not ctx.is_owner and not ctx.has_domain("media", "admin"):
+        raise HTTPException(
+            status_code=403,
+            detail="Media 'admin' permission required to manage media cleanup tasks",
+        )
+
+    cfg = dict(in_cfg) if isinstance(in_cfg, dict) else {}
+
+    raw_sid = cfg.get("storage_id")
+    if raw_sid is None or str(raw_sid).strip() == "":
+        raise HTTPException(status_code=400, detail="storage_id is required for media_cleanup tasks")
+    try:
+        sid = int(raw_sid)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid storage_id for media_cleanup task")
+
+    storage = db.query(Storage).filter(Storage.id == sid).first()
+    if not storage or storage.type != "media":
+        raise HTTPException(status_code=400, detail="Selected storage does not exist or is not a media storage")
+
+    ensure_storage_system_folders(db, storage)
+
+    raw_fid = cfg.get("folder_id")
+    folder_id: Optional[int] = None
+    if raw_fid is not None and str(raw_fid).strip() != "":
+        try:
+            fid = int(raw_fid)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid folder_id for media_cleanup task")
+        folder = db.query(MediaFolder).filter(MediaFolder.id == fid).first()
+        if not folder or folder.storage_id != storage.id:
+            raise HTTPException(status_code=400, detail="Selected media folder does not belong to the chosen storage")
+        if not ctx.is_owner and folder.is_owner_folder:
+            raise HTTPException(
+                status_code=403,
+                detail="CloudHub operators cannot target Local / Owner folders for media cleanup",
+            )
+        folder_id = folder.id
+
+    scope_cloudhub_only = True if not ctx.is_owner else bool(cfg.get("scope_cloudhub_only", False))
+    include_subfolders = bool(cfg.get("include_subfolders", True))
+
+    origin_filter = str(cfg.get("origin_filter") or "ffmpeg_output_only").strip()
+    if origin_filter not in ("ffmpeg_output_only", "all"):
+        raise HTTPException(status_code=400, detail="origin_filter must be 'ffmpeg_output_only' or 'all'")
+
+    raw_age = cfg.get("max_age_hours")
+    max_age_hours: Optional[int] = None
+    if raw_age is not None and str(raw_age).strip() != "":
+        try:
+            max_age_hours = int(raw_age)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="max_age_hours must be an integer")
+        if max_age_hours < 1:
+            raise HTTPException(status_code=400, detail="max_age_hours must be >= 1")
+
+    raw_usage = cfg.get("max_usage_percent")
+    max_usage_percent: Optional[int] = None
+    if raw_usage is not None and str(raw_usage).strip() != "":
+        try:
+            max_usage_percent = int(raw_usage)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="max_usage_percent must be an integer")
+        if max_usage_percent < 10 or max_usage_percent > 99:
+            raise HTTPException(status_code=400, detail="max_usage_percent must be between 10 and 99")
+
+    purge_missing_records = bool(cfg.get("purge_missing_records", True))
+    dry_run = bool(cfg.get("dry_run", False))
+
+    if max_age_hours is None and max_usage_percent is None and not purge_missing_records:
+        raise HTTPException(
+            status_code=400,
+            detail="Enable at least one cleanup rule: max_age_hours, max_usage_percent, or purge_missing_records",
+        )
+
+    return {
+        "type": "media_cleanup",
+        "storage_id": storage.id,
+        "folder_id": folder_id,
+        "scope_cloudhub_only": scope_cloudhub_only,
+        "include_subfolders": include_subfolders,
+        "origin_filter": origin_filter,
+        "max_age_hours": max_age_hours,
+        "max_usage_percent": max_usage_percent,
+        "purge_missing_records": purge_missing_records,
+        "dry_run": dry_run,
+    }
+
+
+def resolve_cleanup_folder_ids(
+    db: Session,
+    storage: Storage,
+    folder_id: Optional[int],
+    include_subfolders: bool,
+    scope_cloudhub_only: bool,
+) -> List[int]:
+    """Resolve eligible MediaFolder IDs within storage respecting subfolder recursion and _cloudhub confinement."""
+    all_folders = (
+        db.query(MediaFolder)
+        .filter(MediaFolder.storage_id == storage.id)
+        .all()
+    )
+    if scope_cloudhub_only:
+        eligible = [
+            f for f in all_folders
+            if (not bool(f.is_owner_folder))
+            and (f.relative_dir == CLOUDHUB_ROOT_DIR or f.relative_dir.startswith(CLOUDHUB_ROOT_DIR + "/"))
+        ]
+    else:
+        eligible = list(all_folders)
+
+    if folder_id is None:
+        return [f.id for f in eligible]
+
+    by_id = {f.id: f for f in eligible}
+    target = by_id.get(folder_id)
+    if target is None:
+        raise ValueError(
+            f"Target folder #{folder_id} not found in storage #{storage.id}"
+            + (" within CloudHub scope" if scope_cloudhub_only else "")
+        )
+
+    if not include_subfolders:
+        return [target.id]
+
+    # Collect target and all descendants via parent_id tree plus matching POSIX prefix inside same owner/shared zone
+    children_by_parent: Dict[Optional[int], List[MediaFolder]] = {}
+    for f in eligible:
+        children_by_parent.setdefault(f.parent_id, []).append(f)
+
+    selected_ids = set()
+    queue = [target.id]
+    while queue:
+        cur_id = queue.pop(0)
+        if cur_id in selected_ids:
+            continue
+        selected_ids.add(cur_id)
+        for child in children_by_parent.get(cur_id, []):
+            queue.append(child.id)
+
+    for f in eligible:
+        if f.id in selected_ids or bool(f.is_owner_folder) != bool(target.is_owner_folder):
+            continue
+        if target.relative_dir == "":
+            # Local / Owner root subtree only (owner check above already excludes _cloudhub/)
+            selected_ids.add(f.id)
+        elif f.relative_dir == target.relative_dir or f.relative_dir.startswith(target.relative_dir + "/"):
+            selected_ids.add(f.id)
+
+    return [f.id for f in eligible if f.id in selected_ids]
+
+

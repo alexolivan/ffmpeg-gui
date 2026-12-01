@@ -512,3 +512,170 @@ class TestServiceRestartAPI(unittest.TestCase):
             },
         )
         self.assertEqual(bad_put.status_code, 400)
+
+    def test_create_start_and_stop_orchestrator_validation(self):
+        start_res = self.client.post(
+            "/tasks",
+            json={
+                "name": "Morning Encoder Start",
+                "command": "system://service_restart",
+                "is_active": True,
+                "schedule_type": "recurring",
+                "schedule_cron": "55 7 * * *",
+                "input_config": {
+                    "type": "service_restart",
+                    "action": "start",
+                    "target_mode": "selected",
+                    "service_ids": [101, 102],
+                    "stagger_delay_seconds": 3,
+                },
+            },
+        )
+        self.assertEqual(start_res.status_code, 200)
+        self.assertEqual(start_res.json()["input_config"]["action"], "start")
+
+        stop_res = self.client.post(
+            "/tasks",
+            json={
+                "name": "Night Encoder Stop",
+                "command": "system://service_restart",
+                "is_active": True,
+                "schedule_type": "recurring",
+                "schedule_cron": "5 22 * * *",
+                "input_config": {
+                    "type": "service_restart",
+                    "action": "stop",
+                    "target_mode": "selected",
+                    "service_ids": [101],
+                    "stagger_delay_seconds": 0,
+                },
+            },
+        )
+        self.assertEqual(stop_res.status_code, 200)
+        self.assertEqual(stop_res.json()["input_config"]["action"], "stop")
+
+        bad_action = self.client.post(
+            "/tasks",
+            json={
+                "name": "Bad Orchestrator Action",
+                "command": "system://service_restart",
+                "schedule_type": "manual",
+                "input_config": {
+                    "type": "service_restart",
+                    "action": "destroy",
+                    "service_ids": [101],
+                },
+            },
+        )
+        self.assertEqual(bad_action.status_code, 400)
+
+        bad_mode = self.client.post(
+            "/tasks",
+            json={
+                "name": "Bad Start Mode",
+                "command": "system://service_restart",
+                "schedule_type": "manual",
+                "input_config": {
+                    "type": "service_restart",
+                    "action": "start",
+                    "target_mode": "all_pending_restart",
+                    "service_ids": [101],
+                },
+            },
+        )
+        self.assertEqual(bad_mode.status_code, 400)
+
+
+class TestServiceOrchestratorStartStopExecution(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        init_db()
+        self.db = SessionLocal()
+        self.mock_pm = MagicMock()
+        self.mock_pm.stop_process = AsyncMock(return_value=True)
+        self.mock_pm.start_process = AsyncMock(return_value=True)
+        self.mock_pm.processes = {}
+        self.manager = TaskManager(lambda: SessionLocal(), process_manager=self.mock_pm)
+
+        self.svc_stopped = Service(
+            name="Morning Encoder",
+            service_type="ffmpeg_stream",
+            status="stopped",
+            config={"input_config": {}, "output_config": {}},
+        )
+        self.svc_running = Service(
+            name="24x7 Encoder",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={"input_config": {}, "output_config": {}},
+        )
+        self.db.add_all([self.svc_stopped, self.svc_running])
+        self.db.commit()
+        self.db.refresh(self.svc_stopped)
+        self.db.refresh(self.svc_running)
+
+    async def asyncTearDown(self):
+        self.db.query(TaskExecutionLog).delete()
+        self.db.query(TaskExecution).delete()
+        self.db.query(ScheduledTask).delete()
+        self.db.query(Service).filter(Service.id.in_([self.svc_stopped.id, self.svc_running.id])).delete()
+        self.db.commit()
+        self.db.close()
+
+    async def test_action_start_starts_stopped_and_skips_running_idempotently(self):
+        task = ScheduledTask(
+            name="Scheduled Start",
+            command="system://service_restart",
+            schedule_type="manual",
+            input_config={
+                "type": "service_restart",
+                "action": "start",
+                "target_mode": "selected",
+                "service_ids": [self.svc_stopped.id, self.svc_running.id],
+                "stagger_delay_seconds": 0,
+            },
+            output_config={},
+            codec_config={},
+        )
+        self.db.add(task)
+        self.db.commit()
+        ex = TaskExecution(task_id=task.id, status="pending")
+        self.db.add(ex)
+        self.db.commit()
+
+        await self.manager._run_system_task(ex.id, task.command)
+        self.db.expire_all()
+        ex = self.db.query(TaskExecution).get(ex.id)
+        self.assertEqual(ex.status, "finished")
+
+        self.mock_pm.start_process.assert_awaited_once_with(self.svc_stopped.id, is_restart=False)
+        self.mock_pm.stop_process.assert_not_called()
+
+    async def test_action_stop_stops_running_gracefully_and_skips_stopped(self):
+        task = ScheduledTask(
+            name="Scheduled Stop",
+            command="system://service_restart",
+            schedule_type="manual",
+            input_config={
+                "type": "service_restart",
+                "action": "stop",
+                "target_mode": "selected",
+                "service_ids": [self.svc_stopped.id, self.svc_running.id],
+                "stagger_delay_seconds": 0,
+            },
+            output_config={},
+            codec_config={},
+        )
+        self.db.add(task)
+        self.db.commit()
+        ex = TaskExecution(task_id=task.id, status="pending")
+        self.db.add(ex)
+        self.db.commit()
+
+        await self.manager._run_system_task(ex.id, task.command)
+        self.db.expire_all()
+        ex = self.db.query(TaskExecution).get(ex.id)
+        self.assertEqual(ex.status, "finished")
+
+        self.mock_pm.stop_process.assert_awaited_once_with(self.svc_running.id, graceful=True, is_restart=False)
+        self.mock_pm.start_process.assert_not_called()
+
