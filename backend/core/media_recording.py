@@ -3,7 +3,8 @@ import datetime
 import logging
 import os
 import posixpath
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import time
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("MediaRecording")
 
@@ -317,7 +318,7 @@ async def upsert_and_ingest_media_file(
 ) -> Optional[int]:
     """Catalog an FFmpeg-produced file if inside a Media Storage and optionally probe via MediaIngestor."""
     from database.models import MediaAsset
-    from core.media_ingestor import media_ingestor
+    from core.media_ingestor import classify_by_extension, media_ingestor
 
     if not abs_path or not os.path.isfile(abs_path):
         return None
@@ -338,6 +339,7 @@ async def upsert_and_ingest_media_file(
             rel_dir = ""
         folder = _ensure_folder_for_rel_dir(db, storage, rel_dir)
         filename = posixpath.basename(rel_path)
+        inferred_kind = classify_by_extension(filename)["media_kind"]
 
         asset = (
             db.query(MediaAsset)
@@ -345,12 +347,25 @@ async def upsert_and_ingest_media_file(
             .first()
         )
         if asset:
+            # Never downgrade an already finalized recording back to 'recording'
+            if asset.status == "ready" and status == "recording":
+                return asset.id
+            # Skip redundant re-probing when an existing closed segment is already ready with matching file stats
+            if (
+                run_probe
+                and asset.status == "ready"
+                and asset.size_bytes == stat.st_size
+                and asset.mtime_ns == stat.st_mtime_ns
+            ):
+                return asset.id
             asset.folder_id = folder.id
             asset.filename = filename
             asset.size_bytes = stat.st_size
             asset.mtime_ns = stat.st_mtime_ns
             asset.origin = origin
             asset.status = status
+            if (asset.media_kind or "other") == "other" and inferred_kind != "other":
+                asset.media_kind = inferred_kind
             if source_service_id is not None:
                 asset.source_service_id = source_service_id
             if source_task_id is not None:
@@ -361,7 +376,7 @@ async def upsert_and_ingest_media_file(
                 folder_id=folder.id,
                 relative_path=rel_path,
                 filename=filename,
-                media_kind="other",
+                media_kind=inferred_kind,
                 status=status,
                 origin=origin,
                 size_bytes=stat.st_size,
@@ -466,8 +481,8 @@ class ServiceSegmentWatcher:
         self.poll_interval = float(poll_interval)
         self._running = False
         self._task: Optional[asyncio.Task] = None
-        self._file_offset = 0
         self._closed_paths: set = set()
+        self._started_at_ns: Optional[int] = None
         self._finalized = False
 
     def prepare(self) -> None:
@@ -476,8 +491,16 @@ class ServiceSegmentWatcher:
         os.makedirs(os.path.dirname(self.segment_list_path), exist_ok=True)
         with open(self.segment_list_path, "w", encoding="utf-8"):
             pass
-        self._file_offset = 0
         self._closed_paths.clear()
+        self._started_at_ns = time.time_ns()
+        self._finalized = False
+
+    def attach_existing(self, started_at_ts: Optional[float] = None) -> None:
+        """Attach to an already-running FFmpeg service without truncating its segment list."""
+        os.makedirs(self.out_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(self.segment_list_path), exist_ok=True)
+        self._closed_paths.clear()
+        self._started_at_ns = int(float(started_at_ts) * 1_000_000_000) if started_at_ts else None
         self._finalized = False
 
     def start(self) -> None:
@@ -514,24 +537,57 @@ class ServiceSegmentWatcher:
         lines: List[str] = []
         try:
             with open(self.segment_list_path, "r", encoding="utf-8", errors="replace") as f:
-                f.seek(self._file_offset)
                 raw = f.read()
-                self._file_offset = f.tell()
             for line in raw.splitlines():
                 entry = line.strip()
                 if not entry:
                     continue
                 abs_p = entry if os.path.isabs(entry) else os.path.join(self.out_dir, entry)
-                lines.append(os.path.realpath(os.path.abspath(abs_p)))
+                resolved = os.path.realpath(os.path.abspath(abs_p))
+                if resolved not in self._closed_paths:
+                    lines.append(resolved)
         except Exception as err:
             logger.debug(f"Could not read segment_list '{self.segment_list_path}': {err}")
         return lines
 
-    def _find_active_recording_candidate(self) -> Optional[str]:
+    def _get_ready_paths_for_service(self) -> Set[str]:
+        from database.models import MediaAsset, Storage
+        from core.media_manager import resolve_safe_path
+
+        ready_paths: Set[str] = set()
+        try:
+            with self.db_session_factory() as db:
+                storage_map = {
+                    s.id: s.path
+                    for s in db.query(Storage).filter(Storage.type == "media").all()
+                }
+                rows = (
+                    db.query(MediaAsset)
+                    .filter(
+                        MediaAsset.source_service_id == self.service_id,
+                        MediaAsset.status == "ready",
+                    )
+                    .all()
+                )
+                for row in rows:
+                    st_path = storage_map.get(row.storage_id)
+                    if not st_path:
+                        continue
+                    try:
+                        ready_paths.add(os.path.realpath(resolve_safe_path(st_path, row.relative_path)))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return ready_paths
+
+    def _find_active_recording_candidate(self, ready_paths: Optional[Set[str]] = None) -> Optional[str]:
         if not os.path.isdir(self.out_dir):
             return None
         match_prefix = f"{self.prefix}_"
         match_suffix = f".{self.ext}"
+        known_ready = ready_paths if ready_paths is not None else self._get_ready_paths_for_service()
+        cutoff_ns = (self._started_at_ns - 2_000_000_000) if self._started_at_ns else None
         newest_path: Optional[str] = None
         newest_mtime = -1
         try:
@@ -539,11 +595,13 @@ class ServiceSegmentWatcher:
                 if not (name.startswith(match_prefix) and name.endswith(match_suffix)):
                     continue
                 abs_p = os.path.realpath(os.path.join(self.out_dir, name))
-                if abs_p in self._closed_paths or not os.path.isfile(abs_p):
+                if abs_p in self._closed_paths or abs_p in known_ready or not os.path.isfile(abs_p):
                     continue
                 try:
                     st = os.stat(abs_p)
                 except OSError:
+                    continue
+                if cutoff_ns is not None and st.st_mtime_ns < cutoff_ns:
                     continue
                 if st.st_mtime_ns > newest_mtime:
                     newest_mtime = st.st_mtime_ns
@@ -551,6 +609,68 @@ class ServiceSegmentWatcher:
         except OSError:
             return None
         return newest_path
+
+    async def _heal_stale_recordings(self, active_path: Optional[str]) -> int:
+        """Promote any stale DB 'recording' row for this service that is no longer the active file."""
+        from database.models import MediaAsset, Storage
+        from core.media_ingestor import media_ingestor
+        from core.media_manager import delete_asset_thumbnail, resolve_safe_path
+
+        stale_ids: List[int] = []
+        missing_count = 0
+        now_ns = time.time_ns()
+        stale_idle_ns = 15_000_000_000
+
+        with self.db_session_factory() as db:
+            rows = (
+                db.query(MediaAsset)
+                .filter(
+                    MediaAsset.source_service_id == self.service_id,
+                    MediaAsset.status == "recording",
+                )
+                .all()
+            )
+            if not rows:
+                return 0
+            storage_map = {
+                s.id: s.path
+                for s in db.query(Storage).filter(Storage.type == "media").all()
+            }
+            changed = False
+            for asset in rows:
+                st_path = storage_map.get(asset.storage_id, "")
+                abs_p = ""
+                if st_path:
+                    try:
+                        abs_p = os.path.realpath(resolve_safe_path(st_path, asset.relative_path))
+                    except Exception:
+                        abs_p = ""
+                if active_path and abs_p == active_path:
+                    continue
+                if not active_path and abs_p and os.path.isfile(abs_p):
+                    try:
+                        if (now_ns - os.stat(abs_p).st_mtime_ns) < stale_idle_ns:
+                            continue
+                    except OSError:
+                        pass
+
+                if abs_p and os.path.isfile(abs_p) and os.path.getsize(abs_p) > 0:
+                    asset.status = "ingesting"
+                    stale_ids.append(asset.id)
+                    changed = True
+                else:
+                    asset.status = "missing"
+                    if st_path:
+                        delete_asset_thumbnail(st_path, asset.id)
+                    missing_count += 1
+                    changed = True
+            if changed:
+                db.commit()
+
+        for aid in stale_ids:
+            await media_ingestor.ingest_asset(aid, self.db_session_factory)
+
+        return len(stale_ids) + missing_count
 
     async def poll_once(self) -> None:
         closed_candidates = self._read_new_segment_lines()
@@ -567,7 +687,10 @@ class ServiceSegmentWatcher:
                 run_probe=True,
             )
 
-        active_path = self._find_active_recording_candidate()
+        ready_paths = self._get_ready_paths_for_service()
+        active_path = self._find_active_recording_candidate(ready_paths=ready_paths)
+        healed_count = await self._heal_stale_recordings(active_path)
+
         if active_path:
             await upsert_and_ingest_media_file(
                 self.db_session_factory,
@@ -580,7 +703,7 @@ class ServiceSegmentWatcher:
                 run_probe=False,
             )
 
-        if closed_candidates and self.max_segments > 0:
+        if (closed_candidates or healed_count > 0) and self.max_segments > 0:
             enforce_service_max_segments(self.db_session_factory, self.service_id, self.max_segments)
 
     async def finalize(self) -> None:
@@ -643,3 +766,72 @@ class ServiceSegmentWatcher:
 
         if self.max_segments > 0:
             enforce_service_max_segments(self.db_session_factory, self.service_id, self.max_segments)
+
+
+async def reconcile_orphaned_recordings(
+    db_session_factory: Callable,
+    active_service_ids: Optional[Set[int]] = None,
+) -> int:
+    """Reconcile any leftover 'recording' assets belonging to services no longer running."""
+    from database.models import MediaAsset, Service, Storage
+    from core.media_ingestor import media_ingestor
+    from core.media_manager import delete_asset_thumbnail, resolve_safe_path
+
+    active_ids = set(active_service_ids or set())
+    to_ingest: List[int] = []
+    affected_services: Set[int] = set()
+    healed = 0
+
+    with db_session_factory() as db:
+        strays = db.query(MediaAsset).filter(MediaAsset.status == "recording").all()
+        if not strays:
+            return 0
+        storage_map = {
+            s.id: s.path
+            for s in db.query(Storage).filter(Storage.type == "media").all()
+        }
+        changed = False
+        for asset in strays:
+            if asset.source_service_id in active_ids:
+                continue
+            st_path = storage_map.get(asset.storage_id, "")
+            abs_p = ""
+            if st_path:
+                try:
+                    abs_p = resolve_safe_path(st_path, asset.relative_path)
+                except Exception:
+                    abs_p = ""
+            if abs_p and os.path.isfile(abs_p) and os.path.getsize(abs_p) > 0:
+                asset.status = "ingesting"
+                to_ingest.append(asset.id)
+                if asset.source_service_id is not None:
+                    affected_services.add(int(asset.source_service_id))
+                healed += 1
+                changed = True
+            else:
+                asset.status = "missing"
+                if st_path:
+                    delete_asset_thumbnail(st_path, asset.id)
+                healed += 1
+                changed = True
+        if changed:
+            db.commit()
+
+    for aid in to_ingest:
+        await media_ingestor.ingest_asset(aid, db_session_factory)
+
+    if affected_services:
+        svc_limits: Dict[int, int] = {}
+        with db_session_factory() as db:
+            for svc_id in affected_services:
+                svc = db.query(Service).filter(Service.id == svc_id).first()
+                if not svc:
+                    continue
+                cfg = getattr(svc, "output_config", None) or (getattr(svc, "config", None) or {}).get("output_config") or {}
+                max_segs = int(cfg.get("max_segments") or 0)
+                if max_segs > 0:
+                    svc_limits[svc_id] = max_segs
+        for svc_id, max_segs in svc_limits.items():
+            enforce_service_max_segments(db_session_factory, svc_id, max_segs)
+
+    return healed
