@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.88.0] - 2026-12-02
+
+### Added
+- **Watchdog Sensor Counters, Flapping Indicator & Signal Self-Restart Backoff (`watchdog_telemetry.py`, `process_manager.py`, `authz.py`, `main.py`)**:
+  - Added `WatchdogTelemetryTracker` in `backend/core/watchdog_telemetry.py` tracking session trip counters per sensor (`process`, `silence`, `black`, `freeze`) that survive automatic restarts (`is_restart=True`) and clear on manual Start/Stop or explicit reset (`POST /processes/{id}/watchdog-reset` / `POST /api/services/{id}/watchdog-reset`, authorized under `_SERVICE_ACTION_OPERATE_RE`).
+  - Added 10-minute sliding-window flapping detection (`FLAPPING_THRESHOLD = 3`) across process crashes and `signal_watchdog -> restart_self` restarts, plus progressive signal self-restart cooldown (`15s -> 30s -> 60s -> 120s`, reset after 180s healthy uptime) to stop sub-minute mute/black restart loops.
+  - Added `get_signal_watchdog_state_json()` and propagated `signal_watchdog_state` + `watchdog_telemetry` across WebSocket `telemetry_broadcast_loop`, `GET /processes`, `GET /api/services`, and `_serialize_service`.
+- **Compact Card Telemetry, 4-Counter Dashboard & Preview Modal Diagnostics (`UnifiedServiceCard.tsx`, `FfmpegServiceCard.tsx`, `ServicesDashboardCard.tsx`, `FfmpegPreviewModal.tsx`, `en/es/ca.json`)**:
+  - Added inline trip counters per active sensor inside the service card `WATCHDOG` badge (turning amber when trips > 0), amber status dot when running while flapping, and a compact `FLAPPING` badge.
+  - Upgraded `ServicesDashboardCard.tsx` to a 4-counter layout (`Active`, `Running`, `Flapping`, `Inactive`) with an amber `Flapping` counter digit.
+  - Added a dedicated Watchdog & Flapping Diagnostics panel inside `FfmpegPreviewModal.tsx` with per-sensor counters, last trigger sensor/reaction/timestamp, restart backoff countdown, and an operator `Reset Counters` button.
+
 ## [2.87.0] - 2026-12-02
 
 ### Added

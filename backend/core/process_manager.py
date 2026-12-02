@@ -17,7 +17,9 @@ import collections
 import random
 import uuid
 from utils.process_utils import cleanup_rogue_processes, prepare_process_file_permissions
+from utils.datetime_utils import format_utc_iso
 from core.alsa_manager import alsa_manager
+from core.watchdog_telemetry import SIGNAL_HEALTHY_RESET_SECONDS, WatchdogTelemetryTracker
 
 class ProcessManager:
     def __init__(self, db_session_factory):
@@ -35,6 +37,7 @@ class ProcessManager:
         self.watchdog_low_speed_since: Dict[int, Optional[datetime]] = {}
         self.watchdog_high_memory_since: Dict[int, Optional[datetime]] = {}
         self.signal_watchdog_states: Dict[int, Dict[str, Any]] = {}
+        self.watchdog_telemetry = WatchdogTelemetryTracker()
         self.db_session_factory = db_session_factory
         if db_session_factory:
             self.dependency_manager.db_session_factory = db_session_factory
@@ -199,6 +202,8 @@ class ProcessManager:
         cleanup_rogue_processes(process_id=process_id)
         
         from core.dependency_manager import dependency_manager
+        if not is_restart:
+            self.watchdog_telemetry.reset(process_id)
         if not is_restart and not is_on_demand:
             dependency_manager.mark_pinned(process_id)
 
@@ -1334,6 +1339,7 @@ class ProcessManager:
             from core.dependency_manager import dependency_manager
             if not is_restart:
                 dependency_manager.unmark_pinned(process_id)
+                self.watchdog_telemetry.reset(process_id)
 
             allow_stop_deps = True
             pw_release_svc_id = None
@@ -4031,6 +4037,33 @@ class ProcessManager:
             }
         return dict(st)
 
+    def get_signal_watchdog_state_json(self, process_id: int) -> Dict[str, Any]:
+        """Return a JSON-safe snapshot of live signal watchdog state with ISO UTC timestamps."""
+        st = self.get_signal_watchdog_state(process_id)
+        for key in ("black_since", "recovering_since", "alarm_since"):
+            val = st.get(key)
+            if isinstance(val, datetime):
+                st[key] = format_utc_iso(val)
+        return st
+
+    def get_watchdog_telemetry(self, process_id: int) -> Dict[str, Any]:
+        """Return persistent-across-restarts watchdog counters, flapping flag, and last trip metadata."""
+        return self.watchdog_telemetry.get_snapshot(process_id)
+
+    def reset_watchdog_telemetry(self, process_id: int) -> Dict[str, Any]:
+        """Clear accumulated watchdog session counters and flapping history for a service."""
+        return self.watchdog_telemetry.reset(process_id)
+
+    def _trigger_signal_self_restart(self, process_id: int, proc: Optional[asyncio.subprocess.Process]) -> None:
+        self.logger.warning(f"Signal Watchdog triggering self-restart for service {process_id}")
+        if hasattr(self, "restart_process"):
+            asyncio.create_task(self.restart_process(process_id))
+        elif proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
     async def _release_failover_lease_if_active(self, process_id: int):
         st = self.signal_watchdog_states.get(process_id)
         if not st:
@@ -4129,34 +4162,50 @@ class ProcessManager:
                 )
 
                 if reaction_mode == "restart_self":
-                    self.logger.warning(f"Signal Watchdog triggering self-restart for service {process_id}")
-                    if hasattr(self, "restart_process"):
-                        asyncio.create_task(self.restart_process(process_id))
-                    elif proc is not None:
-                        try:
-                            proc.terminate()
-                        except Exception:
-                            pass
-                elif reaction_mode == "activate_backup" and backup_id and int(backup_id) != int(process_id):
-                    is_on_failover_lease = False
-                    with self.dependency_manager.state_lock:
-                        leases = self.dependency_manager.active_leases.get(process_id, set())
-                        is_pinned = process_id in self.dependency_manager.pinned_services
-                        if any(str(l).startswith("failover:") for l in leases) and not is_pinned:
-                            is_on_failover_lease = True
-                    if is_on_failover_lease:
-                        self.logger.warning(
-                            f"Signal Watchdog 1-hop anti-cascade: suppressing backup {backup_id} for {process_id}"
+                    allowed, wait_sec = self.watchdog_telemetry.can_trigger_signal_restart(process_id)
+                    if allowed:
+                        self.watchdog_telemetry.record_signal_trip(
+                            process_id, tripped, reaction_mode, restarted=True
                         )
+                        self._trigger_signal_self_restart(process_id, proc)
                     else:
-                        await self.acquire_lease(
-                            int(backup_id),
-                            consumer_type="failover",
-                            consumer_id=process_id,
-                            allow_auto_start=True,
-                            lease_holder=f"failover:{process_id}",
+                        self.watchdog_telemetry.record_signal_trip(
+                            process_id, tripped, "restart_cooldown", restarted=False
                         )
-                        st["active_backup_id"] = int(backup_id)
+                        self.logger.warning(
+                            f"Signal Watchdog self-restart for service {process_id} suppressed for {wait_sec}s (progressive backoff)."
+                        )
+                else:
+                    self.watchdog_telemetry.record_signal_trip(
+                        process_id, tripped, reaction_mode, restarted=False
+                    )
+                    if reaction_mode == "activate_backup" and backup_id and int(backup_id) != int(process_id):
+                        is_on_failover_lease = False
+                        with self.dependency_manager.state_lock:
+                            leases = self.dependency_manager.active_leases.get(process_id, set())
+                            is_pinned = process_id in self.dependency_manager.pinned_services
+                            if any(str(l).startswith("failover:") for l in leases) and not is_pinned:
+                                is_on_failover_lease = True
+                        if is_on_failover_lease:
+                            self.logger.warning(
+                                f"Signal Watchdog 1-hop anti-cascade: suppressing backup {backup_id} for {process_id}"
+                            )
+                        else:
+                            await self.acquire_lease(
+                                int(backup_id),
+                                consumer_type="failover",
+                                consumer_id=process_id,
+                                allow_auto_start=True,
+                                lease_holder=f"failover:{process_id}",
+                            )
+                            st["active_backup_id"] = int(backup_id)
+            elif reaction_mode == "restart_self":
+                allowed, _ = self.watchdog_telemetry.can_trigger_signal_restart(process_id)
+                if allowed:
+                    self.watchdog_telemetry.record_signal_restart_only(
+                        process_id, tripped, reaction_mode
+                    )
+                    self._trigger_signal_self_restart(process_id, proc)
         else:
             if prev_state == "alarm":
                 st["state"] = "recovering"
@@ -4168,6 +4217,7 @@ class ProcessManager:
                     st["state"] = "normal"
                     st["recovering_since"] = None
                     st["alarm_since"] = None
+                    self.watchdog_telemetry.mark_signal_healthy(process_id)
                     await self._release_failover_lease_if_active(process_id)
                     try:
                         session.add(ServiceLog(
@@ -4181,6 +4231,8 @@ class ProcessManager:
                     NotificationManager().notify_signal_recovery(
                         process_id, media_proc.name, reaction_mode, backup_name
                     )
+            elif prev_state == "normal" and start_time and (now - start_time).total_seconds() >= SIGNAL_HEALTHY_RESET_SECONDS:
+                self.watchdog_telemetry.mark_signal_healthy(process_id)
 
     def _handle_log_msg(self, process_id: int, msg: str, status_re):
         lower_msg = msg.lower()
@@ -5112,6 +5164,7 @@ class ProcessManager:
                             if retries == -1 or current_restarts < retries:
                                 self.restart_counts[process_id] = current_restarts + 1
                                 media_proc.restart_count = self.restart_counts[process_id]
+                                self.watchdog_telemetry.record_process_restart(process_id)
 
                                 base_delay = 5
                                 max_cap = self.get_watchdog_max_backoff()
