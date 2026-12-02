@@ -658,6 +658,12 @@
       "iommuBiosAlternative": "Alternative: If this system does not run virtual machines and the BIOS permits, another option is to disable Intel VT-d directly in the BIOS.",
       "slotsAdvisorTitle": "Sound Card Slot Order Persistence",
       "slotsAdvisorDesc": "Multiple audio cards detected without explicit slot pinning. Card indices (hw:0, hw:1) may shuffle asynchronously across reboots.",
+      "slotsMismatchDesc": "Current ALSA hardware differs from /etc/modprobe.d/ slot pinning. Update /etc/modprobe.d/alsa-base.conf to pin all detected cards.",
+      "slotsMissingModules": "Missing from modprobe:",
+      "slotsStaleModules": "Stale in modprobe:",
+      "slotsBadgeUnpinned": "unpinned",
+      "slotsBadgeMismatch": "hardware drift",
+      "slotsBadgeConflict": "conflict",
       "copySnippet": "Copy /etc/modprobe.d/alsa-base.conf",
       "copied": "Copied!",
       "recheck": "Re-check",
@@ -1314,7 +1320,9 @@
     "iommuHazardBadge": "VT-d / IOMMU DMA Hazard",
     "iommuHazardTooltip": "Intel VT-d is active in strict mode with AudioScience hardware. Risk of DMA timeout and DSP crash.",
     "slotsUnpinnedBadge": "ALSA Slots Unpinned",
-    "slotsUnpinnedTooltip": "Multiple soundcards detected without permanent modprobe slot assignment."
+    "slotsUnpinnedTooltip": "Multiple soundcards detected without permanent modprobe slot assignment.",
+    "slotsMismatchBadge": "ALSA Slots Out of Sync",
+    "slotsMismatchTooltip": "Pinned modprobe ALSA slots do not match the currently detected audio hardware."
   },
   "forge": {
     "title": "FFMPEG FORGE",

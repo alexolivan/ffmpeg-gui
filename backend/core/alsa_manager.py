@@ -3,6 +3,7 @@ import re
 import ctypes
 import logging
 import threading
+from collections import Counter
 from typing import Dict, List, Any, Optional
 
 logger = logging.getLogger("FFMPEG-GUI.AlsaManager")
@@ -899,6 +900,10 @@ class AlsaManager:
         }
 
     @staticmethod
+    def _normalize_module_name(mod: str) -> str:
+        return (mod or "").strip().lower().replace("-", "_")
+
+    @staticmethod
     def _normalize_driver(drv: str, name: str) -> str:
         d = (drv or "").lower().strip()
         n = (name or "").lower().strip()
@@ -989,6 +994,18 @@ class AlsaManager:
 
         slots_line = f"options snd slots={','.join(slot_modules)}"
 
+        missing_modules: List[str] = []
+        stale_modules: List[str] = []
+        slots_mismatch = False
+        if is_pinned:
+            configured_norm = [self._normalize_module_name(m) for m in configured_slots if m.strip()]
+            detected_norm = [self._normalize_module_name(m) for m in slot_modules if m.strip()]
+            configured_counts = Counter(configured_norm)
+            detected_counts = Counter(detected_norm)
+            missing_modules = list((detected_counts - configured_counts).elements())
+            stale_modules = list((configured_counts - detected_counts).elements())
+            slots_mismatch = bool(missing_modules or stale_modules)
+
         snippet = (
             "# Forzar orden permanente de tarjetas de sonido\n"
             + "\n".join(options_lines)
@@ -1001,6 +1018,10 @@ class AlsaManager:
             "cards_detected": cards,
             "has_multiple_cards": has_multiple_cards,
             "is_pinned": is_pinned,
+            "slots_mismatch": slots_mismatch,
+            "missing_modules": missing_modules,
+            "stale_modules": stale_modules,
+            "detected_slot_modules": slot_modules,
             "conflict_detected": conflict_detected,
             "conflict_file": conflict_file if conflict_detected else None,
             "configured_slots": configured_slots,
@@ -1019,6 +1040,9 @@ class AlsaManager:
                 "has_audioscience": iommu_status["has_audioscience"],
                 "iommu_hazard": iommu_status["hazard_detected"],
                 "slots_unpinned": slots_status["has_multiple_cards"] and not slots_status["is_pinned"],
+                "slots_mismatch": slots_status["slots_mismatch"],
+                "missing_modules": slots_status["missing_modules"],
+                "stale_modules": slots_status["stale_modules"],
                 "slots_conflict": slots_status["conflict_detected"],
                 "conflict_file": slots_status.get("conflict_file")
             }
