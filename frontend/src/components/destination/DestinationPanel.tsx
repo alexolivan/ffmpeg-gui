@@ -15,6 +15,7 @@ import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings
 import {
   evaluatePhysicalDeviceUsage,
   formatPhysicalDeviceOptionSuffix,
+  type DecklinkDeviceCapability,
 } from '../../utils/physicalDeviceUsage';
 import { MediaLibraryIcon } from '../Icons';
 import { MediaPickerModal } from '../modals/MediaPickerModal';
@@ -190,11 +191,13 @@ const AUDIO_TASK_CONTAINERS = [
 
 const destinationCache: {
   decklinkDevices: string[] | null;
+  decklinkDeviceDetails: Record<string, DecklinkDeviceCapability>;
   decklinkFormats: Record<string, any[]>;
   alsaPlaybackDevices?: any[] | null;
   alsaHierarchicalCards?: any[] | null;
 } = {
   decklinkDevices: null,
+  decklinkDeviceDetails: {},
   decklinkFormats: {},
   alsaPlaybackDevices: null,
   alsaHierarchicalCards: null,
@@ -239,6 +242,9 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   };
 
   const [devices, setDevices] = React.useState<string[]>([]);
+  const [decklinkDeviceDetails, setDecklinkDeviceDetails] = React.useState<Record<string, DecklinkDeviceCapability>>(
+    destinationCache.decklinkDeviceDetails || {}
+  );
   const [showMediaFolderPicker, setShowMediaFolderPicker] = React.useState(false);
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [manualDeviceMode, setManualDeviceMode] = React.useState(false);
@@ -255,6 +261,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
 
     if (destinationCache.decklinkDevices !== null) {
       setDevices(destinationCache.decklinkDevices);
+      setDecklinkDeviceDetails(destinationCache.decklinkDeviceDetails || {});
       if (destinationCache.decklinkDevices.length > 0) {
         const found = destinationCache.decklinkDevices.includes(config.device || '');
         if (!found && config.device) {
@@ -271,9 +278,12 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
         if (!res.ok) throw new Error("Failed to fetch");
         const data = await res.json();
         const outputs = data.outputs || [];
+        const details = data.device_details || {};
         destinationCache.decklinkDevices = outputs;
+        destinationCache.decklinkDeviceDetails = details;
         if (active) {
           setDevices(outputs);
+          setDecklinkDeviceDetails(details);
           if (outputs.length > 0) {
             const found = outputs.includes(config.device || '');
             if (!found && config.device) {
@@ -469,6 +479,10 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   const { resourceLocks: localResourceLocks } = useTelemetry();
   const [remoteResourceLocks, setRemoteResourceLocks] = React.useState<any[]>([]);
   const physicalBindings = usePhysicalDeviceBindings(config.type === 'decklink');
+  const selectedDecklinkCapability = React.useMemo(
+    () => (config.type === 'decklink' && config.device ? decklinkDeviceDetails[config.device] || null : null),
+    [config.type, config.device, decklinkDeviceDetails]
+  );
   const selectedDecklinkEvaluation = React.useMemo(
     () =>
       config.type === 'decklink'
@@ -478,10 +492,11 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
             config.device,
             'output',
             currentProcessId,
-            isTask
+            isTask,
+            selectedDecklinkCapability
           )
         : null,
-    [physicalBindings, config.type, config.device, currentProcessId, isTask]
+    [physicalBindings, config.type, config.device, currentProcessId, isTask, selectedDecklinkCapability]
   );
 
   React.useEffect(() => {
@@ -2835,17 +2850,19 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       options={[
                         { value: '', label: t('sources.selectDevice') },
                         ...devices.map(d => {
+                          const cap = decklinkDeviceDetails[d] || null;
                           const evalRes = evaluatePhysicalDeviceUsage(
                             physicalBindings,
                             'decklink',
                             d,
                             'output',
                             currentProcessId,
-                            isTask
+                            isTask,
+                            cap
                           );
                           return {
                             value: d,
-                            label: `${d}${formatPhysicalDeviceOptionSuffix(evalRes, t)}`,
+                            label: `${d}${formatPhysicalDeviceOptionSuffix(evalRes, t, cap)}`,
                           };
                         }),
                         { value: '__manual__', label: t('sources.manualInput') },
@@ -2886,6 +2903,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   evaluation={selectedDecklinkEvaluation}
                   deviceLabel={config.device || ''}
                   currentDirection="output"
+                  capability={selectedDecklinkCapability}
                 />
               </div>
             )}

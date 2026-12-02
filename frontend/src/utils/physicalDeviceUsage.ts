@@ -18,9 +18,22 @@ export interface PhysicalDeviceUsageEntry {
 export type PhysicalDeviceUsageSeverity =
   | 'available'
   | 'own'
+  | 'inactive'
+  | 'unsupported_direction'
   | 'running_same'
   | 'running_opposite'
   | 'assigned_stopped';
+
+export interface DecklinkDeviceCapability {
+  duplex_mode?: string;
+  profile_code?: string;
+  is_inactive?: boolean;
+  supports_capture?: boolean;
+  supports_playback?: boolean;
+  connector_mapping?: string;
+  sub_device_index?: number;
+  num_sub_devices?: number;
+}
 
 export interface PhysicalDeviceEvaluation {
   severity: PhysicalDeviceUsageSeverity;
@@ -158,7 +171,8 @@ export function evaluatePhysicalDeviceUsage(
   device: string | undefined | null,
   direction: PhysicalDeviceDirection,
   currentProcessId?: number | string | null,
-  isTask: boolean = false
+  isTask: boolean = false,
+  capability?: DecklinkDeviceCapability | null
 ): PhysicalDeviceEvaluation {
   const normalizedTarget = normalizePhysicalDeviceId(kind, device);
   if (!normalizedTarget) {
@@ -179,6 +193,8 @@ export function evaluatePhysicalDeviceUsage(
   const activeOpposite: PhysicalDeviceUsageEntry[] = [];
   const stoppedMatches: PhysicalDeviceUsageEntry[] = [];
 
+  const isFullDuplex = String(capability?.duplex_mode ?? '').toLowerCase() === 'full';
+
   for (const entry of bindings) {
     if (entry.kind !== kind || entry.normalizedDevice !== normalizedTarget) continue;
 
@@ -197,7 +213,7 @@ export function evaluatePhysicalDeviceUsage(
     if (entry.isRunning) {
       if (entry.direction === direction) {
         activeSame.push(entry);
-      } else if (kind === 'decklink') {
+      } else if (kind === 'decklink' && !isFullDuplex) {
         activeOpposite.push(entry);
       }
     } else {
@@ -205,8 +221,20 @@ export function evaluatePhysicalDeviceUsage(
     }
   }
 
+  const isInactive = Boolean(capability?.is_inactive || String(capability?.duplex_mode ?? '').toLowerCase() === 'inactive');
+  const unsupportedDirection =
+    kind === 'decklink' &&
+    Boolean(
+      (direction === 'input' && capability?.supports_capture === false) ||
+      (direction === 'output' && capability?.supports_playback === false)
+    );
+
   let severity: PhysicalDeviceUsageSeverity = 'available';
-  if (activeSame.length > 0) {
+  if (isInactive) {
+    severity = 'inactive';
+  } else if (unsupportedDirection) {
+    severity = 'unsupported_direction';
+  } else if (activeSame.length > 0) {
     severity = 'running_same';
   } else if (activeOpposite.length > 0) {
     severity = 'running_opposite';
@@ -228,16 +256,26 @@ export function evaluatePhysicalDeviceUsage(
 /**
  * Formats a concise status suffix for physical I/O dropdown options.
  */
-export function formatPhysicalDeviceOptionSuffix(evaluation: PhysicalDeviceEvaluation, t: TFunction): string {
+export function formatPhysicalDeviceOptionSuffix(
+  evaluation: PhysicalDeviceEvaluation,
+  t: TFunction,
+  capability?: DecklinkDeviceCapability | null
+): string {
+  const mapHint = capability?.connector_mapping ? ` · ${capability.connector_mapping}` : '';
+
   switch (evaluation.severity) {
+    case 'inactive':
+      return `${mapHint} · ⛔ [${t('physicalDeviceUsage.inactive', 'Inactive')}]`;
+    case 'unsupported_direction':
+      return `${mapHint} · ⛔ [${t('physicalDeviceUsage.unsupportedDirection', 'Unsupported direction')}]`;
     case 'available':
-      return ` · 🟢 [${t('physicalDeviceUsage.available', 'Available')}]`;
+      return `${mapHint} · 🟢 [${t('physicalDeviceUsage.available', 'Available')}]`;
     case 'own':
-      return ` · 🟢 [${t('physicalDeviceUsage.inUseCurrent', 'In use (this process)')}]`;
+      return `${mapHint} · 🟢 [${t('physicalDeviceUsage.inUseCurrent', 'In use (this process)')}]`;
     case 'running_same': {
       const first = evaluation.activeSame[0];
       const extra = evaluation.activeSame.length > 1 ? ` (+${evaluation.activeSame.length - 1})` : '';
-      return ` · 🔴 [${t('physicalDeviceUsage.inUseBy', 'In use by {{owner}}', { owner: `${first.ownerName}${extra}` })}]`;
+      return `${mapHint} · 🔴 [${t('physicalDeviceUsage.inUseBy', 'In use by {{owner}}', { owner: `${first.ownerName}${extra}` })}]`;
     }
     case 'running_opposite': {
       const first = evaluation.activeOpposite[0];
@@ -245,7 +283,7 @@ export function formatPhysicalDeviceOptionSuffix(evaluation: PhysicalDeviceEvalu
         first.direction === 'input'
           ? t('physicalDeviceUsage.directionInput', 'Input')
           : t('physicalDeviceUsage.directionOutput', 'Output');
-      return ` · 🟠 [${t('physicalDeviceUsage.activeOppositeBy', 'Active ({{direction}}) by {{owner}}', {
+      return `${mapHint} · 🟠 [${t('physicalDeviceUsage.activeOppositeBy', 'Active ({{direction}}) by {{owner}}', {
         direction: dirLabel,
         owner: first.ownerName,
       })}]`;
@@ -253,7 +291,7 @@ export function formatPhysicalDeviceOptionSuffix(evaluation: PhysicalDeviceEvalu
     case 'assigned_stopped': {
       const first = evaluation.stoppedMatches[0];
       const extra = evaluation.stoppedMatches.length > 1 ? ` (+${evaluation.stoppedMatches.length - 1})` : '';
-      return ` · 🟡 [${t('physicalDeviceUsage.assignedStoppedBy', 'Assigned (stopped): {{owner}}', {
+      return `${mapHint} · 🟡 [${t('physicalDeviceUsage.assignedStoppedBy', 'Assigned (stopped): {{owner}}', {
         owner: `${first.ownerName}${extra}`,
       })}]`;
     }

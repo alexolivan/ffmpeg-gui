@@ -9,17 +9,32 @@ export interface DecklinkActiveProcess {
   direction: 'input' | 'output';
 }
 
+export interface DecklinkProfileOption {
+  profile_id: number;
+  code: string;
+  duplex_mode: string;
+  is_active: boolean;
+}
+
 export interface DecklinkSubDevice {
   index: number;
   display_name: string;
   model_name: string;
   persistent_id: number;
   topological_id: number;
+  device_group_id?: number;
+  card_group_id?: number | string;
   sub_device_index: number;
   num_sub_devices: number;
   profile_id: number;
+  profile_code?: string;
+  available_profiles?: DecklinkProfileOption[];
   duplex_mode: string;
+  is_inactive?: boolean;
   supports_full_duplex: boolean;
+  supports_capture?: boolean;
+  supports_playback?: boolean;
+  connector_mapping?: string;
   supports_internal_keying: boolean;
   video_input_connections: number;
   video_output_connections: number;
@@ -37,6 +52,7 @@ export interface DecklinkSystemStatus {
   helper_path: string | null;
   helper_version: string | null;
   helper_available: boolean;
+  helper_supports_profiles?: boolean;
   firmware: {
     available: boolean;
     needs_update: boolean;
@@ -46,6 +62,27 @@ export interface DecklinkSystemStatus {
   devices: DecklinkSubDevice[];
   device_count: number;
   system_status: 'READY' | 'WARNING' | 'SETUP_REQUIRED';
+}
+
+function getProfileDisplayLabel(
+  code: string | undefined,
+  duplexMode: string | undefined,
+  t: (key: string, defaultVal: string) => string
+): string {
+  switch ((code || '').toLowerCase()) {
+    case '1dfd':
+      return t('settings.decklink.profile1dfd', '1 × Full Duplex (Paired RX + TX SDI Connectors)');
+    case '2dhd':
+      return t('settings.decklink.profile2dhd', '2 × Half Duplex (2 Independent SDI Channels)');
+    case '2dfd':
+      return t('settings.decklink.profile2dfd', '2 × Full Duplex (Paired RX + TX Links)');
+    case '4dhd':
+      return t('settings.decklink.profile4dhd', '4 × Half Duplex (4 Independent SDI Channels)');
+    case '1dhd':
+      return t('settings.decklink.profile1dhd', '1 × Half Duplex');
+    default:
+      return `${code ? `${code.toUpperCase()} · ` : ''}${(duplexMode || 'unknown').toUpperCase()}`;
+  }
 }
 
 export interface PhysicalDecklinkCard {
@@ -73,6 +110,7 @@ export const DecklinkSettingsCard: React.FC<{
   
   // Configuration Modal state
   const [configuringDevice, setConfiguringDevice] = useState<DecklinkSubDevice | null>(null);
+  const [configProfile, setConfigProfile] = useState<string>('');
   const [configDuplex, setConfigDuplex] = useState<string>('half');
   const [configVideoInputConn, setConfigVideoInputConn] = useState<string>('auto');
   const [configDefaultMode, setConfigDefaultMode] = useState<number>(0);
@@ -146,7 +184,10 @@ export const DecklinkSettingsCard: React.FC<{
 
   const handleOpenConfig = (device: DecklinkSubDevice) => {
     setConfiguringDevice(device);
-    setConfigDuplex(device.duplex_mode || 'half');
+    const activeProfileCode =
+      device.available_profiles?.find((p) => p.is_active)?.code || device.profile_code || '';
+    setConfigProfile(activeProfileCode);
+    setConfigDuplex(device.duplex_mode === 'full' ? 'full' : 'half');
     setConfigVideoInputConn(device.current_video_input_connection || 'auto');
     setConfigDefaultMode(0);
     setConfigError(null);
@@ -162,10 +203,14 @@ export const DecklinkSettingsCard: React.FC<{
     setConfigSuccess(null);
 
     try {
-      const payload: any = {
-        duplex: configDuplex,
+      const payload: Record<string, string | number | undefined> = {
         default_mode: configDefaultMode || undefined,
       };
+      if (configuringDevice.available_profiles && configuringDevice.available_profiles.length > 0 && configProfile) {
+        payload.profile = configProfile;
+      } else if (configuringDevice.num_sub_devices > 1 || configuringDevice.supports_full_duplex) {
+        payload.duplex = configDuplex;
+      }
       if (configVideoInputConn && configVideoInputConn !== 'auto') {
         payload.video_input_connection = configVideoInputConn;
       }
@@ -177,7 +222,7 @@ export const DecklinkSettingsCard: React.FC<{
       });
 
       const data = await res.json();
-      if (res.ok) {
+      if (res.ok && data.success !== false) {
         setConfigSuccess(t('settings.decklink.configAppliedSuccess', 'Configuration applied successfully'));
         await fetchStatus();
         setTimeout(() => {
@@ -226,8 +271,12 @@ export const DecklinkSettingsCard: React.FC<{
 
     const map = new Map<string, PhysicalDecklinkCard>();
     status.devices.forEach((dev) => {
-      const cardKey = dev.topological_id
-        ? `topo_${dev.topological_id}`
+      const cardKey = dev.card_group_id
+        ? String(dev.card_group_id)
+        : dev.device_group_id && dev.device_group_id > 0
+        ? `grp_${dev.device_group_id}`
+        : dev.topological_id > 255
+        ? `topo_${Math.floor(dev.topological_id / 256)}`
         : dev.model_name || dev.display_name || `card_${dev.index}`;
 
       if (!map.has(cardKey)) {
@@ -457,6 +506,7 @@ export const DecklinkSettingsCard: React.FC<{
                 {currentChannels.map((dev, idx) => {
                   const isActive = idx === selectedChannelIdx;
                   const isLocked = dev.signal_locked;
+                  const isInactiveChannel = Boolean(dev.is_inactive || dev.duplex_mode === 'inactive');
                   return (
                     <button
                       key={dev.persistent_id || idx}
@@ -464,12 +514,17 @@ export const DecklinkSettingsCard: React.FC<{
                       className={`px-3 py-1 rounded-xl text-xs font-mono font-bold transition-all flex items-center gap-1.5 cursor-pointer shrink-0 border ${
                         isActive
                           ? 'bg-brand-lime text-black border-brand-lime shadow-md scale-105'
+                          : isInactiveChannel
+                          ? 'bg-[var(--input-bg)]/50 hover:bg-[var(--bg-card)] text-text-secondary/70 border-dashed border-[var(--glass-border)]'
                           : 'bg-[var(--input-bg)] hover:bg-[var(--bg-card)] text-text-secondary hover:text-[var(--text-primary)] border-[var(--glass-border)]'
                       }`}
+                      title={dev.connector_mapping || undefined}
                     >
-                      <span className="text-[9px]">{isLocked ? '🟢' : '⚫'}</span>
+                      <span className="text-[9px]">{isInactiveChannel ? '⛔' : isLocked ? '🟢' : '⚫'}</span>
                       <span>{t('settings.decklink.channelLabel', 'Channel')} #{dev.sub_device_index + 1}</span>
-                      <span className="text-[9px] opacity-75">({dev.duplex_mode.toUpperCase()})</span>
+                      <span className="text-[9px] opacity-75">
+                        ({isInactiveChannel ? t('settings.decklink.inactiveShort', 'INACTIVE') : dev.duplex_mode.toUpperCase()})
+                      </span>
                     </button>
                   );
                 })}
@@ -487,8 +542,21 @@ export const DecklinkSettingsCard: React.FC<{
           {/* Carousel Layout: Lateral Controls & Compact Central Card */}
           {activeChannel && (() => {
             const isLocked = activeChannel.signal_locked;
-            const isOutput = activeChannel.video_output_connections > 0 && activeChannel.video_input_connections === 0;
+            const isInactiveChannel = Boolean(activeChannel.is_inactive || activeChannel.duplex_mode === 'inactive');
+            const isOutput = !isInactiveChannel && activeChannel.video_output_connections > 0 && activeChannel.video_input_connections === 0;
             const hasActiveProcesses = activeChannel.active_processes && activeChannel.active_processes.length > 0;
+            const ioCapabilitiesText = isInactiveChannel
+              ? t('settings.decklink.ioInactive', 'Inactive (Unmapped)')
+              : [
+                  activeChannel.supports_capture ?? activeChannel.video_input_connections > 0
+                    ? t('settings.decklink.ioCapture', 'Capture (RX)')
+                    : null,
+                  activeChannel.supports_playback ?? activeChannel.video_output_connections > 0
+                    ? t('settings.decklink.ioPlayout', 'Playout (TX)')
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' / ') || 'General SDI/HDMI';
 
             const cleanMode = (activeChannel.detected_mode || '').trim();
             const hasValidMode = cleanMode && !cleanMode.toLowerCase().includes('unknown') && !cleanMode.toLowerCase().includes('auto');
@@ -530,10 +598,15 @@ export const DecklinkSettingsCard: React.FC<{
                   {/* Card Header: Channel title, Duplex subtitle & Configure action */}
                   <div className="flex items-center justify-between pb-2.5 border-b border-[var(--glass-border)] gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="text-xl shrink-0">{isOutput ? '🔵' : isLocked ? '🟢' : '⚫'}</span>
+                      <span className="text-xl shrink-0">{isInactiveChannel ? '⛔' : isOutput ? '🔵' : isLocked ? '🟢' : '⚫'}</span>
                       <div className="min-w-0">
-                        <h4 className="text-sm md:text-base font-mono font-bold text-[var(--text-primary)] leading-tight">
-                          {t('settings.decklink.channelLabel', 'Channel')} #{activeChannel.sub_device_index + 1} of {activeChannel.num_sub_devices}
+                        <h4 className="text-sm md:text-base font-mono font-bold text-[var(--text-primary)] leading-tight flex flex-wrap items-center gap-2">
+                          <span>{activeChannel.display_name || `${t('settings.decklink.channelLabel', 'Channel')} #${activeChannel.sub_device_index + 1}`}</span>
+                          {activeChannel.profile_code && (
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-brand-lime font-mono">
+                              {activeChannel.profile_code}
+                            </span>
+                          )}
                         </h4>
                         <p className="text-[11px] text-text-secondary font-mono truncate" title={duplexSubtitle}>
                           {duplexSubtitle}
@@ -552,6 +625,15 @@ export const DecklinkSettingsCard: React.FC<{
                       </button>
                     )}
                   </div>
+
+                  {isInactiveChannel && (
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)] flex items-start gap-2">
+                      <span className="shrink-0">ℹ️</span>
+                      <span className="text-[var(--text-secondary)] leading-relaxed">
+                        {t('settings.decklink.inactiveChannelHint', 'This logical sub-device is inactive because its paired port is currently operating in Full Duplex mode. Click "Configure Port" and switch the pair profile to Half Duplex to activate independent SDI ports.')}
+                      </span>
+                    </div>
+                  )}
 
                   {/* Card Body: 2 Wide Columns */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -591,15 +673,23 @@ export const DecklinkSettingsCard: React.FC<{
                         </span>
                       </div>
 
+                      {activeChannel.connector_mapping && (
+                        <div className="flex items-center gap-2 py-0.5">
+                          <span className="text-text-secondary font-bold shrink-0 text-[11px]">
+                            {t('settings.decklink.connectorMapLabel', 'Connector Map')}:
+                          </span>
+                          <span className="font-bold text-xs text-brand-lime">
+                            {activeChannel.connector_mapping}
+                          </span>
+                        </div>
+                      )}
+
                       <div className="flex items-center gap-2 py-0.5">
                         <span className="text-text-secondary font-bold shrink-0 text-[11px]">
                           {t('settings.decklink.connectionsLabel', 'Connections')}:
                         </span>
                         <span className="font-bold text-xs text-[var(--text-primary)]">
-                          {[
-                            activeChannel.video_input_connections > 0 ? 'Video Input' : null,
-                            activeChannel.video_output_connections > 0 ? 'Video Output' : null,
-                          ].filter(Boolean).join(' / ') || 'General SDI/HDMI'}
+                          {ioCapabilitiesText}
                         </span>
                       </div>
 
@@ -725,9 +815,45 @@ export const DecklinkSettingsCard: React.FC<{
                 </div>
               )}
 
-              {/* Duplex Mode Selector (for dense multi-subdevice cards) */}
-              {(configuringDevice.num_sub_devices > 1 || configuringDevice.supports_full_duplex) && (
+              {/* Profile / Duplex Mode Selector (for dense multi-subdevice cards) */}
+              {configuringDevice.available_profiles && configuringDevice.available_profiles.length > 0 ? (
                 <div>
+                  <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">
+                    {t('settings.decklink.hardwareProfileLabel', 'Hardware Profile (Paired SDI Connectors)')}
+                  </label>
+                  <select
+                    value={configProfile}
+                    onChange={(e) => setConfigProfile(e.target.value)}
+                    className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)] rounded-xl p-2.5 font-bold focus:border-brand-lime outline-none cursor-pointer"
+                  >
+                    {configuringDevice.available_profiles.map((prof) => (
+                      <option key={prof.profile_id} value={prof.code || String(prof.profile_id)}>
+                        {getProfileDisplayLabel(prof.code, prof.duplex_mode, t)}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[10px] text-text-secondary mt-1">
+                    {t('settings.decklink.duplexHint', 'On dense cards like DeckLink Duo 2 / Quad 2, Half Duplex allows treating each BNC as an independent capture/playback stream.')}
+                  </p>
+                </div>
+              ) : (configuringDevice.num_sub_devices > 1 || configuringDevice.supports_full_duplex) ? (
+                <div className="space-y-2">
+                  {status?.helper_supports_profiles === false && configuringDevice.num_sub_devices > 1 && (
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-secondary)] flex items-center justify-between gap-2">
+                      <span>
+                        ⚠️ {t('settings.decklink.helperUpgradeNotice', 'Recompile DeckLink Tools in Forge to enable IDeckLinkProfileManager pair switching on Duo 2 / Quad 2 cards.')}
+                      </span>
+                      {onNavigateToForge && (
+                        <button
+                          type="button"
+                          onClick={onNavigateToForge}
+                          className="px-2 py-0.5 rounded bg-brand-orange text-black font-black text-[9px] shrink-0 cursor-pointer"
+                        >
+                          {t('forge.mainTitle', 'FORGE')}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">
                     {t('settings.decklink.duplexModeLabel', 'Duplex Mode (Connector Mapping)')}
                   </label>
@@ -740,13 +866,12 @@ export const DecklinkSettingsCard: React.FC<{
                     {configuringDevice.supports_full_duplex && (
                       <option value="full">{t('settings.decklink.duplexFull', 'Full Duplex (Paired Bidirectional In/Out Link)')}</option>
                     )}
-                    <option value="inactive">{t('settings.decklink.duplexInactive', 'Inactive (Disabled / Low Power)')}</option>
                   </select>
                   <p className="text-[10px] text-text-secondary mt-1">
                     {t('settings.decklink.duplexHint', 'On dense cards like DeckLink Duo 2 / Quad 2, Half Duplex allows treating each BNC as an independent capture/playback stream.')}
                   </p>
                 </div>
-              )}
+              ) : null}
 
               {/* Action Buttons */}
               <div className="flex items-center justify-end gap-3 pt-2 border-t border-[var(--glass-border)]">

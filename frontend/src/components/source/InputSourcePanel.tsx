@@ -7,6 +7,7 @@ import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings
 import {
   evaluatePhysicalDeviceUsage,
   formatPhysicalDeviceOptionSuffix,
+  type DecklinkDeviceCapability,
 } from '../../utils/physicalDeviceUsage';
 import { MediaLibraryIcon, PlayIcon } from '../Icons';
 import { MediaPickerModal } from '../modals/MediaPickerModal';
@@ -143,6 +144,7 @@ const ALL_SOURCE_TYPES = [
 
 const deviceCache: {
   decklinkDevices: string[] | null;
+  decklinkDeviceDetails: Record<string, DecklinkDeviceCapability>;
   decklinkFormats: Record<string, any[]>;
   v4l2Devices: any[] | null;
   v4l2Formats: Record<string, any[]>;
@@ -150,6 +152,7 @@ const deviceCache: {
   alsaHierarchicalCards: any[] | null;
 } = {
   decklinkDevices: null,
+  decklinkDeviceDetails: {},
   decklinkFormats: {},
   v4l2Devices: null,
   v4l2Formats: {},
@@ -204,9 +207,17 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const [loadingV4l2Devices, setLoadingV4l2Devices] = React.useState(false);
   const [v4l2Formats, setV4l2Formats] = React.useState<any[]>([]);
   const [loadingV4l2Formats, setLoadingV4l2Formats] = React.useState(false);
+  const [decklinkDeviceDetails, setDecklinkDeviceDetails] = React.useState<Record<string, DecklinkDeviceCapability>>(
+    deviceCache.decklinkDeviceDetails || {}
+  );
 
   const physicalBindings = usePhysicalDeviceBindings(
     config.type === 'decklink' || config.type === 'v4l2'
+  );
+
+  const selectedDecklinkCapability = React.useMemo(
+    () => (config.type === 'decklink' && config.device ? decklinkDeviceDetails[config.device] || null : null),
+    [config.type, config.device, decklinkDeviceDetails]
   );
 
   const selectedDecklinkEvaluation = React.useMemo(
@@ -218,10 +229,11 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             config.device,
             'input',
             currentProcessId,
-            isTask
+            isTask,
+            selectedDecklinkCapability
           )
         : null,
-    [physicalBindings, config.type, config.device, currentProcessId, isTask]
+    [physicalBindings, config.type, config.device, currentProcessId, isTask, selectedDecklinkCapability]
   );
 
   const selectedV4l2Evaluation = React.useMemo(
@@ -370,6 +382,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
 
     if (deviceCache.decklinkDevices !== null) {
       setDevices(deviceCache.decklinkDevices);
+      setDecklinkDeviceDetails(deviceCache.decklinkDeviceDetails || {});
       if (deviceCache.decklinkDevices.length > 0) {
         const found = deviceCache.decklinkDevices.includes(config.device || '');
         if (!found && config.device) {
@@ -386,9 +399,12 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         if (!res.ok) throw new Error("Failed to fetch");
         const data = await res.json();
         const inputs = data.inputs || [];
+        const details = data.device_details || {};
         deviceCache.decklinkDevices = inputs;
+        deviceCache.decklinkDeviceDetails = details;
         if (active) {
           setDevices(inputs);
+          setDecklinkDeviceDetails(details);
           if (inputs.length > 0) {
             const found = inputs.includes(config.device || '');
             if (!found && config.device) {
@@ -3657,17 +3673,19 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       options={[
                         { value: '', label: t('sources.selectDevice') },
                         ...devices.map(d => {
+                          const cap = decklinkDeviceDetails[d] || null;
                           const evalRes = evaluatePhysicalDeviceUsage(
                             physicalBindings,
                             'decklink',
                             d,
                             'input',
                             currentProcessId,
-                            isTask
+                            isTask,
+                            cap
                           );
                           return {
                             value: d,
-                            label: `${d}${formatPhysicalDeviceOptionSuffix(evalRes, t)}`,
+                            label: `${d}${formatPhysicalDeviceOptionSuffix(evalRes, t, cap)}`,
                           };
                         }),
                         { value: '__manual__', label: t('sources.manualInput') },
@@ -3703,6 +3721,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   evaluation={selectedDecklinkEvaluation}
                   deviceLabel={config.device || ''}
                   currentDirection="input"
+                  capability={selectedDecklinkCapability}
                 />
               </div>
             )}
