@@ -2,6 +2,12 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SystemCapabilities } from '../codec/codecRegistry';
 import { SearchableSelect, type SelectOption } from '../common/SearchableSelect';
+import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
+import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
+import {
+  evaluatePhysicalDeviceUsage,
+  formatPhysicalDeviceOptionSuffix,
+} from '../../utils/physicalDeviceUsage';
 import { MediaLibraryIcon, PlayIcon } from '../Icons';
 import { MediaPickerModal } from '../modals/MediaPickerModal';
 import { MediaPreviewModal } from '../modals/MediaPreviewModal';
@@ -103,6 +109,7 @@ interface InputSourcePanelProps {
   ffmpegBuildId?: number | null;
   idPrefix?: string;
   storages?: any[];
+  currentProcessId?: number | string | null;
   isTask?: boolean;
   scheduleType?: string;
   scheduleCron?: string;
@@ -161,6 +168,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   ffmpegBuildId,
   idPrefix = 'input',
   storages = [],
+  currentProcessId = null,
   isTask = false,
   scheduleType = 'manual',
   scheduleCron = '',
@@ -196,6 +204,40 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const [loadingV4l2Devices, setLoadingV4l2Devices] = React.useState(false);
   const [v4l2Formats, setV4l2Formats] = React.useState<any[]>([]);
   const [loadingV4l2Formats, setLoadingV4l2Formats] = React.useState(false);
+
+  const physicalBindings = usePhysicalDeviceBindings(
+    config.type === 'decklink' || config.type === 'v4l2'
+  );
+
+  const selectedDecklinkEvaluation = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'decklink',
+            config.device,
+            'input',
+            currentProcessId,
+            isTask
+          )
+        : null,
+    [physicalBindings, config.type, config.device, currentProcessId, isTask]
+  );
+
+  const selectedV4l2Evaluation = React.useMemo(
+    () =>
+      config.type === 'v4l2'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'v4l2',
+            config.device,
+            'input',
+            currentProcessId,
+            isTask
+          )
+        : null,
+    [physicalBindings, config.type, config.device, currentProcessId, isTask]
+  );
   const [manualV4l2Mode, setManualV4l2Mode] = React.useState(false);
 
   // ALSA State
@@ -3614,7 +3656,20 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       }}
                       options={[
                         { value: '', label: t('sources.selectDevice') },
-                        ...devices.map(d => ({ value: d, label: d })),
+                        ...devices.map(d => {
+                          const evalRes = evaluatePhysicalDeviceUsage(
+                            physicalBindings,
+                            'decklink',
+                            d,
+                            'input',
+                            currentProcessId,
+                            isTask
+                          );
+                          return {
+                            value: d,
+                            label: `${d}${formatPhysicalDeviceOptionSuffix(evalRes, t)}`,
+                          };
+                        }),
                         { value: '__manual__', label: t('sources.manualInput') },
                       ]}
                     />
@@ -3644,6 +3699,11 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                     </div>
                   )}
                 </div>
+                <PhysicalDeviceUsageBanner
+                  evaluation={selectedDecklinkEvaluation}
+                  deviceLabel={config.device || ''}
+                  currentDirection="input"
+                />
               </div>
             )}
           </div>
@@ -4075,10 +4135,20 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       }}
                       options={[
                         { value: '', label: t('sources.selectV4l2') },
-                        ...v4l2Devices.map(d => ({
-                          value: d.device,
-                          label: `${d.name} (${d.device})`,
-                        })),
+                        ...v4l2Devices.map(d => {
+                          const evalRes = evaluatePhysicalDeviceUsage(
+                            physicalBindings,
+                            'v4l2',
+                            d.device,
+                            'input',
+                            currentProcessId,
+                            isTask
+                          );
+                          return {
+                            value: d.device,
+                            label: `${d.name} (${d.device})${formatPhysicalDeviceOptionSuffix(evalRes, t)}`,
+                          };
+                        }),
                         { value: '__manual__', label: t('sources.manualInput') },
                       ]}
                     />
@@ -4106,6 +4176,11 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                     </div>
                   )}
                 </div>
+                <PhysicalDeviceUsageBanner
+                  evaluation={selectedV4l2Evaluation}
+                  deviceLabel={config.device || ''}
+                  currentDirection="input"
+                />
               </div>
             )}
           </div>

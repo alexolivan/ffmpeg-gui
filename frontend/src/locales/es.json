@@ -652,10 +652,6 @@
       "slaveEndpoint": "SALIDA ESCLAVA",
       "noMatrixControls": "Sin controles de matriz disponibles para este nodo",
       "advisorTitle": "Diagnóstico de Hardware y Kernel",
-      "iommuHazardTitle": "Riesgo de Conflicto DMA Intel VT-d (IOMMU)",
-      "iommuHazardDesc": "Intel VT-d opera en modo estricto de traducción con una tarjeta AudioScience. El IOMMU puede bloquear lecturas DMA ('PTE Read access is not set') provocando cuelgues del DSP (HPI error 207 / 105).",
-      "iommuFixAction": "Solución recomendada: Añade a /etc/default/grub (GRUB_CMDLINE_LINUX_DEFAULT):",
-      "iommuBiosAlternative": "Alternativa: Si este equipo no ejecuta máquinas virtuales y la BIOS lo permite, otra opción es deshabilitar Intel VT-d directamente en la BIOS.",
       "slotsAdvisorTitle": "Persistencia del Orden de Tarjetas de Sonido",
       "slotsAdvisorDesc": "Se han detectado varias tarjetas de sonido sin orden fijo en modprobe. Los índices (hw:0, hw:1) pueden alternarse en cada reinicio.",
       "slotsMismatchDesc": "El hardware ALSA detectado difiere de los slots fijados en /etc/modprobe.d/. Actualiza /etc/modprobe.d/alsa-base.conf para fijar todas las tarjetas.",
@@ -671,7 +667,7 @@
       "recheckAdvisor": "Volver a comprobar la configuración de kernel y modprobe",
       "slotsConflictTitle": "Directiva de modprobe en conflicto detectada",
       "slotsConflictDesc": "Un archivo heredado (/etc/modprobe.d/snd-aloop.conf) define index=-2 junto con slots explícitos. Elimínalo para resolver el conflicto:",
-      "rebootNotice": "Nota: Los parámetros de arranque del kernel (GRUB) y la asignación de slots en modprobe surten efecto tras reiniciar el equipo."
+      "rebootNotice": "Nota: La asignación de slots de sonido en modprobe surte efecto tras reiniciar el equipo."
     },
     "watchdog": {
       "title": "WATCHDOG Y TIEMPOS DE ARRANQUE",
@@ -1317,8 +1313,6 @@
     "activeProtectionEngaged": "Protección térmica activa activada: nuevas tareas programadas y compilaciones pausadas.",
     "systemUptime": "Tiempo Activo (Sistema)",
     "serviceUptime": "Tiempo Activo (ffmpeg-gui)",
-    "iommuHazardBadge": "Riesgo DMA VT-d / IOMMU",
-    "iommuHazardTooltip": "Intel VT-d está activo en modo estricto con hardware AudioScience. Riesgo de fallo DMA y bloqueo del DSP.",
     "slotsUnpinnedBadge": "Slots ALSA sin fijar",
     "slotsUnpinnedTooltip": "Múltiples tarjetas de sonido detectadas sin asignación fija en modprobe.",
     "slotsMismatchBadge": "Slots ALSA desactualizados",
@@ -2659,5 +2653,22 @@
     "prevPage": "Página anterior",
     "nextPage": "Página siguiente",
     "lastPage": "Última página"
+  },
+  "physicalDeviceUsage": {
+    "available": "Disponible",
+    "inUseCurrent": "En uso (este proceso)",
+    "inUseBy": "En uso por {{owner}}",
+    "activeOppositeBy": "Activo ({{direction}}) por {{owner}}",
+    "assignedStoppedBy": "Asignado (detenido): {{owner}}",
+    "directionInput": "Entrada",
+    "directionOutput": "Salida",
+    "ownerService": "Servicio",
+    "ownerTask": "Tarea",
+    "runningSameTitle": "Dispositivo físico actualmente en uso",
+    "runningSameDesc": "\"{{device}}\" está siendo utilizado activamente como {{direction}} por {{owners}}. Puedes guardar esta configuración, pero ejecutar ambos a la vez fallará en el driver.",
+    "runningOppositeTitle": "Dispositivo activo en dirección opuesta (revisar Half/Full-Duplex)",
+    "runningOppositeDesc": "\"{{device}}\" está siendo utilizado activamente por {{owners}}. La captura y salida simultánea solo funcionará si este subdispositivo soporta y está en modo full-duplex.",
+    "assignedStoppedTitle": "Dispositivo también configurado en otro proceso inactivo",
+    "assignedStoppedDesc": "\"{{device}}\" está configurado en entradas detenidas o programadas: {{owners}}. Asegúrate de no ejecutarlos al mismo tiempo."
   }
 }

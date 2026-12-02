@@ -10,6 +10,12 @@ import { HlsVariantsForm, type HlsVariant } from './HlsVariantsForm';
 import { ShieldIcon } from '../Icons';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { SearchableSelect, type SelectOption } from '../common/SearchableSelect';
+import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
+import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
+import {
+  evaluatePhysicalDeviceUsage,
+  formatPhysicalDeviceOptionSuffix,
+} from '../../utils/physicalDeviceUsage';
 import { MediaLibraryIcon } from '../Icons';
 import { MediaPickerModal } from '../modals/MediaPickerModal';
 import {
@@ -462,6 +468,21 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   // Resource collision locks tracking
   const { resourceLocks: localResourceLocks } = useTelemetry();
   const [remoteResourceLocks, setRemoteResourceLocks] = React.useState<any[]>([]);
+  const physicalBindings = usePhysicalDeviceBindings(config.type === 'decklink');
+  const selectedDecklinkEvaluation = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'decklink',
+            config.device,
+            'output',
+            currentProcessId,
+            isTask
+          )
+        : null,
+    [physicalBindings, config.type, config.device, currentProcessId, isTask]
+  );
 
   React.useEffect(() => {
     if (!config.peer_node_id) {
@@ -2813,7 +2834,20 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       }}
                       options={[
                         { value: '', label: t('sources.selectDevice') },
-                        ...devices.map(d => ({ value: d, label: d })),
+                        ...devices.map(d => {
+                          const evalRes = evaluatePhysicalDeviceUsage(
+                            physicalBindings,
+                            'decklink',
+                            d,
+                            'output',
+                            currentProcessId,
+                            isTask
+                          );
+                          return {
+                            value: d,
+                            label: `${d}${formatPhysicalDeviceOptionSuffix(evalRes, t)}`,
+                          };
+                        }),
                         { value: '__manual__', label: t('sources.manualInput') },
                       ]}
                     />
@@ -2848,6 +2882,11 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                 {validationErrors?.device && (
                   <span className="text-[10px] text-red-400 block mt-1">{validationErrors.device}</span>
                 )}
+                <PhysicalDeviceUsageBanner
+                  evaluation={selectedDecklinkEvaluation}
+                  deviceLabel={config.device || ''}
+                  currentDirection="output"
+                />
               </div>
             )}
           </div>

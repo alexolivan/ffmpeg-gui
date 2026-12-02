@@ -658,21 +658,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div><span className="text-text-secondary">Cards:</span> {value.cards.join(', ')}</div>
                     {(() => {
                       const alsaAdvisor = systemTelemetry.alsa_advisor || value.advisor;
-                      const hasIommuHazard = alsaAdvisor?.has_audioscience && alsaAdvisor?.iommu_hazard;
                       const hasUnpinnedSlots = Boolean(alsaAdvisor?.slots_unpinned);
                       const hasSlotsMismatch = Boolean(alsaAdvisor?.slots_mismatch);
                       const hasSlotsConflict = Boolean(alsaAdvisor?.slots_conflict);
-                      if (!hasIommuHazard && !hasUnpinnedSlots && !hasSlotsMismatch && !hasSlotsConflict) return null;
+                      if (!hasUnpinnedSlots && !hasSlotsMismatch && !hasSlotsConflict) return null;
                       return (
                         <div className="flex flex-wrap gap-1.5 pt-1">
-                          {hasIommuHazard && (
-                            <span 
-                              title={t('dashboard.iommuHazardTooltip', 'Intel VT-d is active in strict mode with AudioScience hardware. Risk of DMA timeout and DSP crash.')}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                            >
-                              ⚠️ {t('dashboard.iommuHazardBadge', 'VT-d / IOMMU DMA Hazard')}
-                            </span>
-                          )}
                           {hasUnpinnedSlots && (
                             <span 
                               title={t('dashboard.slotsUnpinnedTooltip', 'Multiple soundcards detected without permanent modprobe slot assignment.')}

@@ -163,8 +163,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const hasLcdHardware = capabilities ? !!(
     capabilities?.lcd?.available ||
-    systemTelemetry?.lcd?.connected ||
-    settings?.lcd_enabled
+    systemTelemetry?.lcd?.connected
   ) : true;
 
   useEffect(() => {

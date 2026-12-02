@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.85.6] - 2026-12-02
+
+### Added
+- **Persistent Sidebar Node Identity (`Sidebar.tsx`, `AuthenticatedDashboard.tsx`)**:
+  - Displayed the active node identifiers (`lcd_alias` and optional `node_name` subtitle, with tooltip on hover and compact collapsed view) permanently beneath the brand logo in `Sidebar.tsx` so operators working across multiple browser tabs always see which host they are managing.
+- **Physical Video I/O Usage Advisories (`physicalDeviceUsage.ts`, `usePhysicalDeviceBindings.ts`, `PhysicalDeviceUsageBanner.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `ProcessConfigForm.tsx`)**:
+  - Added non-blocking status indicators (`🟢 Available`, `🔴 In use`, `🟠 Active opposite direction`, `🟡 Assigned (stopped)`) in DeckLink (input & output) and V4L2 (`/dev/video*`) device selectors plus contextual warning banners listing the conflicting active/stopped services or scheduled tasks without preventing configuration edits or saves.
+
+### Changed
+- **Non-Destructive LCD Auto-Disable on Hardware Removal (`main.py`, `SettingsView.tsx`)**:
+  - Updated startup reconciliation (`_reconcile_lcd_on_startup`) to automatically set `lcd_enabled = False` while preserving port, alias, model, brightness, dimming, and LED profiles whenever an enabled host boots without any Crystalfontz USB/serial device attached.
+  - Updated `SettingsView.tsx` so the Settings -> LCD tab hides when no LCD hardware is detected/connected and reappears automatically if hardware is reattached.
+- **ALSA Diagnostics Cleanup (`alsa_manager.py`, `AlsaAudioSettingsCard.tsx`, `DashboardView.tsx`, `README.md`, `INSTALL.md`, `en/es/ca` locales)**:
+  - Removed the prescriptive Intel VT-d / `intel_iommu=pt iommu=pt` GRUB recommendation and badge from `AlsaManager.get_alsa_advisor_diagnostics()`, Dashboard, Settings, and documentation to avoid forcing DMAR behavior changes that can break legacy PCIe cards (e.g., Intensity Pro), keeping deterministic ALSA slot persistence and hardware-drift diagnostics intact.
+
 ## [2.85.5] - 2026-12-02
 
 ### Fixed
