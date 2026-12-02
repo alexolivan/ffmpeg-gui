@@ -2232,14 +2232,16 @@
       "filterPendingOnly": "Només pendents",
       "addAllPending": "Afegir pendents ({{count}})",
       "cardAllPending": "Tots amb Reinici Pendent",
-      "cronPlaceholder": "ex. 0 4 * * * (04:00 UTC diari)",
-      "cronDefaultHint": "Per defecte: 0 4 * * * (04:00 UTC diari)"
+      "cronPlaceholder": "ex. 0 4 * * * (04:00 hora local del servidor)",
+      "cronDefaultHint": "Per defecte: 0 4 * * * (04:00 hora local del servidor)"
     },
     "triggerMechanism": "Mecanisme d'Activació",
     "recurringCronOption": "Recurrent (Programació Cron)",
     "oneShotOption": "Una sola vegada (Data i Hora)",
     "manualOption": "Només Activació Manual (Sota Demanda)",
-    "cronUtcHint": "Les programacions Cron utilitzen format 24h UTC.",
+    "cronUtcHint": "Les programacions Cron utilitzen l'hora local 24h del servidor (amb canvi horari DST).",
+    "cronPreviewNext": "Pròxima execució: {{datetime}} ({{tz}})",
+    "cronPreviewInvalid": "Expressió Cron no vàlida",
     "invalidScheduleDateTime": "Introdueix una data vàlida (any 2024–2099) i hora en format 24h.",
     "forgeBuild": {
       "badge": "COMPILACIÓ FORGE",
@@ -2258,7 +2260,7 @@
       "resourcesTitle": "Límit de Recursos i Opcions de Compilació",
       "cardTargetLabel": "Perfils Forge:",
       "cardProfilesCount": "{{count}} perfil(s)",
-      "cronHintUtc": "Per defecte: 0 3 * * * (03:00 UTC diari)"
+      "cronHintUtc": "Per defecte: 0 3 * * * (03:00 hora local del servidor)"
     },
     "serviceOrchestrator": {
       "taskTypeName": "Orquestrador de Serveis (Start / Stop / Restart)",

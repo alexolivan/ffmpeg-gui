@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { EngineLogo } from '../common/EngineLogo';
 import { SearchableSelect } from '../common/SearchableSelect';
 import { DateTime24hPicker } from '../common/DateTime24hPicker';
+import { CronPreviewHint } from '../common/CronPreviewHint';
 import type { BuildProfile } from '../BuildProfileCard';
 import { getDefaultCompileJobs, getNextNightlyDatetimeLocal } from '../../utils/forgeBuildHelpers';
 import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../../utils/dateTimeFormat';
@@ -467,9 +468,10 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
                 placeholder="0 3 * * *"
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-xs font-mono text-brand-lime focus:border-brand-lime outline-none"
               />
-              <span className="text-[10px] text-[var(--text-secondary)]">
-                {t('tasks.forgeBuild.cronHintUtc', 'Default: 0 3 * * * (03:00 UTC daily)')}
+              <span className="text-[10px] text-[var(--text-secondary)] block">
+                {t('tasks.forgeBuild.cronHintUtc', 'Default: 0 3 * * * (03:00 server local time)')}
               </span>
+              <CronPreviewHint API={API} cronExpression={scheduleCron} />
             </div>
           )}
 

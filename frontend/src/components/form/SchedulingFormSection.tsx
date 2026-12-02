@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { DateTime24hPicker } from '../common/DateTime24hPicker';
+import { CronPreviewHint } from '../common/CronPreviewHint';
 
 interface SchedulingFormSectionProps {
   is_active?: boolean;
@@ -103,8 +104,9 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
               onChange={e => onChange({ schedule_cron: e.target.value })}
             />
             <span className="text-[10px] text-[var(--text-secondary)] block">
-              {t('tasks.cronUtcHint', 'Cron schedules run in UTC 24h time.')}
+              {t('tasks.cronUtcHint', 'Cron schedules follow server local 24h time (DST-aware).')}
             </span>
+            <CronPreviewHint cronExpression={schedule_cron} />
           </div>
         )}
 

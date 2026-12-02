@@ -610,6 +610,8 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
     # 7. Scheduled Tasks
     if path == "/tasks" and method == "GET":
         return None  # Filtered & redacted inside route handler
+    if path == "/tasks/cron-preview" and method == "GET":
+        return None if ctx.has_any_process_level(db, "monitor") else "Task 'monitor' permission required"
     if path == "/tasks/preview-cmd" and method == "POST":
         return None if ctx.can_manage_any_task() else "Task 'manage' permission required"
     if path in ("/tasks", "/tasks/export", "/tasks/import"):

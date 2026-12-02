@@ -28,7 +28,7 @@ export function parseUtcIso(iso: string | null | undefined): Date | null {
  */
 export function formatDateTime24h(
   iso: string | null | undefined,
-  options?: { includeSeconds?: boolean; fallback?: string }
+  options?: { includeSeconds?: boolean; includeTz?: boolean; fallback?: string }
 ): string {
   const fallback = options?.fallback ?? 'N/A';
   const d = parseUtcIso(iso);
@@ -39,11 +39,23 @@ export function formatDateTime24h(
   const year = d.getFullYear();
   const hours = pad2(d.getHours());
   const minutes = pad2(d.getMinutes());
-  if (options?.includeSeconds) {
-    const seconds = pad2(d.getSeconds());
-    return `${day}/${month}/${year} ${hours}:${minutes}:${seconds}`;
+  const baseStr = options?.includeSeconds
+    ? `${day}/${month}/${year} ${hours}:${minutes}:${pad2(d.getSeconds())}`
+    : `${day}/${month}/${year} ${hours}:${minutes}`;
+
+  if (options?.includeTz) {
+    try {
+      const tzPart = new Intl.DateTimeFormat('en-GB', { timeZoneName: 'short' })
+        .formatToParts(d)
+        .find((p) => p.type === 'timeZoneName')?.value;
+      if (tzPart) {
+        return `${baseStr} ${tzPart}`;
+      }
+    } catch {
+      // Ignore Intl errors cleanly
+    }
   }
-  return `${day}/${month}/${year} ${hours}:${minutes}`;
+  return baseStr;
 }
 
 /**

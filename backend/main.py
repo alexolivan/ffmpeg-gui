@@ -4330,6 +4330,7 @@ async def telemetry_broadcast_loop():
                 "host_os_arch": f"{platform.system()} {platform.machine()}",
                 "backend_version": backend_version,
                 "schema_version": schema_version,
+                "server_timezone": CronHelper.get_server_timezone_info(),
                 "git_branch": git_meta.get("branch"),
                 "git_commit": git_meta.get("commit"),
                 "is_release": git_meta.get("is_release"),
@@ -8947,6 +8948,10 @@ def import_tasks(payload: dict, request: Request = None, db: Session = Depends(g
                 logger.warning(f"Error syncing auto dependencies for imported task {db_task.id}: {e}")
 
     return {"status": "success", "count": len(imported)}
+
+@app.get("/tasks/cron-preview")
+def preview_cron_schedule(expr: str = Query(..., description="Cron expression to evaluate in server local timezone")):
+    return CronHelper.preview_next_run(expr)
 
 @app.get("/tasks/{task_id}")
 def get_task(task_id: int, request: Request = None, db: Session = Depends(get_db)):

@@ -93,5 +93,34 @@ class TestScheduler(unittest.IsolatedAsyncioTestCase):
         self.db.refresh(active_task)
         self.assertGreater(active_task.next_run, now)
 
+    async def test_scheduler_startup_recalibrates_future_mismatched_recurring_task(self):
+        # Future next_run left from legacy UTC evaluation (e.g. 12 hours ahead for an hourly cron)
+        from utils.cron_helper import CronHelper
+
+        wrong_future = datetime.datetime.utcnow() + datetime.timedelta(hours=12, minutes=23)
+        recurring_task = ScheduledTask(
+            name="Mismatched Recurring Task",
+            input_config={"type": "lavfi", "path": "testsrc"},
+            output_config={"type": "file", "path": "/tmp/out_recal.mp4"},
+            codec_config={"vcodec": "copy", "acodec": "copy"},
+            schedule_type="recurring",
+            schedule_cron="0 * * * *",
+            next_run=wrong_future,
+            is_active=True,
+        )
+        self.db.add(recurring_task)
+        self.db.commit()
+
+        task = asyncio.create_task(self.scheduler.start())
+        await asyncio.sleep(0.2)
+        await self.scheduler.stop()
+        await task
+
+        self.db.refresh(recurring_task)
+        expected = CronHelper.get_next_run("0 * * * *", datetime.datetime.utcnow())
+        self.assertLessEqual(abs((recurring_task.next_run - expected).total_seconds()), 5.0)
+        self.assertEqual(self.task_manager.start_execution.call_count, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

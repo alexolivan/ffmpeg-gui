@@ -140,3 +140,17 @@ class TestTaskDatetimeAPI(unittest.TestCase):
         # Pydantic rejects 5-digit ISO years with 422 before hitting handler; either 400 or 422 rejects it
         res_5digit = self.client.post("/tasks", json={**base, "schedule_datetime": "20026-01-01T03:00:00Z"})
         self.assertIn(res_5digit.status_code, (400, 422))
+
+    def test_cron_preview_endpoint(self):
+        ok_res = self.client.get("/tasks/cron-preview", params={"expr": "0 8 * * 1-5"})
+        self.assertEqual(ok_res.status_code, 200)
+        body = ok_res.json()
+        self.assertTrue(body["valid"])
+        self.assertTrue(body["next_run"].endswith("Z"))
+        self.assertIn("tz_name", body)
+        self.assertIn("tz_abbr", body)
+
+        bad_res = self.client.get("/tasks/cron-preview", params={"expr": "bad cron"})
+        self.assertEqual(bad_res.status_code, 200)
+        self.assertFalse(bad_res.json()["valid"])
+

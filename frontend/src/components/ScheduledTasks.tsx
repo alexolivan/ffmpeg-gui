@@ -813,12 +813,12 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             )}
                             {task.schedule_type === 'one_shot' && (
                               <p>
-                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-[var(--text-primary)] font-mono">{formatDateTime24h(task.schedule_datetime, { includeSeconds: true })}</strong>
+                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-[var(--text-primary)] font-mono">{formatDateTime24h(task.schedule_datetime, { includeSeconds: true, includeTz: true })}</strong>
                               </p>
                             )}
                             {task.next_run && (
                               <p>
-                                {t('tasks.nextExecutionLabel', 'Next execution:')} <strong className="text-brand-orange font-mono">{formatDateTime24h(task.next_run, { includeSeconds: true })}</strong>
+                                {t('tasks.nextExecutionLabel', 'Next execution:')} <strong className="text-brand-orange font-mono">{formatDateTime24h(task.next_run, { includeSeconds: true, includeTz: true })}</strong>
                               </p>
                             )}
                             {exec && !isRunning && (
@@ -1168,7 +1168,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             )}
                             {task.schedule_type === 'one_shot' && task.schedule_datetime && (
                               <p>
-                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-text-secondary font-mono">{formatDateTime24h(task.schedule_datetime, { includeSeconds: true })}</strong>
+                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-text-secondary font-mono">{formatDateTime24h(task.schedule_datetime, { includeSeconds: true, includeTz: true })}</strong>
                               </p>
                             )}
                             {exec && !isRunning && (

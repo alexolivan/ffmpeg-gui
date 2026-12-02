@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SearchableSelect } from '../common/SearchableSelect';
 import { DateTime24hPicker } from '../common/DateTime24hPicker';
+import { CronPreviewHint } from '../common/CronPreviewHint';
 import { getNextNightlyDatetimeLocal } from '../../utils/forgeBuildHelpers';
 import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../../utils/dateTimeFormat';
 import {
@@ -713,9 +714,10 @@ export const MediaCleanupTaskForm: React.FC<MediaCleanupTaskFormProps> = ({
                 placeholder="30 3 * * *"
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-xs font-mono text-brand-lime focus:border-brand-lime outline-none"
               />
-              <span className="text-[10px] text-[var(--text-secondary)]">
-                {t('tasks.cronUtcHint', 'Cron schedules run in UTC 24h time.')}
+              <span className="text-[10px] text-[var(--text-secondary)] block">
+                {t('tasks.cronUtcHint', 'Cron schedules follow server local 24h time (DST-aware).')}
               </span>
+              <CronPreviewHint API={API} cronExpression={scheduleCron} />
             </div>
           )}
 

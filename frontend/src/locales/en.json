@@ -2232,14 +2232,16 @@
       "filterPendingOnly": "Pending only",
       "addAllPending": "Add pending ({{count}})",
       "cardAllPending": "All Pending Restart Services",
-      "cronPlaceholder": "e.g. 0 4 * * * (04:00 UTC daily)",
-      "cronDefaultHint": "Default: 0 4 * * * (04:00 UTC daily)"
+      "cronPlaceholder": "e.g. 0 4 * * * (04:00 server local time)",
+      "cronDefaultHint": "Default: 0 4 * * * (04:00 server local time)"
     },
     "triggerMechanism": "Trigger Mechanism",
     "recurringCronOption": "Recurring (Cron Schedule)",
     "oneShotOption": "One-shot (Target DateTime)",
     "manualOption": "Manual Trigger Only (On-Demand)",
-    "cronUtcHint": "Cron schedules run in UTC 24h time.",
+    "cronUtcHint": "Cron schedules follow server local 24h time (DST-aware).",
+    "cronPreviewNext": "Next run: {{datetime}} ({{tz}})",
+    "cronPreviewInvalid": "Invalid cron expression",
     "invalidScheduleDateTime": "Enter a valid target date (year 2024–2099) and 24-hour time.",
     "forgeBuild": {
       "badge": "FORGE BUILD",
@@ -2258,7 +2260,7 @@
       "resourcesTitle": "Resource Throttling & Compilation Options",
       "cardTargetLabel": "Forge Targets:",
       "cardProfilesCount": "{{count}} profile(s)",
-      "cronHintUtc": "Default: 0 3 * * * (03:00 UTC daily)"
+      "cronHintUtc": "Default: 0 3 * * * (03:00 server local time)"
     },
     "serviceOrchestrator": {
       "taskTypeName": "Service Orchestrator (Start / Stop / Restart)",
