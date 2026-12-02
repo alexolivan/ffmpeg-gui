@@ -1724,7 +1724,7 @@ def update_settings(settings_in: SettingsUpdate, request: Request, db: Session =
             except Exception:
                 pass
     else:
-        if lcd_manager and lcd_manager._running:
+        if _is_lcd_connected(lcd_manager):
             if settings_in.lcd_brightness is not None:
                 lcd_manager.active_brightness = settings_in.lcd_brightness
                 try:
@@ -2277,7 +2277,7 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
 
         # Update active lcd_manager if running
         global lcd_manager
-        if lcd_manager and lcd_manager._running:
+        if _is_lcd_connected(lcd_manager):
             if sys_settings.lcd_brightness is not None:
                 lcd_manager.active_brightness = sys_settings.lcd_brightness
             if sys_settings.lcd_dim_brightness is not None:
@@ -3342,7 +3342,7 @@ def get_system_capabilities():
             is_cf_desc = "crystalfontz" in desc or "crystalfontz" in mfg or "cfa" in desc or "cfa" in mfg
             
             # If LCD manager is actively running on this port
-            if lcd_manager and lcd_manager._running and lcd_manager.port == port_info.device:
+            if _is_lcd_connected(lcd_manager) and lcd_manager.port == port_info.device:
                 detected_lcd_ports.append(f"{port_info.device} (Active)")
             elif is_cf_vid or is_cf_desc or Cfa635Driver.probe(port_info.device):
                 detected_lcd_ports.append(port_info.device)
@@ -3350,9 +3350,12 @@ def get_system_capabilities():
         if detected_lcd_ports:
             lcd_available = True
             lcd_details = f"Detected LCD display device(s): {', '.join(detected_lcd_ports)}"
-        elif settings.lcd_enabled:
-            lcd_available = True
-            lcd_details = f"LCD enabled on configured port: {settings.lcd_port}"
+        else:
+            with SessionLocal() as db_session:
+                sys_settings = db_session.query(SystemSettings).first()
+                if sys_settings and sys_settings.lcd_enabled:
+                    lcd_available = False
+                    lcd_details = f"Configured LCD port {sys_settings.lcd_port} not detected"
     except Exception as e:
         logger.debug(f"Error checking LCD hardware for capabilities: {e}")
 
@@ -4338,9 +4341,9 @@ async def telemetry_broadcast_loop():
                 "latest_release": updates.get("latest_release"),
                 "release_url": updates.get("release_url"),
                 "lcd": {
-                    "connected": lcd_manager is not None and lcd_manager._running,
-                    "port": lcd_manager.port if lcd_manager else None,
-                    "locator_active": bool(lcd_manager.locator_active if (lcd_manager and lcd_manager._running) else False)
+                    "connected": _is_lcd_connected(lcd_manager),
+                    "port": lcd_manager.port if _is_lcd_connected(lcd_manager) else None,
+                    "locator_active": bool(lcd_manager.locator_active if _is_lcd_connected(lcd_manager) else False)
                 },
                 "system_uptime_seconds": int(time.time() - psutil.boot_time()),
                 "service_uptime_seconds": int(time.time() - SERVICE_START_TIME),
@@ -4479,6 +4482,15 @@ async def auto_start_services():
 
 # Global LCD Manager instance
 lcd_manager = None
+
+
+def _is_lcd_connected(mgr) -> bool:
+    """Return True only when lcd_manager has an active, open hardware connection."""
+    if not mgr:
+        return False
+    if hasattr(mgr, "is_connected"):
+        return bool(mgr.is_connected)
+    return bool(getattr(mgr, "_running", False))
 
 # Global Discovery Beacon instance
 discovery_beacon_service = None
@@ -5042,8 +5054,8 @@ def read_root() -> dict:
         "latest_release": updates.get("latest_release"),
         "release_url": updates.get("release_url"),
         "lcd": {
-            "connected": lcd_manager is not None and lcd_manager._running,
-            "port": lcd_manager.port if lcd_manager else None
+            "connected": _is_lcd_connected(lcd_manager),
+            "port": lcd_manager.port if _is_lcd_connected(lcd_manager) else None
         },
         "system_uptime_seconds": int(time.time() - psutil.boot_time()),
         "service_uptime_seconds": int(time.time() - SERVICE_START_TIME)
@@ -5110,7 +5122,7 @@ def probe_lcd_ports():
         port_device = port_info.device
         
         # If the port is currently used by our active manager, skip serial open probe
-        if lcd_manager and lcd_manager._running and lcd_manager.port == port_device:
+        if _is_lcd_connected(lcd_manager) and lcd_manager.port == port_device:
             detected_ports.append({
                 "port": port_device,
                 "driver": "Cfa635Driver",
@@ -5140,7 +5152,7 @@ class LocatorRequest(BaseModel):
 @app.post("/api/lcd/locator")
 def toggle_lcd_locator(req: LocatorRequest):
     global lcd_manager
-    if not lcd_manager or not lcd_manager._running:
+    if not _is_lcd_connected(lcd_manager):
         raise HTTPException(status_code=400, detail="LCD subsystem not connected")
     lcd_manager.locator_active = req.active
     return {"status": "ok", "active": req.active}
@@ -5148,7 +5160,7 @@ def toggle_lcd_locator(req: LocatorRequest):
 @app.get("/api/lcd/locator")
 def get_lcd_locator_status():
     global lcd_manager
-    active = lcd_manager.locator_active if (lcd_manager and lcd_manager._running) else False
+    active = lcd_manager.locator_active if _is_lcd_connected(lcd_manager) else False
     return {"active": active}
 
 
