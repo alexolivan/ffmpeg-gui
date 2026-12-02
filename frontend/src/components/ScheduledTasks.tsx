@@ -469,6 +469,11 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
             · {t('tasks.serviceRestart.onlyPendingBadge', 'only pending restart')}
           </span>
         )}
+        {orchAction === 'start' && task.input_config?.reconcile_on_boot && (
+          <span className="text-brand-lime text-[11px] ml-1.5 font-semibold">
+            · {t('tasks.serviceOrchestrator.reconcileOnBootBadge', 'boot reconcile')}
+          </span>
+        )}
       </p>
     );
   };
@@ -1409,6 +1414,14 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           <span className="text-text-secondary">{t('tasks.serviceRestart.onlyIfPendingRestart', 'Only restart if pending changes')}: </span>
                           <strong className="text-[var(--text-primary)]">
                             {inputCfg.only_if_pending_restart ? t('common.enabled', 'Active') : t('common.disabled', 'Disabled')}
+                          </strong>
+                        </div>
+                      )}
+                      {orchAction === 'start' && (
+                        <div>
+                          <span className="text-text-secondary">{t('tasks.serviceOrchestrator.reconcileOnBoot', 'Reconcile Window on Boot')}: </span>
+                          <strong className="text-[var(--text-primary)]">
+                            {inputCfg.reconcile_on_boot ? t('common.enabled', 'Active') : t('common.disabled', 'Disabled')}
                           </strong>
                         </div>
                       )}

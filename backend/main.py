@@ -4431,7 +4431,7 @@ async def peer_federation_sync_loop():
         except Exception as e:
             logger.error(f"Error in peer federation sync loop: {e}")
 
-async def auto_start_services():
+async def auto_start_services(was_warm_reload: bool = False):
     config_path = os.environ.get("CONFIG_FILE_PATH")
     if not config_path:
         config_path = "ffmpeg-gui.conf"
@@ -4500,6 +4500,15 @@ async def auto_start_services():
             await process_manager.start_process(s_id)
         except Exception as e:
             logger.error(f"Failed to auto-start service {s_id} ({s_name}): {e}")
+
+    if was_warm_reload:
+        logger.info("Boot schedule reconciliation skipped (Warm Reload mode).")
+    else:
+        try:
+            from core.schedule_reconciler import reconcile_boot_schedules
+            await reconcile_boot_schedules(SessionLocal, process_manager)
+        except Exception as rec_err:
+            logger.error(f"Boot schedule reconciliation failed: {rec_err}")
 
 # Global LCD Manager instance
 lcd_manager = None
@@ -4726,6 +4735,12 @@ async def startup_event():
         _startup_initialized = True
 
     logger.info("Startup: Checking and cleaning up stale build profiles, processes and tasks...")
+    was_warm_reload = False
+    try:
+        from core.schedule_reconciler import consume_warm_reload_marker
+        was_warm_reload = consume_warm_reload_marker()
+    except Exception as wr_err:
+        logger.warning(f"Failed checking warm reload marker on startup: {wr_err}")
     active_pids = set()
     try:
         with SessionLocal() as db:
@@ -4844,7 +4859,7 @@ async def startup_event():
         logger.warning(f"Failed to reconcile PipeWire patchbay on startup: {e}")
 
     asyncio.create_task(telemetry_broadcast_loop())
-    asyncio.create_task(auto_start_services())
+    asyncio.create_task(auto_start_services(was_warm_reload=was_warm_reload))
     asyncio.create_task(peer_federation_sync_loop())
     asyncio.create_task(task_manager.execute_on_boot_cleanup())
     await task_manager.start_log_monitor()
@@ -4982,6 +4997,11 @@ async def shutdown_event():
 
     if is_reload_mode:
         logger.info("Shutdown: Warm Reload mode active. Preserving child stream processes for re-attach on reload.")
+        try:
+            from core.schedule_reconciler import write_warm_reload_marker
+            write_warm_reload_marker()
+        except Exception as wr_err:
+            logger.warning(f"Failed writing warm reload marker on shutdown: {wr_err}")
     else:
         logger.info("Shutdown: Clean Stop mode active. Stopping all managed child stream processes...")
         try:
@@ -7038,7 +7058,7 @@ async def start_process(process_id: int, request: Request, db: Session = Depends
 
 @app.post("/processes/{process_id}/stop")
 async def stop_process(process_id: int, request: Request, db: Session = Depends(get_db)):
-    await process_manager.stop_process(process_id)
+    await process_manager.stop_process(process_id, stop_origin="manual")
     audit_service_action("SERVICE_STOP", process_id, request, db, details="Service stopped")
     return {"status": "stopping", "process_id": process_id}
 
@@ -7887,7 +7907,7 @@ async def start_service_endpoint(service_id: int, request: Request, db: Session 
 
 @app.post("/api/services/{service_id}/stop")
 async def stop_service_endpoint(service_id: int, request: Request, db: Session = Depends(get_db)):
-    await process_manager.stop_process(service_id)
+    await process_manager.stop_process(service_id, stop_origin="manual")
     audit_service_action("SERVICE_STOP", service_id, request, db, details="Service stopped")
     return {"status": "stopping"}
 
@@ -9023,9 +9043,29 @@ def import_tasks(payload: dict, request: Request = None, db: Session = Depends(g
 
     return {"status": "success", "count": len(imported)}
 
+class ScheduleWindowPreviewRequest(BaseModel):
+    schedule_cron: str
+    service_ids: List[int] = []
+    exclude_task_id: Optional[int] = None
+
+
 @app.get("/tasks/cron-preview")
 def preview_cron_schedule(expr: str = Query(..., description="Cron expression to evaluate in server local timezone")):
     return CronHelper.preview_next_run(expr)
+
+
+@app.post("/tasks/service-orchestrator/window-preview")
+def preview_service_orchestrator_window(req: ScheduleWindowPreviewRequest, db: Session = Depends(get_db)):
+    from core.schedule_reconciler import preview_schedule_window
+
+    query = db.query(ScheduledTask).filter(
+        ScheduledTask.is_active == True,
+        ScheduledTask.schedule_type == "recurring",
+    )
+    if req.exclude_task_id is not None:
+        query = query.filter(ScheduledTask.id != req.exclude_task_id)
+    candidate_tasks = query.all()
+    return preview_schedule_window(req.schedule_cron, req.service_ids, candidate_tasks)
 
 @app.get("/tasks/{task_id}")
 def get_task(task_id: int, request: Request = None, db: Session = Depends(get_db)):

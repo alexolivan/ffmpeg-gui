@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.87.0] - 2026-12-02
+
+### Added
+- **Boot Schedule Reconciliation for Service Orchestrator (`cron_helper.py`, `schedule_reconciler.py`, `process_manager.py`, `main.py`, `ServiceRestartTaskForm.tsx`, `ScheduledTasks.tsx`)**:
+  - Added `CronHelper.get_prev_run()` (TZ/DST-aware inclusive backward cron evaluation) and the `backend/core/schedule_reconciler.py` engine with `evaluate_boot_schedule_window()`, `preview_schedule_window()`, and `reconcile_boot_schedules()`.
+  - Added optional `reconcile_on_boot` toggle on recurring `system://service_restart` (`action: "start"`) tasks so stopped services whose active Start cron occurred more recently than any paired Stop cron automatically start on cold boot (e.g. after power loss or OS reboot mid-window) while remaining stopped outside window or on weekends.
+  - Added `last_manual_stop_at` tracking on explicit user/API stop endpoints (`stop_origin="manual"` in `ProcessManager.stop_process()`, cleared automatically on next `start_process()`, and omitted on system `stop_all_processes()`) so boot reconciliation respects manual operator stops within the current window until the next scheduled start cycle.
+  - Added volatile warm-reload marker helpers (`write_warm_reload_marker` / `consume_warm_reload_marker` in `shutdown_event` & `startup_event`) so `./update.sh` (`SIGHUP` Warm Reload) bypasses boot catch-up reconciliation cleanly.
+  - Added `POST /tasks/service-orchestrator/window-preview` and live Start/Stop window pairing status + unpaired-service warning inside `ServiceRestartTaskForm.tsx`, plus badge/detail rows in `ScheduledTasks.tsx` and full `en`/`es`/`ca` translations.
+
 ## [2.86.0] - 2026-12-02
 
 ### Added

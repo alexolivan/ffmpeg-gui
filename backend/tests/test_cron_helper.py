@@ -49,3 +49,63 @@ class TestCronHelper(unittest.TestCase):
         self.assertFalse(CronHelper.validate_cron("invalid cron expression"))
         self.assertFalse(CronHelper.validate_cron(""))
         self.assertTrue(CronHelper.validate_cron("*/10 * * * *"))
+
+    def test_cron_helper_get_prev_run_boundaries_and_dst(self):
+        madrid = ZoneInfo("Europe/Madrid")
+        cron_start = "0 8 * * 1-5"
+        cron_stop = "0 19 * * 1-5"
+
+        # Exact tick boundary: Wed 2026-12-02 08:00:00 CET (07:00:00 UTC) -> inclusive match
+        exact_tick = datetime.datetime(2026, 12, 2, 7, 0, 0)
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_start, exact_tick, tz=madrid),
+            datetime.datetime(2026, 12, 2, 7, 0, 0),
+        )
+
+        # 1 second before tick: Wed 2026-12-02 07:59:59 CET (06:59:59 UTC) -> Tuesday 08:00 CET (07:00 UTC)
+        before_tick = datetime.datetime(2026, 12, 2, 6, 59, 59)
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_start, before_tick, tz=madrid),
+            datetime.datetime(2026, 12, 1, 7, 0, 0),
+        )
+
+        # Mid-window Wed 14:30 CET (13:30 UTC): last start today 08:00 CET (07:00 UTC), last stop Tue 19:00 CET (18:00 UTC)
+        mid_window = datetime.datetime(2026, 12, 2, 13, 30, 0)
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_start, mid_window, tz=madrid),
+            datetime.datetime(2026, 12, 2, 7, 0, 0),
+        )
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_stop, mid_window, tz=madrid),
+            datetime.datetime(2026, 12, 1, 18, 0, 0),
+        )
+
+        # Weekend Sat 2026-12-05 10:00 CET (09:00 UTC) -> Friday 08:00 CET & Friday 19:00 CET
+        saturday = datetime.datetime(2026, 12, 5, 9, 0, 0)
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_start, saturday, tz=madrid),
+            datetime.datetime(2026, 12, 4, 7, 0, 0),
+        )
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_stop, saturday, tz=madrid),
+            datetime.datetime(2026, 12, 4, 18, 0, 0),
+        )
+
+        # DST Summer (CEST = UTC+2): Mon 2026-06-01 10:00 CEST (08:00 UTC) -> 08:00 CEST = 06:00 UTC
+        summer = datetime.datetime(2026, 6, 1, 8, 0, 0)
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_start, summer, tz=madrid),
+            datetime.datetime(2026, 6, 1, 6, 0, 0),
+        )
+
+        # Cross-DST Spring forward (Sun 2026-03-29 CET->CEST): Mon 2026-03-30 12:00 CEST (10:00 UTC)
+        # Last weekday start = Mon 08:00 CEST (06:00 UTC), last weekday stop = Fri Mar 27 19:00 CET (18:00 UTC)
+        post_spring = datetime.datetime(2026, 3, 30, 10, 0, 0)
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_start, post_spring, tz=madrid),
+            datetime.datetime(2026, 3, 30, 6, 0, 0),
+        )
+        self.assertEqual(
+            CronHelper.get_prev_run(cron_stop, post_spring, tz=madrid),
+            datetime.datetime(2026, 3, 27, 18, 0, 0),
+        )

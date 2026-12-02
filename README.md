@@ -139,7 +139,7 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 
 ### ⏰ 10. Task Scheduler & Service Maintenance Orchestration
 - **Automation Jobs**: Schedule recurring (cron-like) or one-shot encoding tasks (e.g., recording daily broadcasts, scheduled stream dumps) with an overlap guard that prevents parallel runs when a long media job is still active.
-- **Service Orchestrator (`Start` / `Stop` / `Restart`)**: Scheduled startup, graceful shutdown (closing active recordings cleanly without triggering Watchdog recovery), or staggered restart tasks (`system://service_restart`) for 24/7 services with configurable inter-service delays.
+- **Service Orchestrator (`Start` / `Stop` / `Restart`)**: Scheduled startup (with optional **Reconcile Window on Boot** catch-up for cold reboots inside active Start/Stop windows while respecting operator manual stops), graceful shutdown (closing active recordings cleanly without triggering Watchdog recovery), or staggered restart tasks (`system://service_restart`) for 24/7 services with configurable inter-service delays.
 - **Media Retention & Cleanup (`system://media_cleanup`)**: Scheduled cleanup tasks by maximum retention age (hours) and/or FIFO disk usage threshold (`%`), with optional subfolder recursion, optional pruning of orphaned catalog rows for externally deleted files, dry-run simulation mode, and safeguards protecting active recordings and assets referenced by services or tasks.
 - **Safety Runtime Limits**: Define max duration timers to automatically clean up active tasks.
 - **Bilateral Cloning**: Convert active or stopped media services into scheduled task templates, or duplicate an FFmpeg task config into a daemon service.

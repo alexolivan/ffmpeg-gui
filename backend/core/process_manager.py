@@ -996,6 +996,10 @@ class ProcessManager:
                     media_proc.speed = "0x"
                     media_proc.cpu_usage = 0
                     media_proc.ram_usage = 0
+                    if isinstance(media_proc.config, dict) and "last_manual_stop_at" in media_proc.config:
+                        updated_cfg = dict(media_proc.config)
+                        updated_cfg.pop("last_manual_stop_at", None)
+                        media_proc.config = updated_cfg
                     session.commit()
             
             # Start watchdog task
@@ -1064,7 +1068,7 @@ class ProcessManager:
                 "body": f"Service '{process_name}' (ID: {process_id}) failed to start after exhausting all {retries} automatic restart attempts. Service stopped."
             })
 
-    async def stop_process(self, process_id: int, graceful: bool = True, is_restart: bool = False):
+    async def stop_process(self, process_id: int, graceful: bool = True, is_restart: bool = False, stop_origin: str = "system"):
         self.stopping_processes.add(process_id)
         try:
             await self._release_failover_lease_if_active(process_id)
@@ -1348,6 +1352,11 @@ class ProcessManager:
                     media_proc.speed = "0x"
                     media_proc.last_stop = datetime.utcnow()
                     media_proc.restart_count = 0
+                    if not is_restart and stop_origin == "manual":
+                        from utils.datetime_utils import format_utc_iso
+                        updated_cfg = dict(media_proc.config or {})
+                        updated_cfg["last_manual_stop_at"] = format_utc_iso(media_proc.last_stop)
+                        media_proc.config = updated_cfg
                     session.commit()
 
                     if media_proc.service_type == "pipewire_hub":

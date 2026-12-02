@@ -2298,7 +2298,16 @@
       "staggerDelay": "Pausa Esglaonada entre Operacions",
       "staggerDelayDesc": "Segons d'espera abans d'avançar al següent servei de la seqüència.",
       "badgeStart": "ARRENCADA SERVEIS",
-      "badgeStop": "ATURADA SERVEIS"
+      "badgeStop": "ATURADA SERVEIS",
+      "reconcileOnBoot": "Reconciliar Finestra en Arrencar",
+      "reconcileOnBootDesc": "Recuperació en arrencada en fred: inicia els serveis aturats si el servidor arrenca dins la seva finestra horària Start/Stop (tret d'aturada manual).",
+      "reconcileOnBootBadge": "reconciliar boot",
+      "windowPreviewLoading": "Avaluant finestra horària Start/Stop...",
+      "windowPreviewInWindow": "DINS DE FINESTRA",
+      "windowPreviewOutsideWindow": "FORA DE FINESTRA",
+      "windowPreviewPairedWith": "Tasca/ques d'aturada emparellada/es: {{names}}",
+      "windowPreviewTimes": "Darrera arrencada: {{lastStart}} · Darrera aturada: {{lastStop}} ({{tz}})",
+      "windowPreviewNoStopWarning": "No hi ha tasca Stop recurrent activa per a {{count}} servei(s) seleccionat(s). Sense un cron d'aturada emparellat, aquests serveis sempre arrencaran en engegar l'equip tret d'aturada manual."
     },
     "mediaCleanup": {
       "badge": "NETEJA MÈDIA",

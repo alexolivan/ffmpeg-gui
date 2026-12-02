@@ -2298,7 +2298,16 @@
       "staggerDelay": "Stagger Delay Between Operations",
       "staggerDelayDesc": "Seconds to wait before advancing to the next service in the sequence.",
       "badgeStart": "SERVICE START",
-      "badgeStop": "SERVICE STOP"
+      "badgeStop": "SERVICE STOP",
+      "reconcileOnBoot": "Reconcile Window on Boot",
+      "reconcileOnBootDesc": "Catch-up on cold boot: starts stopped services if the server boots inside their Start/Stop schedule window (unless stopped manually).",
+      "reconcileOnBootBadge": "boot reconcile",
+      "windowPreviewLoading": "Evaluating Start/Stop schedule window...",
+      "windowPreviewInWindow": "IN WINDOW NOW",
+      "windowPreviewOutsideWindow": "OUTSIDE WINDOW NOW",
+      "windowPreviewPairedWith": "Paired Stop task(s): {{names}}",
+      "windowPreviewTimes": "Last start: {{lastStart}} · Last stop: {{lastStop}} ({{tz}})",
+      "windowPreviewNoStopWarning": "No active recurring Stop task found for {{count}} selected service(s). Without a paired Stop cron, those services will always start on cold boot unless stopped manually."
     },
     "mediaCleanup": {
       "badge": "MEDIA CLEANUP",
