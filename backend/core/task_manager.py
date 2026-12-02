@@ -785,10 +785,22 @@ class TaskManager:
                 svc_status = svc.status
                 svc_pending_changes = bool(svc.pending_changes)
 
-            is_active = (svc_status in ("running", "starting", "restarting")) or (target_id in getattr(self.process_manager, "processes", {}))
+            procs_map = getattr(self.process_manager, "processes", {}) or {}
+            reattached_map = getattr(self.process_manager, "reattached_pids", {}) or {}
+            live_proc = procs_map.get(target_id)
+            has_live_proc = (
+                (live_proc is not None and getattr(live_proc, "returncode", None) is None)
+                or (target_id in reattached_map)
+            )
+            is_active = (svc_status in ("running", "starting", "restarting")) or has_live_proc
 
             if action == "start" and is_active:
-                log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) is already {svc_status} (skipped).")
+                active_desc = (
+                    f"already active (db_status={svc_status})"
+                    if svc_status not in ("running", "starting", "restarting")
+                    else f"already {svc_status}"
+                )
+                log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) is {active_desc} (skipped).")
                 continue
             if action == "stop" and not is_active:
                 log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) is already {svc_status} (skipped).")

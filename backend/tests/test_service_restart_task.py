@@ -679,3 +679,35 @@ class TestServiceOrchestratorStartStopExecution(unittest.IsolatedAsyncioTestCase
         self.mock_pm.stop_process.assert_awaited_once_with(self.svc_running.id, graceful=True, is_restart=False)
         self.mock_pm.start_process.assert_not_called()
 
+    async def test_action_start_ignores_stale_none_entry_in_processes_map(self):
+        # Simulate stale self.processes[sid] = None left after stop_process of a reattached process
+        self.mock_pm.processes = {self.svc_stopped.id: None}
+        self.mock_pm.reattached_pids = {}
+
+        task = ScheduledTask(
+            name="Start With Stale None Marker",
+            command="system://service_restart",
+            schedule_type="manual",
+            input_config={
+                "type": "service_restart",
+                "action": "start",
+                "target_mode": "selected",
+                "service_ids": [self.svc_stopped.id],
+                "stagger_delay_seconds": 0,
+            },
+            output_config={},
+            codec_config={},
+        )
+        self.db.add(task)
+        self.db.commit()
+        ex = TaskExecution(task_id=task.id, status="pending")
+        self.db.add(ex)
+        self.db.commit()
+
+        await self.manager._run_system_task(ex.id, task.command)
+        self.db.expire_all()
+        ex = self.db.query(TaskExecution).get(ex.id)
+        self.assertEqual(ex.status, "finished")
+        self.mock_pm.start_process.assert_awaited_once_with(self.svc_stopped.id, is_restart=False)
+
+

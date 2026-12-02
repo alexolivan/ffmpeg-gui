@@ -1184,7 +1184,10 @@ class ProcessManager:
                 
                 if process_id in self.processes:
                     del self.processes[process_id]
-                self.mediamtx_stats_cache.pop(process_id, None)
+
+            # Always clear process tracking map (e.g. reattached marker self.processes[id] = None)
+            self.processes.pop(process_id, None)
+            self.mediamtx_stats_cache.pop(process_id, None)
 
             seg_watcher = self.segment_watchers.pop(process_id, None)
             if seg_watcher:
