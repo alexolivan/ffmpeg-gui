@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatStorageBytes,
+  getActiveExecutionSignature,
   getOrchestratorAction,
   getOrchestratorActionStyle,
+  hasStaleRunningTaskSnapshot,
   isMediaCleanupTask,
   isServiceOrchestratorTask,
+  resolveCardExecutionState,
   validateMediaCleanupDraft,
   type MediaCleanupDraft,
 } from './taskOrchestratorHelpers';
@@ -77,5 +80,71 @@ describe('taskOrchestratorHelpers', () => {
   it('formats storage byte values cleanly', () => {
     expect(formatStorageBytes(0)).toBe('0 B');
     expect(formatStorageBytes(1024 * 1024 * 512)).toBe('512 MB');
+  });
+
+  it('builds deterministic active execution signatures', () => {
+    expect(getActiveExecutionSignature([])).toBe('');
+    expect(
+      getActiveExecutionSignature([
+        { id: 12, task_id: 2, status: 'retrying' },
+        { id: 5, task_id: 1, status: 'running' },
+        { id: 9, task_id: 3, status: 'finished' },
+      ])
+    ).toBe('12:retrying,5:running');
+  });
+
+  it('resolves card execution state using live telemetry without leaving stale running cards', () => {
+    const taskWithStaleRunning = {
+      id: 7,
+      last_execution: { id: 100, status: 'running' },
+    };
+    const liveExec = { id: 100, task_id: 7, status: 'running', pid: 4321 };
+
+    // Active while present in live taskExecutions
+    expect(
+      resolveCardExecutionState(taskWithStaleRunning, [liveExec], true)
+    ).toEqual({ exec: liveExec, isRunning: true });
+
+    // Once execution ends and disappears from live telemetry, isRunning must immediately be false
+    expect(resolveCardExecutionState(taskWithStaleRunning, [], true)).toEqual({
+      exec: taskWithStaleRunning.last_execution,
+      isRunning: false,
+    });
+
+    // Before initial WS telemetry arrives, fallback preserves DB snapshot
+    expect(resolveCardExecutionState(taskWithStaleRunning, [], false)).toEqual({
+      exec: taskWithStaleRunning.last_execution,
+      isRunning: true,
+    });
+  });
+
+  it('detects stale pending/running task snapshots absent from active telemetry', () => {
+    expect(
+      hasStaleRunningTaskSnapshot(
+        [{ id: 7, last_execution: { id: 100, status: 'running' } }],
+        []
+      )
+    ).toBe(true);
+
+    expect(
+      hasStaleRunningTaskSnapshot(
+        [{ id: 7, last_execution: { id: 100, status: 'pending' } }],
+        []
+      )
+    ).toBe(true);
+
+    expect(
+      hasStaleRunningTaskSnapshot(
+        [{ id: 7, last_execution: { id: 100, status: 'running' } }],
+        [{ id: 100, task_id: 7, status: 'running' }]
+      )
+    ).toBe(false);
+
+    expect(
+      hasStaleRunningTaskSnapshot(
+        [{ id: 7, last_execution: { id: 100, status: 'finished' } }],
+        []
+      )
+    ).toBe(false);
   });
 });

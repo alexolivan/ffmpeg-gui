@@ -8,10 +8,13 @@ import { TaskTypePickerModal, type TaskCategory } from './modals/TaskTypePickerM
 import { formatInputDesc, formatOutputDesc } from '../utils/formatters';
 import { formatDateTime24h, formatTime24h } from '../utils/dateTimeFormat';
 import {
+  getActiveExecutionSignature,
   getOrchestratorAction,
   getOrchestratorActionStyle,
+  hasStaleRunningTaskSnapshot,
   isMediaCleanupTask,
   isServiceOrchestratorTask,
+  resolveCardExecutionState,
 } from '../utils/taskOrchestratorHelpers';
 import { 
   ImportIcon, 
@@ -97,7 +100,11 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
     }
   };
 
-  const { subscribe } = useTelemetry();
+  const { subscribe, systemTelemetry } = useTelemetry();
+  const hasLiveTelemetry = Boolean(systemTelemetry?.backend_version);
+  const prevExecSigRef = useRef<string | null>(null);
+  const staleSyncCooldownRef = useRef<number>(0);
+  const selectedTaskIdRef = useRef<number | null>(null);
 
   const fetchAllServices = async () => {
     try {
@@ -123,6 +130,36 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
     fetchAllServices();
     fetchMediaStorages();
   }, []);
+
+  useEffect(() => {
+    selectedTaskIdRef.current = selectedTaskDetails?.task?.id ?? null;
+  }, [selectedTaskDetails]);
+
+  // Reconcile card metadata cleanly via WebSocket deltas (zero HTTP polling)
+  useEffect(() => {
+    const sig = getActiveExecutionSignature(taskExecutions);
+    if (prevExecSigRef.current === null) {
+      prevExecSigRef.current = sig;
+    } else if (sig !== prevExecSigRef.current) {
+      prevExecSigRef.current = sig;
+      fetchTasks(true);
+      if (selectedTaskIdRef.current !== null) {
+        viewTaskDetails(selectedTaskIdRef.current);
+      }
+      return;
+    }
+
+    if (hasLiveTelemetry && hasStaleRunningTaskSnapshot(tasks, taskExecutions)) {
+      const nowMs = Date.now();
+      if (nowMs - staleSyncCooldownRef.current >= 1500) {
+        staleSyncCooldownRef.current = nowMs;
+        fetchTasks(true);
+        if (selectedTaskIdRef.current !== null) {
+          viewTaskDetails(selectedTaskIdRef.current);
+        }
+      }
+    }
+  }, [taskExecutions, tasks, hasLiveTelemetry]);
 
   // Subscribe to task logs via WebSocket on-demand (Zero HTTP polling)
   useEffect(() => {
@@ -233,7 +270,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
     try {
       const r = await fetch(`${API}/tasks/${taskId}/trigger`, { method: 'POST' });
       if (r.ok) {
-        fetchTasks();
+        fetchTasks(true);
         alert('Execution triggered successfully!');
       }
     } catch {} finally {
@@ -251,7 +288,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
       const r = await fetch(`${API}/tasks/executions/${execId}/stop`, { method: 'POST' });
       if (r.ok) {
         alert('Task execution stop signal sent.');
-        fetchTasks();
+        fetchTasks(true);
       }
     } catch {} finally {
       setExecStopPending(prev => {
@@ -547,9 +584,9 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
           ) : (
             <div className="divide-y divide-white/5">
               {visibleTasks.filter(t => t.schedule_type === 'manual' || t.is_active).map(task => {
-                const liveExec = taskExecutions.find((e: any) => e.task_id === task.id && (e.status === 'running' || e.status === 'retrying'));
-                const exec = liveExec || task.last_execution;
-                const isRunning = exec && (exec.status === 'running' || exec.status === 'retrying');
+                const cardExecState = resolveCardExecutionState(task, taskExecutions, hasLiveTelemetry);
+                const exec: typeof task.last_execution = cardExecState.exec;
+                const isRunning = cardExecState.isRunning;
                 const isServiceRestart = isServiceOrchestratorTask(task);
                 const isForgeBuild = task.command === 'system://forge_build' || task.input_config?.type === 'forge_build';
                 const isMediaCleanup = isMediaCleanupTask(task);
@@ -920,8 +957,9 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
           ) : (
             <div className="divide-y divide-white/5">
               {visibleTasks.filter(t => t.schedule_type !== 'manual' && !t.is_active).map(task => {
-                const isRunning = task.last_execution && (task.last_execution.status === 'running' || task.last_execution.status === 'retrying');
-                const exec = task.last_execution;
+                const cardExecState = resolveCardExecutionState(task, taskExecutions, hasLiveTelemetry);
+                const exec: typeof task.last_execution = cardExecState.exec;
+                const isRunning = cardExecState.isRunning;
                 const isServiceRestart = isServiceOrchestratorTask(task);
                 const isForgeBuild = task.command === 'system://forge_build' || task.input_config?.type === 'forge_build';
                 const isMediaCleanup = isMediaCleanupTask(task);
@@ -1477,7 +1515,11 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
               const taskConfig = (activeExec ? tasks.find(t => t.id === activeExec.task_id) : null) || lastExecTask || selectedTaskDetails?.task;
               const exec = activeExec || lastExecTask?.last_execution || historyExec;
 
-              const isRunning = exec?.status === 'running' || exec?.status === 'retrying';
+              const isRunning = activeExec
+                ? activeExec.status === 'running' || activeExec.status === 'retrying'
+                : hasLiveTelemetry
+                  ? false
+                  : exec?.status === 'running' || exec?.status === 'retrying';
               const isServiceRestart = isServiceOrchestratorTask(taskConfig);
               const isForgeBuild = taskConfig?.command === 'system://forge_build' || taskConfig?.input_config?.type === 'forge_build';
               const isMediaCleanup = isMediaCleanupTask(taskConfig);

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.85.3] - 2026-12-02
+
+### Fixed
+- **Live Scheduled Task Card Synchronization on Completion (`ScheduledTasks.tsx`, `taskOrchestratorHelpers.ts`)**:
+  - Resolved stale `"running"` badge/telemetry freeze on task cards after a task finishes: `resolveCardExecutionState()` now treats live WebSocket `taskExecutions` as the authoritative source of truth once telemetry is connected, instead of falling back to an outdated `task.last_execution.status === 'running'`.
+  - Added reactive WebSocket delta reconciliation (`getActiveExecutionSignature` / `hasStaleRunningTaskSnapshot`) to silently refresh `GET /tasks` and open task execution history whenever active executions start or finish (zero HTTP polling), applied uniformly across Active, Paused, and Live Logger views.
+
 ## [2.85.2] - 2026-12-02
 
 ### Fixed
