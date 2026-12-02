@@ -14,12 +14,15 @@ class Cfa635Driver(LCDDisplayInterface):
         self.ser = serial.Serial(self.port, self.baud_rate, timeout=0.1)
 
     def disconnect(self) -> None:
-        if self.ser and self.ser.is_open:
-            try:
-                self.ser.flush()
-            except Exception:
-                pass
-            self.ser.close()
+        try:
+            if self.ser and self.ser.is_open:
+                try:
+                    self.ser.flush()
+                except Exception:
+                    pass
+                self.ser.close()
+        finally:
+            self.ser = None
 
     def _calculate_crc(self, data: bytes) -> int:
         crc = 0xFFFF

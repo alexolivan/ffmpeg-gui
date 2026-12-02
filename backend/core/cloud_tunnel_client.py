@@ -539,7 +539,10 @@ class CloudTunnelClient:
                 import sys
                 main_mod = sys.modules.get("main") or sys.modules.get("backend.main")
                 lcd_mgr = getattr(main_mod, "lcd_manager", None) if main_mod else None
-                lcd_connected = bool(lcd_mgr and getattr(lcd_mgr, "_running", False))
+                if lcd_mgr and hasattr(lcd_mgr, "is_connected"):
+                    lcd_connected = bool(lcd_mgr.is_connected)
+                else:
+                    lcd_connected = bool(lcd_mgr and getattr(lcd_mgr, "_running", False))
                 locator_active = bool(getattr(lcd_mgr, "locator_active", False)) if lcd_connected else False
                 if lcd_connected and hasattr(lcd_mgr, "get_led_states_snapshot"):
                     lcd_leds = lcd_mgr.get_led_states_snapshot()

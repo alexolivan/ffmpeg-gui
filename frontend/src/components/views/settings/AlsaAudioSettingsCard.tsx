@@ -79,6 +79,10 @@ interface AlsaDiagnostics {
     cards_detected: any[];
     has_multiple_cards: boolean;
     is_pinned: boolean;
+    slots_mismatch?: boolean;
+    missing_modules?: string[];
+    stale_modules?: string[];
+    detected_slot_modules?: string[];
     conflict_detected: boolean;
     configured_slots: string[];
     recommended_snippet: string;
@@ -87,6 +91,9 @@ interface AlsaDiagnostics {
     has_audioscience: boolean;
     iommu_hazard: boolean;
     slots_unpinned: boolean;
+    slots_mismatch?: boolean;
+    missing_modules?: string[];
+    stale_modules?: string[];
     slots_conflict: boolean;
   };
 }
@@ -862,7 +869,11 @@ export const AlsaAudioSettingsCard: React.FC<{ canOperate?: boolean; canManage?:
   }, [diagnostics]);
 
   const hasSlotsIssue = useMemo(() => {
-    return Boolean(diagnostics?.summary?.slots_unpinned || diagnostics?.summary?.slots_conflict);
+    return Boolean(
+      diagnostics?.summary?.slots_unpinned ||
+      diagnostics?.summary?.slots_mismatch ||
+      diagnostics?.summary?.slots_conflict
+    );
   }, [diagnostics]);
 
   const showAdvisor = hasIommuHazard || hasSlotsIssue;
@@ -1244,12 +1255,47 @@ export const AlsaAudioSettingsCard: React.FC<{ canOperate?: boolean; canManage?:
                   <span>{t('settings.alsa.slotsAdvisorTitle', 'Sound Card Slot Order Persistence')}</span>
                 </span>
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 uppercase">
-                  {diagnostics?.summary?.slots_conflict ? 'conflict' : 'unpinned'}
+                  {diagnostics?.summary?.slots_conflict
+                    ? t('settings.alsa.slotsBadgeConflict', 'conflict')
+                    : diagnostics?.summary?.slots_mismatch
+                    ? t('settings.alsa.slotsBadgeMismatch', 'hardware drift')
+                    : t('settings.alsa.slotsBadgeUnpinned', 'unpinned')}
                 </span>
               </div>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                {t('settings.alsa.slotsAdvisorDesc', 'Multiple audio cards detected without explicit slot pinning. Card indices (hw:0, hw:1) may shuffle asynchronously across reboots.')}
+                {diagnostics?.summary?.slots_mismatch && !diagnostics?.summary?.slots_unpinned
+                  ? t('settings.alsa.slotsMismatchDesc', 'Current ALSA hardware differs from /etc/modprobe.d/ slot pinning. Update /etc/modprobe.d/alsa-base.conf to pin all detected cards.')
+                  : t('settings.alsa.slotsAdvisorDesc', 'Multiple audio cards detected without explicit slot pinning. Card indices (hw:0, hw:1) may shuffle asynchronously across reboots.')}
               </p>
+
+              {(Boolean(diagnostics?.summary?.missing_modules?.length) || Boolean(diagnostics?.summary?.stale_modules?.length)) && (
+                <div className="flex flex-wrap gap-2 text-[10px] font-mono">
+                  {diagnostics?.summary?.missing_modules && diagnostics.summary.missing_modules.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 px-2 py-1 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)]">
+                      <span className="text-[var(--text-secondary)] font-sans">
+                        {t('settings.alsa.slotsMissingModules', 'Missing from modprobe:')}
+                      </span>
+                      {diagnostics.summary.missing_modules.map((mod, idx) => (
+                        <span key={`missing-${mod}-${idx}`} className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-bold">
+                          +{mod}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {diagnostics?.summary?.stale_modules && diagnostics.summary.stale_modules.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 px-2 py-1 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)]">
+                      <span className="text-[var(--text-secondary)] font-sans">
+                        {t('settings.alsa.slotsStaleModules', 'Stale in modprobe:')}
+                      </span>
+                      {diagnostics.summary.stale_modules.map((mod, idx) => (
+                        <span key={`stale-${mod}-${idx}`} className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 border border-blue-500/30 font-bold">
+                          -{mod}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Conflicting negative index notice (e.g. legacy snd-aloop.conf) */}
               {diagnostics?.summary?.slots_conflict && (

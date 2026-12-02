@@ -658,6 +658,12 @@
       "iommuBiosAlternative": "Alternativa: Si aquest equip no executa màquines virtuals i la BIOS ho permet, una altra opció és desactivar Intel VT-d directament a la BIOS.",
       "slotsAdvisorTitle": "Persistència de l'Ordre de Targetes de So",
       "slotsAdvisorDesc": "S'han detectat diverses targetes de so sense ordre fix a modprobe. Els índexs (hw:0, hw:1) poden alternar-se a cada reinici.",
+      "slotsMismatchDesc": "El maquinari ALSA detectat difereix dels slots fixats a /etc/modprobe.d/. Actualitzeu /etc/modprobe.d/alsa-base.conf per fixar totes les targetes.",
+      "slotsMissingModules": "Falten a modprobe:",
+      "slotsStaleModules": "Obsolets a modprobe:",
+      "slotsBadgeUnpinned": "sense fixar",
+      "slotsBadgeMismatch": "desfasament maquinari",
+      "slotsBadgeConflict": "conflicte",
       "copySnippet": "Copiar /etc/modprobe.d/alsa-base.conf",
       "copied": "Copiat!",
       "recheck": "Tornar a comprovar",
@@ -1314,7 +1320,9 @@
     "iommuHazardBadge": "Risc DMA VT-d / IOMMU",
     "iommuHazardTooltip": "Intel VT-d està actiu en mode estricte amb maquinari AudioScience. Risc d'error DMA i bloqueig del DSP.",
     "slotsUnpinnedBadge": "Slots ALSA sense fixar",
-    "slotsUnpinnedTooltip": "Múltiples targetes de so detectades sense assignació fixa a modprobe."
+    "slotsUnpinnedTooltip": "Múltiples targetes de so detectades sense assignació fixa a modprobe.",
+    "slotsMismatchBadge": "Slots ALSA desactualitzats",
+    "slotsMismatchTooltip": "Els slots ALSA fixats a modprobe no coincideixen amb el maquinari d'àudio detectat actualment."
   },
   "forge": {
     "title": "FFMPEG FORGE",
