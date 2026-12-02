@@ -61,9 +61,12 @@ export const ServicesDashboardCard: React.FC<ServicesDashboardCardProps> = ({ te
 
       <div className="grid grid-cols-4 gap-2">
         {/* Active (Configured active / attempting execution) */}
-        <div className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-xl p-2 text-center">
+        <div
+          className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-xl px-1.5 py-2 text-center"
+          title={t('dashboard.activeServices', 'Active Services')}
+        >
           <div className="text-[9px] uppercase font-bold text-text-secondary mb-0.5 truncate">
-            {t('dashboard.activeServices', 'Active')}
+            {t('dashboard.counterActive', 'Active')}
           </div>
           <div className="font-black text-lg text-brand-lime">
             {activeCount}
@@ -71,13 +74,16 @@ export const ServicesDashboardCard: React.FC<ServicesDashboardCardProps> = ({ te
         </div>
 
         {/* Running (Truly healthy running PID) */}
-        <div className={`bg-[var(--input-bg)] border rounded-xl p-2 text-center transition-colors ${
-          hasDegraded ? "border-red-500/40 bg-red-500/5" : "border-[var(--glass-border)]"
-        }`}>
+        <div
+          className={`bg-[var(--input-bg)] border rounded-xl px-1.5 py-2 text-center transition-colors ${
+            hasDegraded ? "border-red-500/40 bg-red-500/5" : "border-[var(--glass-border)]"
+          }`}
+          title={t('dashboard.runningServices', 'Running Services')}
+        >
           <div className={`text-[9px] uppercase font-bold mb-0.5 truncate ${
             hasDegraded ? "text-red-300" : "text-text-secondary"
           }`}>
-            {t('dashboard.runningServices', 'Running')}
+            {t('dashboard.counterRunning', 'Running')}
           </div>
           <div className={`font-black text-lg ${
             hasDegraded ? "text-red-400 animate-pulse" : "text-brand-lime"
@@ -87,13 +93,16 @@ export const ServicesDashboardCard: React.FC<ServicesDashboardCardProps> = ({ te
         </div>
 
         {/* Flapping (Unstable restart loop within sliding 10m window) */}
-        <div className={`bg-[var(--input-bg)] border rounded-xl p-2 text-center transition-colors ${
-          flappingCount > 0 ? "border-amber-500/40 bg-amber-500/5" : "border-[var(--glass-border)]"
-        }`}>
+        <div
+          className={`bg-[var(--input-bg)] border rounded-xl px-1.5 py-2 text-center transition-colors ${
+            flappingCount > 0 ? "border-amber-500/40 bg-amber-500/5" : "border-[var(--glass-border)]"
+          }`}
+          title={t('dashboard.flappingServices', 'Flapping')}
+        >
           <div className={`text-[9px] uppercase font-bold mb-0.5 truncate ${
             flappingCount > 0 ? "text-amber-300" : "text-text-secondary"
           }`}>
-            {t('dashboard.flappingServices', 'Flapping')}
+            {t('dashboard.counterFlapping', 'Flapping')}
           </div>
           <div className={`font-black text-lg ${
             flappingCount > 0 ? "text-amber-400 animate-pulse" : "text-text-secondary"
@@ -103,9 +112,12 @@ export const ServicesDashboardCard: React.FC<ServicesDashboardCardProps> = ({ te
         </div>
 
         {/* Inactive (Configured stopped) */}
-        <div className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-xl p-2 text-center">
+        <div
+          className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-xl px-1.5 py-2 text-center"
+          title={t('dashboard.inactiveServices', 'Inactive Services')}
+        >
           <div className="text-[9px] uppercase font-bold text-text-secondary mb-0.5 truncate">
-            {t('dashboard.inactiveServices', 'Inactive')}
+            {t('dashboard.counterInactive', 'Inactive')}
           </div>
           <div className="font-black text-lg text-text-secondary">
             {inactiveCount}

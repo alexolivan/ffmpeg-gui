@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.88.1] - 2026-12-02
+
+### Fixed
+- **Dashboard 4-Counter Labels (`ServicesDashboardCard.tsx`, `en/es/ca.json`)**:
+  - Replaced multi-word counter titles (`Active Services`, `Servicios Activos`, `Serveis Inactius`, etc.) with compact single-word counter labels (`Active` / `Running` / `Flapping` / `Inactive`, and localized equivalents `Activos` / `En curso` / `Flapping` / `Inactivos`) plus full descriptive hover tooltips so counter headers never truncate inside the 4-column grid.
+- **Unblocked Boot Schedule Reconciliation (`schedule_reconciler.py`, `main.py`)**:
+  - Moved `run_boot_schedule_reconciliation()` out of the tail of `auto_start_services()` into its own startup task (`startup_grace_delay + 2`s) so `reconcile_on_boot` is no longer blocked behind cumulative `startup_delay` tiers of slow `auto_start` services (e.g., 120s Order #2 streams).
+  - Added per-boot completion markers (`mark_boot_reconciled`, `is_boot_reconciled`, `clear_boot_reconciled_marker`) so Warm Reloads (`./update.sh`) skip reconciliation only when boot catch-up has already completed during the current boot, while clearing the marker on clean shutdown.
+
 ## [2.88.0] - 2026-12-02
 
 ### Added

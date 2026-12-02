@@ -4461,10 +4461,8 @@ async def peer_federation_sync_loop():
         except Exception as e:
             logger.error(f"Error in peer federation sync loop: {e}")
 
-async def auto_start_services(was_warm_reload: bool = False):
-    config_path = os.environ.get("CONFIG_FILE_PATH")
-    if not config_path:
-        config_path = "ffmpeg-gui.conf"
+def _get_startup_grace_delay() -> int:
+    config_path = os.environ.get("CONFIG_FILE_PATH") or "ffmpeg-gui.conf"
     grace_delay = 10
     if os.path.exists(config_path):
         try:
@@ -4475,6 +4473,11 @@ async def auto_start_services(was_warm_reload: bool = False):
                 grace_delay = cfg.getint("watchdog", "startup_grace_delay", fallback=10)
         except Exception:
             pass
+    return grace_delay
+
+
+async def auto_start_services(was_warm_reload: bool = False):
+    grace_delay = _get_startup_grace_delay()
 
     logger.info(f"Watchdog / Auto-start: Waiting startup grace delay ({grace_delay}s)...")
     await asyncio.sleep(grace_delay)
@@ -4531,14 +4534,39 @@ async def auto_start_services(was_warm_reload: bool = False):
         except Exception as e:
             logger.error(f"Failed to auto-start service {s_id} ({s_name}): {e}")
 
-    if was_warm_reload:
-        logger.info("Boot schedule reconciliation skipped (Warm Reload mode).")
-    else:
-        try:
-            from core.schedule_reconciler import reconcile_boot_schedules
-            await reconcile_boot_schedules(SessionLocal, process_manager)
-        except Exception as rec_err:
-            logger.error(f"Boot schedule reconciliation failed: {rec_err}")
+
+async def run_boot_schedule_reconciliation(
+    was_warm_reload: bool = False,
+    grace_delay_override: Optional[int] = None,
+):
+    """
+    Reconcile Start/Stop schedule windows independently of slow auto_start startup_delay tiers.
+    Skipped on Warm Reload only if boot reconciliation already completed during this OS boot.
+    """
+    from core.schedule_reconciler import (
+        is_boot_reconciled,
+        mark_boot_reconciled,
+        reconcile_boot_schedules,
+    )
+
+    if was_warm_reload and is_boot_reconciled():
+        logger.info("Boot schedule reconciliation skipped (already completed on this boot before Warm Reload).")
+        return
+
+    wait_sec = grace_delay_override if grace_delay_override is not None else (_get_startup_grace_delay() + 2)
+    if wait_sec > 0:
+        logger.info(f"Boot schedule reconciliation: waiting {wait_sec}s for Order #1 infrastructure readiness...")
+        await asyncio.sleep(wait_sec)
+
+    try:
+        summary = await reconcile_boot_schedules(SessionLocal, process_manager)
+        mark_boot_reconciled()
+        logger.info(
+            f"Boot schedule reconciliation completed (started={len(summary.get('started', []))}, "
+            f"skipped={len(summary.get('skipped', []))})."
+        )
+    except Exception as rec_err:
+        logger.error(f"Boot schedule reconciliation failed: {rec_err}")
 
 # Global LCD Manager instance
 lcd_manager = None
@@ -4890,6 +4918,7 @@ async def startup_event():
 
     asyncio.create_task(telemetry_broadcast_loop())
     asyncio.create_task(auto_start_services(was_warm_reload=was_warm_reload))
+    asyncio.create_task(run_boot_schedule_reconciliation(was_warm_reload=was_warm_reload))
     asyncio.create_task(peer_federation_sync_loop())
     asyncio.create_task(task_manager.execute_on_boot_cleanup())
     await task_manager.start_log_monitor()
@@ -5034,6 +5063,11 @@ async def shutdown_event():
             logger.warning(f"Failed writing warm reload marker on shutdown: {wr_err}")
     else:
         logger.info("Shutdown: Clean Stop mode active. Stopping all managed child stream processes...")
+        try:
+            from core.schedule_reconciler import clear_boot_reconciled_marker
+            clear_boot_reconciled_marker()
+        except Exception as br_err:
+            logger.warning(f"Failed clearing boot reconciled marker on shutdown: {br_err}")
         try:
             await process_manager.stop_all_processes(graceful=True)
         except Exception as e:

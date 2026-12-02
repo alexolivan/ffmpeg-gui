@@ -12,8 +12,11 @@ from fastapi.testclient import TestClient
 import main
 from core.process_manager import ProcessManager
 from core.schedule_reconciler import (
+    clear_boot_reconciled_marker,
     consume_warm_reload_marker,
     evaluate_boot_schedule_window,
+    is_boot_reconciled,
+    mark_boot_reconciled,
     preview_schedule_window,
     reconcile_boot_schedules,
     write_warm_reload_marker,
@@ -326,15 +329,50 @@ class TestScheduleReconcilerIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(started_ids, [self.svc1.id, self.svc2.id])
         self.assertEqual(mock_audit.call_count, 2)
 
-    async def test_auto_start_services_skips_reconcile_on_warm_reload(self):
-        with patch("asyncio.sleep", new_callable=AsyncMock), \
-             patch("core.schedule_reconciler.reconcile_boot_schedules", new_callable=AsyncMock) as mock_rec, \
-             patch.object(main.process_manager, "start_process", new_callable=AsyncMock):
-            await main.auto_start_services(was_warm_reload=True)
-            mock_rec.assert_not_awaited()
+    async def test_boot_reconciled_marker_lifecycle(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            marker_path = os.path.join(tmpdir, "boot_reconciled.flag")
+            self.assertFalse(is_boot_reconciled(marker_path))
+            mark_boot_reconciled(marker_path)
+            self.assertTrue(is_boot_reconciled(marker_path))
+            clear_boot_reconciled_marker(marker_path)
+            self.assertFalse(is_boot_reconciled(marker_path))
 
-            await main.auto_start_services(was_warm_reload=False)
-            mock_rec.assert_awaited_once()
+    async def test_run_boot_schedule_reconciliation_cold_boot_warm_reload_and_clean_stop(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            marker_path = os.path.join(tmpdir, "boot_reconciled.flag")
+            with patch("core.schedule_reconciler.get_boot_reconciled_flag_path", return_value=marker_path), \
+                 patch("core.schedule_reconciler.reconcile_boot_schedules", new_callable=AsyncMock, return_value={"started": [], "skipped": []}) as mock_rec:
+                # 1. Cold boot runs reconciliation immediately after grace_delay + 2 without waiting for auto_start delays
+                await main.run_boot_schedule_reconciliation(was_warm_reload=False, grace_delay_override=0)
+                mock_rec.assert_awaited_once()
+                self.assertTrue(is_boot_reconciled(marker_path))
+
+                # 2. Warm reload skips ONLY if boot reconciliation already completed on this boot
+                mock_rec.reset_mock()
+                await main.run_boot_schedule_reconciliation(was_warm_reload=True, grace_delay_override=0)
+                mock_rec.assert_not_awaited()
+
+                # 3. Warm reload STILL reconciles if previous boot reconciliation was interrupted before completing
+                clear_boot_reconciled_marker(marker_path)
+                await main.run_boot_schedule_reconciliation(was_warm_reload=True, grace_delay_override=0)
+                mock_rec.assert_awaited_once()
+                self.assertTrue(is_boot_reconciled(marker_path))
+
+                # 4. Clean stop clears the boot reconciled marker so next startup reconciles
+                prev_shutdown_flag = main._shutdown_initialized
+                main._shutdown_initialized = False
+                main.set_reload_mode(False)
+                try:
+                    with patch.object(main.scheduler, "stop", new_callable=AsyncMock), \
+                         patch.object(main.task_manager, "stop_log_monitor", new_callable=AsyncMock), \
+                         patch.object(main.process_manager, "stop_all_processes", new_callable=AsyncMock), \
+                         patch("core.hardware_health.hardware_health_manager.stop_worker"), \
+                         patch.object(main.notification_manager, "stop_worker"):
+                        await main.shutdown_event()
+                finally:
+                    main._shutdown_initialized = prev_shutdown_flag
+                self.assertFalse(is_boot_reconciled(marker_path))
 
     def test_window_preview_api_endpoint(self):
         client = TestClient(main.app)

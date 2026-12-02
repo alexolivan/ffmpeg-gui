@@ -11,14 +11,51 @@ from utils.datetime_utils import format_utc_iso, normalize_to_naive_utc, parse_i
 logger = logging.getLogger("ScheduleReconciler")
 
 WARM_RELOAD_FLAG_FILENAME = "ffmpeg-gui-warm-reload.flag"
+BOOT_RECONCILED_FLAG_FILENAME = "ffmpeg-gui-boot-reconciled.flag"
 DEFAULT_WARM_RELOAD_MAX_AGE_SECONDS = 120
+
+
+def _get_volatile_flag_path(filename: str) -> str:
+    """Return a volatile RAM path (/dev/shm preferred, /tmp fallback) for runtime markers."""
+    if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK):
+        return os.path.join("/dev/shm", filename)
+    return os.path.join("/tmp", filename)
 
 
 def get_warm_reload_flag_path() -> str:
     """Return the volatile RAM path used to signal a Warm Reload across restart."""
-    if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK):
-        return os.path.join("/dev/shm", WARM_RELOAD_FLAG_FILENAME)
-    return os.path.join("/tmp", WARM_RELOAD_FLAG_FILENAME)
+    return _get_volatile_flag_path(WARM_RELOAD_FLAG_FILENAME)
+
+
+def get_boot_reconciled_flag_path() -> str:
+    """Return the volatile RAM path recording that boot schedule reconciliation ran."""
+    return _get_volatile_flag_path(BOOT_RECONCILED_FLAG_FILENAME)
+
+
+def mark_boot_reconciled(flag_path: Optional[str] = None) -> None:
+    """Record that boot schedule reconciliation completed for the current OS boot."""
+    target = flag_path or get_boot_reconciled_flag_path()
+    try:
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(f"{time.time():.6f}")
+    except Exception as err:
+        logger.warning(f"Failed writing boot reconciled marker at '{target}': {err}")
+
+
+def is_boot_reconciled(flag_path: Optional[str] = None) -> bool:
+    """Return True if boot schedule reconciliation has already completed on this boot."""
+    target = flag_path or get_boot_reconciled_flag_path()
+    return os.path.exists(target)
+
+
+def clear_boot_reconciled_marker(flag_path: Optional[str] = None) -> None:
+    """Remove the boot reconciled marker on clean shutdown so the next startup reconciles."""
+    target = flag_path or get_boot_reconciled_flag_path()
+    if os.path.exists(target):
+        try:
+            os.remove(target)
+        except OSError:
+            pass
 
 
 def write_warm_reload_marker(flag_path: Optional[str] = None) -> None:
