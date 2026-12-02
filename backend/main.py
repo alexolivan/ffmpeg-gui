@@ -3633,9 +3633,30 @@ async def get_decklink_devices():
         except Exception as e:
             logger.warning(f"Error fallback querying decklink sinks: {e}")
 
+    device_details = {}
+    try:
+        dl_devices = await decklink_manager.get_devices()
+        for dev in dl_devices or []:
+            d_name = str(dev.get("display_name") or "").strip()
+            if not d_name:
+                continue
+            device_details[d_name] = {
+                "duplex_mode": dev.get("duplex_mode"),
+                "profile_code": dev.get("profile_code"),
+                "is_inactive": bool(dev.get("is_inactive")),
+                "supports_capture": bool(dev.get("supports_capture", True)),
+                "supports_playback": bool(dev.get("supports_playback", True)),
+                "connector_mapping": dev.get("connector_mapping"),
+                "sub_device_index": dev.get("sub_device_index"),
+                "num_sub_devices": dev.get("num_sub_devices"),
+            }
+    except (Exception, StopIteration):
+        device_details = {}
+
     return {
         "inputs": list(dict.fromkeys(inputs)),
-        "outputs": list(dict.fromkeys(outputs))
+        "outputs": list(dict.fromkeys(outputs)),
+        "device_details": device_details,
     }
 
 

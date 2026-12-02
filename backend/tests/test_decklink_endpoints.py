@@ -72,6 +72,7 @@ class TestDecklinkEndpoints(unittest.TestCase):
         data = response.json()
         self.assertEqual(data["inputs"], ["Intensity Pro"])
         self.assertEqual(data["outputs"], ["Intensity Pro"])
+        self.assertIn("device_details", data)
 
     @patch("asyncio.create_subprocess_exec")
     def test_get_decklink_formats_modern_format(self, mock_exec):
