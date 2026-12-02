@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.85.5] - 2026-12-02
+
+### Fixed
+- **Live Crystalfontz LCD Connection Reporting (`cfa635.py`, `manager.py`, `main.py`, `cloud_tunnel_client.py`)**:
+  - Fixed `LCDManager.start()` leaving `_running = True` when `driver.connect()` fails (e.g., when a disk image is moved to a server without `/dev/ttyACM0`), added `LCDManager.is_connected` checking an open serial handle, cleared `Cfa635Driver.ser` on disconnect, and handled hot-unplug serial exceptions in `_read_loop()`.
+  - Updated WebSocket telemetry, `/api/status`, `/api/lcd/locator`, `/settings/lcd/probe`, `/system/capabilities`, and `CloudTunnelClient` heartbeats to report live LCD hardware connectivity instead of trusting `lcd_manager._running` or `settings.lcd_enabled`.
+- **ALSA Slots Hardware-Drift Detection (`alsa_manager.py`, `AlsaAudioSettingsCard.tsx`, `DashboardView.tsx`, `en/es/ca` locales)**:
+  - Updated `AlsaManager.get_alsa_slots_status()` and `get_alsa_advisor_diagnostics()` to cross-check `options snd slots=...` in `/etc/modprobe.d/` against currently detected sound card kernel modules (normalized for `-`/`_`), surfacing `slots_mismatch`, `missing_modules`, and `stale_modules` when hardware is added or removed (such as an AudioScience card after disk migration).
+  - Updated Dashboard ALSA status badges, the Settings ALSA Kernel Advisor banner, and `en`/`es`/`ca` translations to surface hardware drift alongside the updated `/etc/modprobe.d/alsa-base.conf` snippet.
+
 ## [2.85.4] - 2026-12-02
 
 ### Fixed
