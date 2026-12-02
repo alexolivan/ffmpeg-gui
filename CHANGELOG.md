@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.86.0] - 2026-12-02
+
+### Added
+- **DeckLink Duo 2 / Quad 2 Profile Switching & BNC Connector Mapping (`decklink-ctl v1.1.0`, `decklink_manager.py`, `DecklinkSettingsCard.tsx`, `main.py`)**:
+  - Upgraded `decklink-ctl` to `v1.1.0` (`backend/forge/sources/decklink-ctl/main.cpp` & `DecklinkToolsRecipe.VERSION = "1.1.0"`) with `IDeckLinkProfileManager` pair-profile switching (`1dfd`, `2dhd`, `2dfd`, `4dhd`, `1dhd`), `ProfileActivated` synchronization, `WriteConfigurationToPreferences()` persistence, `BMDDeckLinkDeviceGroupID` / `BMDDeckLinkVideoIOSupport` reporting, and real `HRESULT` error propagation.
+  - Updated `DecklinkManager.enrich_device_metadata()` and `/decklink/devices` (`device_details`) to compute shared `card_group_id` (grouping Duo 2's 4 sub-devices into one physical card instead of 4 separate entries), `profile_code`, `is_inactive`, `supports_capture`/`supports_playback`, and SDI connector mappings (`SDI 1 + 3 (RX + TX)`, `Unmapped (paired with Ch #1)`, etc.).
+  - Updated `DecklinkSettingsCard.tsx` with physical card grouping, inactive channel indicators/hints, SDI connector mapping telemetry, real `IDeckLinkProfileManager` profile selection, and Forge rebuild guidance when running legacy `decklink-ctl <= v1.0.2`.
+- **Direction & Duplex-Aware DeckLink Selectors (`physicalDeviceUsage.ts`, `PhysicalDeviceUsageBanner.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`)**:
+  - Annotated DeckLink input/output dropdowns with SDI connector mapping and blocked/inactive indicators (`⛔ Inactive`, `⛔ Unsupported direction`), surfaced actionable non-blocking warning banners when an inactive sub-device or capture/playout mismatch is selected, and suppressed false half-duplex conflict warnings on sub-devices running in Full Duplex mode.
+
+### Fixed
+- **DeckLink Active Process Conflict Check & Config Error Bubbling (`decklink_manager.py`)**:
+  - Fixed `configure_device()` calling missing `process_manager.get_active_processes()` by also inspecting running `Service` database rows for active DeckLink bindings, supporting `--profile` and `--video-input-connection`/`--video-output-connection` CLI flags, and surfacing non-zero `decklink-ctl` JSON errors cleanly.
+
 ## [2.85.6] - 2026-12-02
 
 ### Added
