@@ -24,6 +24,8 @@ interface SidebarProps {
   logoText?: string;
   logoPath?: string;
   accentColor?: string;
+  nodeAlias?: string;
+  nodeName?: string;
   onLogout?: () => void;
   isCloudHubSession?: boolean;
   permissions?: EdgePermissionsSummary | null;
@@ -35,11 +37,16 @@ const Sidebar: React.FC<SidebarProps> = ({
   logoText = 'FF', 
   logoPath, 
   accentColor = '#FF6B00',
+  nodeAlias,
+  nodeName,
   onLogout,
   isCloudHubSession = false,
   permissions,
 }) => {
   const { t } = useTranslation();
+  const primaryNodeId = (nodeAlias || nodeName || 'NODE-01').trim();
+  const secondaryNodeId = nodeName && nodeName.trim() && nodeName.trim() !== primaryNodeId ? nodeName.trim() : null;
+  const fullNodeTitle = secondaryNodeId ? `${primaryNodeId} — ${secondaryNodeId}` : primaryNodeId;
 
   const allItems = [
     {
@@ -99,6 +106,28 @@ const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <span className="text-black font-black text-xl">{logoText}</span>
         )}
+      </div>
+
+      <div
+        className="w-full px-2 lg:px-4 mb-5"
+        title={fullNodeTitle}
+      >
+        <div className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-xl px-2 py-2 lg:px-3 lg:py-2 flex items-center justify-center lg:justify-start gap-2 min-w-0">
+          <span className="w-2 h-2 rounded-full bg-brand-lime shrink-0" />
+          <div className="hidden lg:flex flex-col min-w-0 flex-1">
+            <span className="text-xs font-black font-mono text-[var(--text-primary)] tracking-tight truncate">
+              {primaryNodeId}
+            </span>
+            {secondaryNodeId && (
+              <span className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
+                {secondaryNodeId}
+              </span>
+            )}
+          </div>
+          <span className="lg:hidden text-[9px] font-black font-mono text-[var(--text-primary)] truncate max-w-[3.25rem]">
+            {primaryNodeId}
+          </span>
+        </div>
       </div>
       
       <div className="flex-1 flex flex-col gap-6 w-full px-4">
