@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
+  DecklinkDeviceCapability,
   PhysicalDeviceDirection,
   PhysicalDeviceEvaluation,
   PhysicalDeviceUsageEntry,
@@ -10,12 +11,14 @@ interface PhysicalDeviceUsageBannerProps {
   evaluation: PhysicalDeviceEvaluation | null;
   deviceLabel: string;
   currentDirection: PhysicalDeviceDirection;
+  capability?: DecklinkDeviceCapability | null;
 }
 
 export const PhysicalDeviceUsageBanner: React.FC<PhysicalDeviceUsageBannerProps> = ({
   evaluation,
   deviceLabel,
   currentDirection,
+  capability,
 }) => {
   const { t } = useTranslation();
 
@@ -37,6 +40,56 @@ export const PhysicalDeviceUsageBanner: React.FC<PhysicalDeviceUsageBannerProps>
         return `${e.ownerName} (${typeLabel} · ${dirLabel})`;
       })
       .join(', ');
+
+  if (evaluation.severity === 'inactive') {
+    return (
+      <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[var(--text-primary)] text-xs mt-1.5">
+        <span className="text-sm shrink-0">⛔</span>
+        <div className="space-y-0.5 min-w-0">
+          <div className="font-semibold text-amber-400">
+            {t('physicalDeviceUsage.inactiveTitle', 'DeckLink sub-device is currently inactive')}
+          </div>
+          <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed break-words">
+            {t(
+              'physicalDeviceUsage.inactiveDesc',
+              '"{{device}}" is unmapped because its paired port is operating in Full Duplex mode{{connectorHint}}. Switch the card profile to Half Duplex under Hardware & I/O > DeckLink to use this port independently.',
+              {
+                device: deviceLabel,
+                connectorHint: capability?.connector_mapping ? ` (${capability.connector_mapping})` : '',
+              }
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (evaluation.severity === 'unsupported_direction') {
+    const dirLabel =
+      currentDirection === 'input'
+        ? t('physicalDeviceUsage.directionInput', 'Input')
+        : t('physicalDeviceUsage.directionOutput', 'Output');
+    return (
+      <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[var(--text-primary)] text-xs mt-1.5">
+        <span className="text-sm shrink-0">⛔</span>
+        <div className="space-y-0.5 min-w-0">
+          <div className="font-semibold text-red-400">
+            {t('physicalDeviceUsage.unsupportedDirectionTitle', 'Selected DeckLink connector does not support this direction')}
+          </div>
+          <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed break-words">
+            {t(
+              'physicalDeviceUsage.unsupportedDirectionDesc',
+              '"{{device}}" does not support {{direction}} in its current hardware configuration.',
+              {
+                device: deviceLabel,
+                direction: dirLabel,
+              }
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (evaluation.severity === 'running_same') {
     const dirLabel =

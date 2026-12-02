@@ -101,4 +101,71 @@ describe('physicalDeviceUsage helpers', () => {
     expect(freeEval.severity).toBe('available');
     expect(vi.fn()).toBeDefined();
   });
+
+  it('flags inactive sub-devices, unsupported directions, and suppresses false half-duplex conflict in full duplex mode', () => {
+    const services: ProcessOrTaskLike[] = [
+      {
+        id: 21,
+        name: 'Duo 1 Playout',
+        status: 'running',
+        output_config: { type: 'decklink', device: 'DeckLink Duo (1)' },
+      },
+    ];
+    const bindings = extractPhysicalDeviceBindings(services, [], new Set());
+
+    // 1. Inactive sub-device (e.g. Duo (3) in 1dfd profile)
+    const inactiveEval = evaluatePhysicalDeviceUsage(
+      bindings,
+      'decklink',
+      'DeckLink Duo (3)',
+      'input',
+      99,
+      false,
+      { is_inactive: true, duplex_mode: 'inactive', connector_mapping: 'Unmapped (paired with Ch #1)' }
+    );
+    expect(inactiveEval.severity).toBe('inactive');
+    const inactiveSuffix = formatPhysicalDeviceOptionSuffix(inactiveEval, mockT, {
+      is_inactive: true,
+      connector_mapping: 'Unmapped (paired with Ch #1)',
+    });
+    expect(inactiveSuffix).toContain('⛔');
+    expect(inactiveSuffix).toContain('Unmapped (paired with Ch #1)');
+
+    // 2. Full duplex allows concurrent opposite direction without warning
+    const fullDuplexInput = evaluatePhysicalDeviceUsage(
+      bindings,
+      'decklink',
+      'DeckLink Duo (1)',
+      'input',
+      22,
+      false,
+      { duplex_mode: 'full', supports_capture: true, supports_playback: true, connector_mapping: 'SDI 1 + 3 (RX + TX)' }
+    );
+    expect(fullDuplexInput.severity).toBe('available');
+
+    // 3. Half duplex still warns on opposite direction
+    const halfDuplexInput = evaluatePhysicalDeviceUsage(
+      bindings,
+      'decklink',
+      'DeckLink Duo (1)',
+      'input',
+      22,
+      false,
+      { duplex_mode: 'half', supports_capture: true, supports_playback: true }
+    );
+    expect(halfDuplexInput.severity).toBe('running_opposite');
+
+    // 4. Unsupported direction (e.g. Mini Recorder selected as output)
+    const unsupportedOut = evaluatePhysicalDeviceUsage(
+      bindings,
+      'decklink',
+      'DeckLink Mini Recorder',
+      'output',
+      23,
+      false,
+      { supports_capture: true, supports_playback: false, duplex_mode: 'simplex' }
+    );
+    expect(unsupportedOut.severity).toBe('unsupported_direction');
+    expect(formatPhysicalDeviceOptionSuffix(unsupportedOut, mockT)).toContain('⛔');
+  });
 });

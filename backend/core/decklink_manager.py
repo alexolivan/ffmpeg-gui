@@ -263,6 +263,115 @@ class DecklinkManager:
 
         return "decklink-ctl (SDK Available)"
 
+    @staticmethod
+    def decode_profile_code(profile_id: Any) -> str:
+        """Decode a 32-bit Blackmagic FourCC profile ID (e.g. 828663396 -> '1dfd')."""
+        try:
+            pid = int(profile_id or 0)
+        except (TypeError, ValueError):
+            return ""
+        if pid <= 0:
+            return ""
+        chars = []
+        for shift in (24, 16, 8, 0):
+            ch = (pid >> shift) & 0xFF
+            if ch < 0x20 or ch > 0x7E:
+                return ""
+            chars.append(chr(ch))
+        return "".join(chars)
+
+    @classmethod
+    def _derive_connector_mapping(cls, dev: Dict[str, Any], is_inactive: bool, supports_capture: bool, supports_playback: bool) -> str:
+        model_l = str(dev.get("model_name") or dev.get("display_name") or "").lower()
+        duplex = str(dev.get("duplex_mode") or "").lower()
+        try:
+            sub_idx = int(dev.get("sub_device_index") or 0)
+            num_subs = int(dev.get("num_sub_devices") or 1)
+        except (TypeError, ValueError):
+            sub_idx, num_subs = 0, 1
+
+        if "duo" in model_l and num_subs == 4:
+            if is_inactive:
+                paired_ch = (sub_idx - 2) + 1 if sub_idx >= 2 else sub_idx + 1
+                return f"Unmapped (paired with Ch #{paired_ch})"
+            if duplex == "full" and sub_idx < 2:
+                sdi_primary = sub_idx + 1
+                sdi_paired = sub_idx + 3
+                return f"SDI {sdi_primary} + {sdi_paired} (RX + TX)"
+            return f"SDI {sub_idx + 1} (RX / TX)"
+
+        if "quad" in model_l and num_subs == 8:
+            if is_inactive:
+                paired_ch = (sub_idx - 4) + 1 if sub_idx >= 4 else sub_idx + 1
+                return f"Unmapped (paired with Ch #{paired_ch})"
+            if duplex == "full" and sub_idx < 4:
+                sdi_primary = sub_idx + 1
+                sdi_paired = sub_idx + 5
+                return f"SDI {sdi_primary} + {sdi_paired} (RX + TX)"
+            return f"SDI {sub_idx + 1} (RX / TX)"
+
+        if is_inactive:
+            return "Inactive"
+        if supports_capture and supports_playback:
+            return "Capture / Playout"
+        if supports_capture:
+            return "Capture Only"
+        if supports_playback:
+            return "Playout Only"
+        return "General SDI/HDMI"
+
+    @classmethod
+    def enrich_device_metadata(cls, devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Normalize card group IDs, profile codes, active/inactive flags, I/O support, and BNC connector maps."""
+        enriched: List[Dict[str, Any]] = []
+        for raw in devices or []:
+            dev = dict(raw)
+            topo_id = 0
+            try:
+                topo_id = int(dev.get("topological_id") or 0)
+            except (TypeError, ValueError):
+                topo_id = 0
+
+            dev_group = 0
+            try:
+                dev_group = int(dev.get("device_group_id") or 0)
+            except (TypeError, ValueError):
+                dev_group = 0
+
+            if dev_group > 0:
+                card_group_id: Any = f"grp_{dev_group}"
+            elif topo_id > 255:
+                card_group_id = f"topo_{topo_id >> 8}"
+            else:
+                card_group_id = str(dev.get("model_name") or dev.get("display_name") or f"idx_{dev.get('index', 0)}")
+
+            duplex = str(dev.get("duplex_mode") or "").lower().strip()
+            is_inactive = duplex == "inactive"
+
+            profile_code = str(dev.get("profile_code") or "").strip() or cls.decode_profile_code(dev.get("profile_id"))
+
+            v_in = int(dev.get("video_input_connections") or 0)
+            v_out = int(dev.get("video_output_connections") or 0)
+            if is_inactive:
+                supports_capture = False
+                supports_playback = False
+            else:
+                supports_capture = bool(dev["supports_capture"]) if "supports_capture" in dev else (v_in > 0)
+                supports_playback = bool(dev["supports_playback"]) if "supports_playback" in dev else (v_out > 0)
+
+            dev["card_group_id"] = card_group_id
+            dev["profile_code"] = profile_code
+            dev["is_inactive"] = is_inactive
+            dev["supports_capture"] = supports_capture
+            dev["supports_playback"] = supports_playback
+            if not isinstance(dev.get("available_profiles"), list):
+                dev["available_profiles"] = []
+            dev["connector_mapping"] = dev.get("connector_mapping") or cls._derive_connector_mapping(
+                dev, is_inactive, supports_capture, supports_playback
+            )
+            enriched.append(dev)
+        return enriched
+
     async def get_devices(self, db: Optional[Session] = None) -> List[Dict[str, Any]]:
         """Invoca 'decklink-ctl list' para obtener la lista estructurada de tarjetas y subdispositivos."""
         helper_path = self.get_active_helper_path(db)
@@ -280,14 +389,14 @@ class DecklinkManager:
             if proc.returncode == 0 and stdout:
                 data = json.loads(stdout.decode("utf-8"))
                 if data.get("success"):
-                    self._cache_devices = data.get("devices", [])
+                    self._cache_devices = self.enrich_device_metadata(data.get("devices", []))
                     return self._cache_devices
                 else:
                     logger.warning(f"decklink-ctl list returned error: {data.get('error')}")
         except Exception as e:
             logger.warning(f"Failed to execute decklink-ctl list: {e}")
 
-        return self._cache_devices
+        return self.enrich_device_metadata(self._cache_devices)
 
     def list_devices_sync(self, db: Optional[Session] = None) -> List[Dict[str, Any]]:
         """Invoca 'decklink-ctl list' o sondea PCI de forma síncrona para obtener las tarjetas DeckLink."""
@@ -303,7 +412,7 @@ class DecklinkManager:
                 if res.returncode == 0 and res.stdout:
                     data = json.loads(res.stdout)
                     if data.get("success") and data.get("devices"):
-                        self._cache_devices = data.get("devices", [])
+                        self._cache_devices = self.enrich_device_metadata(data.get("devices", []))
                         return self._cache_devices
                     elif not data.get("success"):
                         logger.warning(f"Sync decklink-ctl list returned error: {data.get('error')}")
@@ -421,18 +530,25 @@ class DecklinkManager:
                 "error": "decklink-ctl helper no disponible. Compile la receta 'DeckLink Tools' en la Forja.",
             }
 
-        # Safety Check: Inspect active services in ProcessManager
-        if process_manager is not None:
+        # Safety Check: Inspect active services in ProcessManager / DB
+        dev_str = str(device_id).strip().lower()
+        target_display_names = {dev_str}
+        for cached_dev in self._cache_devices or []:
+            if str(cached_dev.get("persistent_id", "")) == str(device_id) or str(cached_dev.get("index", "")) == str(device_id):
+                dn = str(cached_dev.get("display_name") or "").strip().lower()
+                if dn:
+                    target_display_names.add(dn)
+
+        if process_manager is not None and hasattr(process_manager, "get_active_processes"):
             try:
                 active_procs = process_manager.get_active_processes()
                 for p in active_procs:
                     cfg = getattr(p, "config", {}) or {}
                     input_url = str(cfg.get("input_url", "")).lower()
                     output_url = str(cfg.get("output_url", "")).lower()
-                    dev_str = str(device_id).lower()
-                    
+
                     if "decklink" in input_url or "decklink" in output_url:
-                        if dev_str in input_url or dev_str in output_url:
+                        if any(name in input_url or name in output_url for name in target_display_names if name):
                             return {
                                 "success": False,
                                 "conflict": True,
@@ -441,15 +557,42 @@ class DecklinkManager:
             except Exception as e:
                 logger.warning(f"Error checking active process conflicts: {e}")
 
+        if db is not None:
+            try:
+                running_services = db.query(Service).filter(Service.status == "running").all()
+                for svc in running_services:
+                    cfg = getattr(svc, "config", {}) or {}
+                    in_cfg = getattr(svc, "input_config", None) or cfg.get("input_config") or {}
+                    out_cfg = getattr(svc, "output_config", None) or cfg.get("output_config") or {}
+                    in_devs = [
+                        str(in_cfg.get("device", "")).strip().lower(),
+                        str((in_cfg.get("input1") or {}).get("device", "") if isinstance(in_cfg.get("input1"), dict) else "").strip().lower(),
+                        str((in_cfg.get("input2") or {}).get("device", "") if isinstance(in_cfg.get("input2"), dict) else "").strip().lower(),
+                    ]
+                    out_dev = str(out_cfg.get("device", "")).strip().lower()
+                    if any(d in target_display_names for d in (*in_devs, out_dev) if d):
+                        return {
+                            "success": False,
+                            "conflict": True,
+                            "error": f"El dispositivo DeckLink '{device_id}' está siendo utilizado por el servicio activo '{getattr(svc, 'alias', None) or getattr(svc, 'name', svc.id)}'. Detenga el servicio antes de reconfigurar.",
+                        }
+            except Exception as e:
+                logger.warning(f"Error checking DB running services for DeckLink conflicts: {e}")
+
         # Build CLI arguments
         cmd_args = [helper_path, "configure", f"--device={device_id}"]
-        
-        if "duplex" in payload and payload["duplex"]:
+
+        if payload.get("profile"):
+            cmd_args.append(f"--profile={payload['profile']}")
+        elif payload.get("duplex"):
             cmd_args.append(f"--duplex={payload['duplex']}")
-        if "default_mode" in payload and payload["default_mode"]:
+        if payload.get("default_mode"):
             cmd_args.append(f"--default-mode={payload['default_mode']}")
-        if "connection" in payload and payload["connection"]:
-            cmd_args.append(f"--connection={payload['connection']}")
+        video_in_conn = payload.get("video_input_connection") or payload.get("connection")
+        if video_in_conn:
+            cmd_args.append(f"--video-input-connection={video_in_conn}")
+        if payload.get("video_output_connection"):
+            cmd_args.append(f"--video-output-connection={payload['video_output_connection']}")
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -457,11 +600,17 @@ class DecklinkManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-            if proc.returncode == 0 and stdout:
-                return json.loads(stdout.decode("utf-8"))
-            
-            err_msg = stderr.decode("utf-8").strip() if stderr else f"Error code {proc.returncode}"
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=8.0)
+            stdout_text = stdout.decode("utf-8").strip() if stdout else ""
+            if stdout_text:
+                try:
+                    parsed = json.loads(stdout_text)
+                    if proc.returncode == 0 or ("success" in parsed or "error" in parsed):
+                        return parsed
+                except json.JSONDecodeError:
+                    pass
+
+            err_msg = stderr.decode("utf-8").strip() if stderr else (stdout_text or f"Error code {proc.returncode}")
             return {"success": False, "error": err_msg}
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -585,6 +734,10 @@ class DecklinkManager:
                 logger.warning(f"Error mapping active processes to DeckLink devices: {e}")
 
         # Compatibility Assessment
+        devices = self.enrich_device_metadata(devices)
+        helper_supports_profiles = bool(
+            helper_ver and not any(v in helper_ver for v in ("v1.0.0", "v1.0.1", "v1.0.2"))
+        )
         is_ready = bool(driver_ver and helper_path and len(devices) > 0 and not firmware_info.get("needs_update"))
         status_code = "READY" if is_ready else "WARNING" if (driver_ver and helper_path) else "SETUP_REQUIRED"
 
@@ -594,6 +747,7 @@ class DecklinkManager:
             "helper_path": helper_path,
             "helper_version": helper_ver,
             "helper_available": bool(helper_path),
+            "helper_supports_profiles": helper_supports_profiles,
             "firmware": firmware_info,
             "devices": devices,
             "device_count": len(devices),
