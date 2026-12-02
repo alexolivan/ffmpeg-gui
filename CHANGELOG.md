@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.85.2] - 2026-12-02
+
+### Fixed
+- **Reattached Service Stop Cleanup & Orchestrator Active Check (`process_manager.py`, `task_manager.py`)**:
+  - Moved `self.processes.pop(process_id, None)` outside the `if proc:` branch inside `ProcessManager.stop_process()` so stopping a process reattached after a daemon restart (whose `self.processes[id]` placeholder is `None`) no longer leaves stale `{id: None}` entries behind.
+  - Hardened `TaskManager._execute_service_restart()` active-state evaluation to require a live process handle (`returncode is None`) or active `reattached_pids` entry rather than raw key presence in `self.processes`, preventing subsequent `start` orchestrator runs from falsely skipping stopped services as `"already stopped (skipped)"`.
+
 ## [2.85.1] - 2026-12-01
 
 ### Fixed

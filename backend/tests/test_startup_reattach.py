@@ -302,3 +302,37 @@ class TestStartupReattach(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.05)
                 mock_sidecars.assert_called_with(pw_id)
 
+    @patch("core.process_manager.cleanup_rogue_processes")
+    @patch("psutil.pid_exists", return_value=False)
+    async def test_stop_reattached_process_clears_processes_and_reattached_pids(self, mock_pid_exists, mock_cleanup):
+        svc = MediaProcess(
+            name="Reattached Service",
+            type="service",
+            service_type="ffmpeg_stream",
+            input_config={"type": "lavfi", "path": "testsrc"},
+            output_config={"type": "null"},
+            codec_config={},
+            status="running",
+            pid=987654,
+        )
+        self.db.add(svc)
+        self.db.commit()
+        svc_id = svc.id
+
+        pm = main.process_manager
+        pm.processes[svc_id] = None
+        pm.reattached_pids[svc_id] = 987654
+        try:
+            await pm.stop_process(svc_id, graceful=True, is_restart=False)
+            self.assertNotIn(svc_id, pm.processes)
+            self.assertNotIn(svc_id, pm.reattached_pids)
+
+            self.db.expire_all()
+            refreshed = self.db.query(MediaProcess).get(svc_id)
+            self.assertEqual(refreshed.status, "stopped")
+            self.assertIsNone(refreshed.pid)
+        finally:
+            pm.processes.pop(svc_id, None)
+            pm.reattached_pids.pop(svc_id, None)
+
+
