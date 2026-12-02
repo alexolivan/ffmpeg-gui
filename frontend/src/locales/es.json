@@ -2232,14 +2232,16 @@
       "filterPendingOnly": "Solo pendientes",
       "addAllPending": "Añadir pendientes ({{count}})",
       "cardAllPending": "Todos con Reinicio Pendiente",
-      "cronPlaceholder": "ej. 0 4 * * * (04:00 UTC diario)",
-      "cronDefaultHint": "Por defecto: 0 4 * * * (04:00 UTC diario)"
+      "cronPlaceholder": "ej. 0 4 * * * (04:00 hora local del servidor)",
+      "cronDefaultHint": "Por defecto: 0 4 * * * (04:00 hora local del servidor)"
     },
     "triggerMechanism": "Mecanismo de Disparo",
     "recurringCronOption": "Recurrente (Programación Cron)",
     "oneShotOption": "Una sola vez (Fecha y Hora)",
     "manualOption": "Solo Disparo Manual (Bajo Demanda)",
-    "cronUtcHint": "Las programaciones Cron usan formato 24h UTC.",
+    "cronUtcHint": "Las programaciones Cron usan la hora local 24h del servidor (con cambio horario DST).",
+    "cronPreviewNext": "Próxima ejecución: {{datetime}} ({{tz}})",
+    "cronPreviewInvalid": "Expresión Cron no válida",
     "invalidScheduleDateTime": "Introduce una fecha válida (año 2024–2099) y hora en formato 24h.",
     "forgeBuild": {
       "badge": "COMPILACIÓN FORGE",
@@ -2258,7 +2260,7 @@
       "resourcesTitle": "Límite de Recursos y Opciones de Compilación",
       "cardTargetLabel": "Perfiles Forge:",
       "cardProfilesCount": "{{count}} perfil(es)",
-      "cronHintUtc": "Por defecto: 0 3 * * * (03:00 UTC diario)"
+      "cronHintUtc": "Por defecto: 0 3 * * * (03:00 hora local del servidor)"
     },
     "serviceOrchestrator": {
       "taskTypeName": "Orquestador de Servicios (Start / Stop / Restart)",

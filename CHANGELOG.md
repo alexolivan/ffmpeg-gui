@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.85.4] - 2026-12-02
+
+### Fixed
+- **DST-Safe Server Local Timezone Cron Evaluation & Live Preview (`cron_helper.py`, `scheduler.py`, `main.py`, `authz.py`, `CronPreviewHint.tsx`, `dateTimeFormat.ts`, `ScheduledTasks.tsx`)**:
+  - Updated `CronHelper.get_next_run()` to evaluate cron expressions in the host's IANA timezone (`zoneinfo.ZoneInfo` via `TZ` / `/etc/timezone` / `/etc/localtime`) before normalizing `next_run` to naive UTC for SQLite/Scheduler, making recurring schedules immune to DST transitions (`CET ↔ CEST`) and matching local wallclock hours (`0 8 * * 1-5` runs at `08:00` local time year-round).
+  - Updated `Scheduler.start()` startup recalibration to re-evaluate all active recurring tasks (migrating legacy UTC-computed `next_run` timestamps cleanly without spurious boot firing).
+  - Added `GET /tasks/cron-preview` and `system_data.server_timezone`, created `CronPreviewHint.tsx` across all recurring task forms (`SchedulingFormSection`, `ServiceRestartTaskForm`, `ForgeBuildTaskForm`, `MediaCleanupTaskForm`), added explicit timezone abbreviations (`includeTz`) on scheduled task cards, and updated `en`/`es`/`ca` cron hint labels.
+
 ## [2.85.3] - 2026-12-02
 
 ### Fixed

@@ -62,4 +62,11 @@ describe('dateTimeFormat utilities', () => {
     expect(localDatetimeInputToUtcIso('2026-11-30T12:60')).toBeNull();
     expect(isValidLocalDatetimeInput('2026-11-30T04:15')).toBe(true);
   });
+
+  it('appends short timezone abbreviation when includeTz is enabled', () => {
+    const localMorning = new Date(2026, 11, 2, 8, 0, 0, 0).toISOString();
+    const withTz = formatDateTime24h(localMorning, { includeSeconds: true, includeTz: true });
+    expect(withTz.startsWith('02/12/2026 08:00:00 ')).toBe(true);
+    expect(withTz.length).toBeGreaterThan('02/12/2026 08:00:00 '.length);
+  });
 });

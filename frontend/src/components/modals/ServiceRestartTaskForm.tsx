@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { EngineLogo } from '../common/EngineLogo';
 import { SearchableSelect } from '../common/SearchableSelect';
 import { DateTime24hPicker } from '../common/DateTime24hPicker';
+import { CronPreviewHint } from '../common/CronPreviewHint';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { getNextNightlyDatetimeLocal } from '../../utils/forgeBuildHelpers';
 import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../../utils/dateTimeFormat';
@@ -781,12 +782,13 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
                 required
                 value={scheduleCron}
                 onChange={(e) => setScheduleCron(e.target.value)}
-                placeholder={t('tasks.serviceRestart.cronPlaceholder', 'e.g. 0 4 * * * (04:00 UTC daily)')}
+                placeholder={t('tasks.serviceRestart.cronPlaceholder', 'e.g. 0 4 * * * (04:00 server local time)')}
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-xs font-mono text-brand-lime focus:border-brand-lime outline-none"
               />
-              <span className="text-[10px] text-[var(--text-secondary)]">
-                {t('tasks.serviceRestart.cronDefaultHint', 'Default: 0 4 * * * (04:00 UTC daily)')}
+              <span className="text-[10px] text-[var(--text-secondary)] block">
+                {t('tasks.serviceRestart.cronDefaultHint', 'Default: 0 4 * * * (04:00 server local time)')}
               </span>
+              <CronPreviewHint API={API} cronExpression={scheduleCron} />
             </div>
           )}
 
