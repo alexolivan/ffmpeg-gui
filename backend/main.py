@@ -4492,6 +4492,61 @@ def _is_lcd_connected(mgr) -> bool:
         return bool(mgr.is_connected)
     return bool(getattr(mgr, "_running", False))
 
+
+def _has_crystalfontz_hardware() -> bool:
+    """Detect whether any Crystalfontz serial/USB hardware is attached to this host."""
+    try:
+        import serial.tools.list_ports
+
+        for port_info in serial.tools.list_ports.comports():
+            vid = getattr(port_info, "vid", None)
+            desc = (getattr(port_info, "description", "") or "").lower()
+            mfg = (getattr(port_info, "manufacturer", "") or "").lower()
+            if vid == 0x223B or "crystalfontz" in desc or "crystalfontz" in mfg or "cfa" in desc or "cfa" in mfg:
+                return True
+    except Exception as e:
+        logger.debug(f"Error scanning serial ports for Crystalfontz LCD: {e}")
+    return False
+
+
+def _reconcile_lcd_on_startup(db_session_factory, process_mgr, task_mgr):
+    """
+    Start LCDManager if enabled, or non-destructively disable lcd_enabled in DB when
+    moving a disk onto a host without attached Crystalfontz LCD hardware.
+    Preserves port, alias, model, brightness, and LED profile settings for future re-enable.
+    """
+    try:
+        with db_session_factory() as db:
+            from database.models import SystemSettings
+            settings = db.query(SystemSettings).first()
+            if not settings or not settings.lcd_enabled:
+                return None
+
+            from core.lcd.manager import LCDManager
+            mgr = LCDManager(
+                db_session_factory=db_session_factory,
+                process_manager=process_mgr,
+                task_manager=task_mgr,
+                port=settings.lcd_port
+            )
+            mgr.start()
+            if _is_lcd_connected(mgr):
+                return mgr
+
+            if not _has_crystalfontz_hardware():
+                settings.lcd_enabled = False
+                db.commit()
+                logger.info(
+                    f"LCD configured on {settings.lcd_port} was not detected and no Crystalfontz "
+                    "device is attached; automatically disabled lcd_enabled while preserving config."
+                )
+                return None
+
+            return mgr
+    except Exception as e:
+        logger.error(f"Failed to start LCD manager on startup: {e}")
+        return None
+
 # Global Discovery Beacon instance
 discovery_beacon_service = None
 
@@ -4745,23 +4800,9 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed scheduling orphaned media recording reconciliation: {e}")
 
-    # Start LCD Manager if enabled
+    # Start LCD Manager if enabled (or non-destructively auto-disable if hardware is absent)
     global lcd_manager
-    try:
-        with SessionLocal() as db:
-            from database.models import SystemSettings
-            settings = db.query(SystemSettings).first()
-            if settings and settings.lcd_enabled:
-                from core.lcd.manager import LCDManager
-                lcd_manager = LCDManager(
-                    db_session_factory=SessionLocal,
-                    process_manager=process_manager,
-                    task_manager=task_manager,
-                    port=settings.lcd_port
-                )
-                lcd_manager.start()
-    except Exception as e:
-        logger.error(f"Failed to start LCD manager on startup: {e}")
+    lcd_manager = _reconcile_lcd_on_startup(SessionLocal, process_manager, task_manager)
 
     # Synchronize dependencies and reconcile active leases for all running services
     try:
@@ -10009,7 +10050,7 @@ def write_alsa_control(payload: AlsaControlUpdate):
 
 @app.get("/api/settings/alsa/diagnostics")
 def get_alsa_diagnostics():
-    """Returns kernel IOMMU/VT-d hazards, slot persistence, and recommended modprobe configuration."""
+    """Returns ALSA sound card slot persistence and recommended modprobe configuration."""
     return alsa_manager.get_alsa_advisor_diagnostics()
 
 
