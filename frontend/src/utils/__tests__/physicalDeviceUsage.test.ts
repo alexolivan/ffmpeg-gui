@@ -1,0 +1,104 @@
+import { describe, it, expect, vi } from 'vitest';
+import type { TFunction } from 'i18next';
+import {
+  extractPhysicalDeviceBindings,
+  evaluatePhysicalDeviceUsage,
+  formatPhysicalDeviceOptionSuffix,
+  type ProcessOrTaskLike,
+} from '../physicalDeviceUsage';
+
+const mockT = ((key: string, defaultOrOpts?: string | Record<string, unknown>, opts?: Record<string, unknown>) => {
+  const defaultVal = typeof defaultOrOpts === 'string' ? defaultOrOpts : key;
+  const params = typeof defaultOrOpts === 'object' ? defaultOrOpts : opts;
+  if (!params) return defaultVal;
+  return Object.entries(params).reduce(
+    (acc, [k, v]) => acc.replace(new RegExp(`\\{\\{${k}\\}\\}`, 'g'), String(v)),
+    defaultVal
+  );
+}) as unknown as TFunction;
+
+describe('physicalDeviceUsage helpers', () => {
+  it('flags active DeckLink output collision as running_same while preserving non-blocking warning metadata', () => {
+    const services: ProcessOrTaskLike[] = [
+      {
+        id: 1,
+        name: 'PGM SDI Out 1',
+        status: 'running',
+        output_config: { type: 'decklink', device: 'DeckLink Duo (1)' },
+      },
+      {
+        id: 2,
+        name: 'PGM SDI Out 2',
+        status: 'stopped',
+        output_config: { type: 'decklink', device: 'DeckLink Duo (2)' },
+      },
+    ];
+
+    const bindings = extractPhysicalDeviceBindings(services, [], new Set());
+    const collision = evaluatePhysicalDeviceUsage(bindings, 'decklink', 'DeckLink Duo (1)', 'output', 2, false);
+    expect(collision.severity).toBe('running_same');
+    expect(collision.activeSame).toHaveLength(1);
+    expect(collision.activeSame[0].ownerName).toBe('PGM SDI Out 1');
+
+    const suffix = formatPhysicalDeviceOptionSuffix(collision, mockT);
+    expect(suffix).toContain('🔴');
+    expect(suffix).toContain('PGM SDI Out 1');
+
+    const own = evaluatePhysicalDeviceUsage(bindings, 'decklink', 'DeckLink Duo (1)', 'output', 1, false);
+    expect(own.severity).toBe('own');
+    expect(formatPhysicalDeviceOptionSuffix(own, mockT)).toContain('🟢');
+  });
+
+  it('flags DeckLink opposite-direction active usage as running_opposite for half-duplex awareness', () => {
+    const services: ProcessOrTaskLike[] = [
+      {
+        id: 10,
+        alias: 'Studio Playout',
+        status: 'running',
+        output_config: { type: 'decklink', device: 'Intensity Pro' },
+      },
+    ];
+
+    const bindings = extractPhysicalDeviceBindings(services, [], new Set());
+    const evalInput = evaluatePhysicalDeviceUsage(bindings, 'decklink', 'Intensity Pro', 'input', 11, false);
+
+    expect(evalInput.severity).toBe('running_opposite');
+    expect(evalInput.activeOpposite[0].direction).toBe('output');
+    expect(formatPhysicalDeviceOptionSuffix(evalInput, mockT)).toContain('🟠');
+  });
+
+  it('detects stopped services and scheduled tasks including V4L2 and nested inputs', () => {
+    const services: ProcessOrTaskLike[] = [
+      {
+        id: 5,
+        name: 'Webcam Standby',
+        status: 'stopped',
+        input_config: {
+          input1: { type: 'v4l2', device: '/dev/video0' },
+          input2: { type: 'alsa', device: 'hw:0,0' },
+        },
+      },
+    ];
+    const tasks: ProcessOrTaskLike[] = [
+      {
+        id: 8,
+        name: 'Nightly SDI Capture',
+        input_config: { type: 'decklink', device: 'DeckLink Duo (3)' },
+      },
+    ];
+
+    const bindings = extractPhysicalDeviceBindings(services, tasks, new Set([8]));
+
+    const v4l2Eval = evaluatePhysicalDeviceUsage(bindings, 'v4l2', '/dev/video0', 'input', 99, false);
+    expect(v4l2Eval.severity).toBe('assigned_stopped');
+    expect(v4l2Eval.stoppedMatches[0].ownerName).toBe('Webcam Standby');
+
+    const activeTaskEval = evaluatePhysicalDeviceUsage(bindings, 'decklink', 'DeckLink Duo (3)', 'input', 99, false);
+    expect(activeTaskEval.severity).toBe('running_same');
+    expect(activeTaskEval.activeSame[0].ownerType).toBe('task');
+
+    const freeEval = evaluatePhysicalDeviceUsage(bindings, 'v4l2', '/dev/video2', 'input', 99, false);
+    expect(freeEval.severity).toBe('available');
+    expect(vi.fn()).toBeDefined();
+  });
+});

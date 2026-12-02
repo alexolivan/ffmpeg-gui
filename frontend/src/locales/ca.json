@@ -652,10 +652,6 @@
       "slaveEndpoint": "SORTIDA ESCLAVA",
       "noMatrixControls": "Sense controls de matriu disponibles per a aquest node",
       "advisorTitle": "Diagnòstic de Maquinari i Kernel",
-      "iommuHazardTitle": "Risc de Conflicte DMA Intel VT-d (IOMMU)",
-      "iommuHazardDesc": "Intel VT-d opera en mode estricte de traducció amb una targeta AudioScience. L'IOMMU pot bloquejar lectures DMA ('PTE Read access is not set') provocant bloquejos del DSP (HPI error 207 / 105).",
-      "iommuFixAction": "Solució recomanada: Afegiu a /etc/default/grub (GRUB_CMDLINE_LINUX_DEFAULT):",
-      "iommuBiosAlternative": "Alternativa: Si aquest equip no executa màquines virtuals i la BIOS ho permet, una altra opció és desactivar Intel VT-d directament a la BIOS.",
       "slotsAdvisorTitle": "Persistència de l'Ordre de Targetes de So",
       "slotsAdvisorDesc": "S'han detectat diverses targetes de so sense ordre fix a modprobe. Els índexs (hw:0, hw:1) poden alternar-se a cada reinici.",
       "slotsMismatchDesc": "El maquinari ALSA detectat difereix dels slots fixats a /etc/modprobe.d/. Actualitzeu /etc/modprobe.d/alsa-base.conf per fixar totes les targetes.",
@@ -671,7 +667,7 @@
       "recheckAdvisor": "Tornar a comprovar la configuració de kernel i modprobe",
       "slotsConflictTitle": "Directiva de modprobe en conflicte detectada",
       "slotsConflictDesc": "Un fitxer heretat (/etc/modprobe.d/snd-aloop.conf) defineix index=-2 juntament amb slots explícits. Elimineu-lo per resoldre el conflicte:",
-      "rebootNotice": "Nota: Els paràmetres d'arrencada del kernel (GRUB) i l'assignació de slots a modprobe tenen efecte després de reiniciar l'equip."
+      "rebootNotice": "Nota: L'assignació de slots de so a modprobe té efecte després de reiniciar l'equip."
     },
     "watchdog": {
       "title": "WATCHDOG I TEMPS D'ARRANQUED",
@@ -1317,8 +1313,6 @@
     "activeProtectionEngaged": "Protecció tèrmica activa activada: noves tasques programades i compilacions pausades.",
     "systemUptime": "Temps Actiu (Sistema)",
     "serviceUptime": "Temps Actiu (ffmpeg-gui)",
-    "iommuHazardBadge": "Risc DMA VT-d / IOMMU",
-    "iommuHazardTooltip": "Intel VT-d està actiu en mode estricte amb maquinari AudioScience. Risc d'error DMA i bloqueig del DSP.",
     "slotsUnpinnedBadge": "Slots ALSA sense fixar",
     "slotsUnpinnedTooltip": "Múltiples targetes de so detectades sense assignació fixa a modprobe.",
     "slotsMismatchBadge": "Slots ALSA desactualitzats",
@@ -2659,5 +2653,22 @@
     "prevPage": "Pàgina anterior",
     "nextPage": "Pàgina següent",
     "lastPage": "Última pàgina"
+  },
+  "physicalDeviceUsage": {
+    "available": "Disponible",
+    "inUseCurrent": "En ús (aquest procés)",
+    "inUseBy": "En ús per {{owner}}",
+    "activeOppositeBy": "Actiu ({{direction}}) per {{owner}}",
+    "assignedStoppedBy": "Assignat (aturat): {{owner}}",
+    "directionInput": "Entrada",
+    "directionOutput": "Sortida",
+    "ownerService": "Servei",
+    "ownerTask": "Tasca",
+    "runningSameTitle": "Dispositiu físic actualment en ús",
+    "runningSameDesc": "\"{{device}}\" s'està utilitzant activament com a {{direction}} per {{owners}}. Podeu desar aquesta configuració, però executar-los alhora fallarà al driver.",
+    "runningOppositeTitle": "Dispositiu actiu en direcció oposada (reviseu Half/Full-Duplex)",
+    "runningOppositeDesc": "\"{{device}}\" s'està utilitzant activament per {{owners}}. La captura i sortida simultània només funcionarà si aquest subdispositiu suporta i està en mode full-duplex.",
+    "assignedStoppedTitle": "Dispositiu també configurat en un altre procés inactiu",
+    "assignedStoppedDesc": "\"{{device}}\" està configurat en entrades aturades o programades: {{owners}}. Assegureu-vos de no executar-los al mateix temps."
   }
 }

@@ -652,10 +652,6 @@
       "slaveEndpoint": "SLAVE ENDPOINT",
       "noMatrixControls": "No matrix routing controls available for this node",
       "advisorTitle": "Kernel & Hardware Diagnostics",
-      "iommuHazardTitle": "Intel VT-d (IOMMU) DMA Conflict Hazard",
-      "iommuHazardDesc": "Intel VT-d is operating in strict page-translation mode with an AudioScience DSP adapter. The IOMMU can block 32-bit DMA reads ('PTE Read access is not set'), causing DSP timeouts (HPI error 207 / 105).",
-      "iommuFixAction": "Recommended Fix: Add to /etc/default/grub (GRUB_CMDLINE_LINUX_DEFAULT):",
-      "iommuBiosAlternative": "Alternative: If this system does not run virtual machines and the BIOS permits, another option is to disable Intel VT-d directly in the BIOS.",
       "slotsAdvisorTitle": "Sound Card Slot Order Persistence",
       "slotsAdvisorDesc": "Multiple audio cards detected without explicit slot pinning. Card indices (hw:0, hw:1) may shuffle asynchronously across reboots.",
       "slotsMismatchDesc": "Current ALSA hardware differs from /etc/modprobe.d/ slot pinning. Update /etc/modprobe.d/alsa-base.conf to pin all detected cards.",
@@ -671,7 +667,7 @@
       "recheckAdvisor": "Re-check kernel and modprobe configuration",
       "slotsConflictTitle": "Conflicting Modprobe Directive Detected",
       "slotsConflictDesc": "A legacy fallback file (/etc/modprobe.d/snd-aloop.conf) specifies index=-2 alongside explicit slots. Remove it to resolve the conflict:",
-      "rebootNotice": "Note: Kernel boot parameters (GRUB) and modprobe slot assignments take effect after rebooting the machine."
+      "rebootNotice": "Note: Modprobe sound card slot assignments take effect after rebooting the machine."
     },
     "watchdog": {
       "title": "WATCHDOG & STARTUP TIMING",
@@ -1317,8 +1313,6 @@
     "activeProtectionEngaged": "Active thermal protection engaged: new scheduled tasks and compilation builds are paused.",
     "systemUptime": "System Uptime",
     "serviceUptime": "Service Uptime",
-    "iommuHazardBadge": "VT-d / IOMMU DMA Hazard",
-    "iommuHazardTooltip": "Intel VT-d is active in strict mode with AudioScience hardware. Risk of DMA timeout and DSP crash.",
     "slotsUnpinnedBadge": "ALSA Slots Unpinned",
     "slotsUnpinnedTooltip": "Multiple soundcards detected without permanent modprobe slot assignment.",
     "slotsMismatchBadge": "ALSA Slots Out of Sync",
@@ -2659,5 +2653,22 @@
     "prevPage": "Previous page",
     "nextPage": "Next page",
     "lastPage": "Last page"
+  },
+  "physicalDeviceUsage": {
+    "available": "Available",
+    "inUseCurrent": "In use (this process)",
+    "inUseBy": "In use by {{owner}}",
+    "activeOppositeBy": "Active ({{direction}}) by {{owner}}",
+    "assignedStoppedBy": "Assigned (stopped): {{owner}}",
+    "directionInput": "Input",
+    "directionOutput": "Output",
+    "ownerService": "Service",
+    "ownerTask": "Task",
+    "runningSameTitle": "Physical device currently in use",
+    "runningSameDesc": "\"{{device}}\" is actively used as {{direction}} by {{owners}}. You can save this configuration, but running both concurrently will fail at the hardware driver level.",
+    "runningOppositeTitle": "Device active in opposite direction (Half/Full-Duplex check)",
+    "runningOppositeDesc": "\"{{device}}\" is actively used by {{owners}}. Concurrent capture and playout only works if this sub-device supports and is configured for full-duplex operation.",
+    "assignedStoppedTitle": "Device also configured on inactive process",
+    "assignedStoppedDesc": "\"{{device}}\" is configured in stopped or scheduled entry: {{owners}}. Make sure they do not run at the same time."
   }
 }
