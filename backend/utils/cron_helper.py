@@ -86,6 +86,21 @@ class CronHelper:
     get_server_timezone_info = staticmethod(get_server_timezone_info)
 
     @staticmethod
+    def _to_target_local(
+        base_time: Optional[datetime.datetime] = None,
+        tz: Optional[datetime.tzinfo] = None,
+    ) -> Tuple[datetime.datetime, datetime.tzinfo]:
+        if base_time is None:
+            base_utc = datetime.datetime.now(datetime.timezone.utc)
+        elif base_time.tzinfo is None:
+            base_utc = base_time.replace(tzinfo=datetime.timezone.utc)
+        else:
+            base_utc = base_time.astimezone(datetime.timezone.utc)
+
+        target_tz = tz if tz is not None else get_server_timezone()[0]
+        return base_utc.astimezone(target_tz), target_tz
+
+    @staticmethod
     def get_next_run(
         cron_expression: str,
         base_time: Optional[datetime.datetime] = None,
@@ -95,19 +110,28 @@ class CronHelper:
         Compute next cron execution in server local timezone (DST-aware) and
         return it normalized as naive UTC for database storage and Scheduler.
         """
-        if base_time is None:
-            base_utc = datetime.datetime.now(datetime.timezone.utc)
-        elif base_time.tzinfo is None:
-            base_utc = base_time.replace(tzinfo=datetime.timezone.utc)
-        else:
-            base_utc = base_time.astimezone(datetime.timezone.utc)
-
-        target_tz = tz if tz is not None else get_server_timezone()[0]
-        base_local = base_utc.astimezone(target_tz)
+        base_local, target_tz = CronHelper._to_target_local(base_time=base_time, tz=tz)
         next_local = croniter(cron_expression, base_local).get_next(datetime.datetime)
         if next_local.tzinfo is None:
             next_local = next_local.replace(tzinfo=target_tz)
         return next_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+
+    @staticmethod
+    def get_prev_run(
+        cron_expression: str,
+        base_time: Optional[datetime.datetime] = None,
+        tz: Optional[datetime.tzinfo] = None,
+    ) -> datetime.datetime:
+        """
+        Compute the most recent cron execution at or before base_time in server
+        local timezone (DST-aware), normalized as naive UTC.
+        """
+        base_local, target_tz = CronHelper._to_target_local(base_time=base_time, tz=tz)
+        cursor_local = base_local.replace(microsecond=0) + datetime.timedelta(seconds=1)
+        prev_local = croniter(cron_expression, cursor_local).get_prev(datetime.datetime)
+        if prev_local.tzinfo is None:
+            prev_local = prev_local.replace(tzinfo=target_tz)
+        return prev_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
 
     @staticmethod
     def validate_cron(cron_expression: str) -> bool:

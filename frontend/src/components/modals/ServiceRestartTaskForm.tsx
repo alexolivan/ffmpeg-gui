@@ -30,6 +30,26 @@ interface ServiceOption {
   startup_order?: number;
 }
 
+interface ScheduleWindowPreview {
+  valid: boolean;
+  last_start_local?: string | null;
+  next_start_local?: string | null;
+  has_matching_stop_task?: boolean;
+  matched_stop_tasks?: Array<{
+    id: number;
+    name: string;
+    schedule_cron: string;
+    last_stop_local?: string | null;
+    next_stop_local?: string | null;
+  }>;
+  unpaired_service_ids?: number[];
+  last_stop_local?: string | null;
+  next_stop_local?: string | null;
+  currently_in_window?: boolean | null;
+  tz_name?: string;
+  tz_abbr?: string;
+}
+
 const SERVICE_TYPE_LABELS: Record<string, string> = {
   ffmpeg_stream: 'FFmpeg',
   mediamtx_hub: 'MediaMTX',
@@ -81,6 +101,11 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
       ? Boolean(inputCfg.only_if_pending_restart)
       : initialTargetMode === 'all_pending_restart'
   );
+  const [reconcileOnBoot, setReconcileOnBoot] = useState<boolean>(
+    Boolean(inputCfg.reconcile_on_boot)
+  );
+  const [windowPreview, setWindowPreview] = useState<ScheduleWindowPreview | null>(null);
+  const [windowPreviewLoading, setWindowPreviewLoading] = useState<boolean>(false);
 
   // Filter state for selected mode
   const [typeFilter, setTypeFilter] = useState<string>('all');
@@ -133,6 +158,47 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
       isMounted = false;
     };
   }, [API, permissions]);
+
+  useEffect(() => {
+    const trimmedCron = scheduleCron.trim();
+    if (!reconcileOnBoot || action !== 'start' || scheduleType !== 'recurring' || !trimmedCron || serviceIds.length === 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setWindowPreviewLoading(true);
+      fetch(`${API}/tasks/service-orchestrator/window-preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          schedule_cron: trimmedCron,
+          service_ids: serviceIds,
+          exclude_task_id: initialConfig?.id ? Number(initialConfig.id) : null,
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: ScheduleWindowPreview | null) => {
+          if (data) {
+            setWindowPreview(data);
+          }
+        })
+        .catch(() => {
+          // Ignore aborts or transient preview errors
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setWindowPreviewLoading(false);
+          }
+        });
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [API, reconcileOnBoot, action, scheduleType, scheduleCron, serviceIds, initialConfig?.id]);
 
   const distinctServiceTypes = useMemo(() => {
     const types = new Set<string>();
@@ -276,6 +342,8 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
               ? true
               : onlyIfPendingRestart
             : false,
+        reconcile_on_boot:
+          action === 'start' && scheduleType === 'recurring' ? reconcileOnBoot : false,
       },
       output_config: {},
       codec_config: {},
@@ -718,6 +786,86 @@ export const ServiceRestartTaskForm: React.FC<ServiceRestartTaskFormProps> = ({
                     />
                     <div className="w-9 h-5 bg-[var(--glass-border)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-orange" />
                   </label>
+                </div>
+              )}
+            </div>
+          )}
+
+          {action === 'start' && scheduleType === 'recurring' && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between p-2.5 bg-[var(--input-bg)] rounded-xl border border-[var(--glass-border)]">
+                <div className="flex flex-col gap-0.5 pr-2">
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                    {t('tasks.serviceOrchestrator.reconcileOnBoot', 'Reconcile Window on Boot')}
+                  </span>
+                  <span className="text-[10px] text-[var(--text-secondary)]">
+                    {t(
+                      'tasks.serviceOrchestrator.reconcileOnBootDesc',
+                      'Catch-up on cold boot: starts stopped services if the server boots inside their Start/Stop schedule window (unless stopped manually).'
+                    )}
+                  </span>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={reconcileOnBoot}
+                    onChange={(e) => setReconcileOnBoot(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-[var(--glass-border)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime" />
+                </label>
+              </div>
+
+              {reconcileOnBoot && scheduleCron.trim().length > 0 && serviceIds.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] text-[11px] space-y-1">
+                  {windowPreviewLoading ? (
+                    <span className="text-[var(--text-secondary)]">
+                      {t('tasks.serviceOrchestrator.windowPreviewLoading', 'Evaluating Start/Stop schedule window...')}
+                    </span>
+                  ) : windowPreview?.valid ? (
+                    <>
+                      {windowPreview.has_matching_stop_task && (
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[var(--text-primary)] font-semibold truncate">
+                            {t('tasks.serviceOrchestrator.windowPreviewPairedWith', 'Paired Stop task(s): {{names}}', {
+                              names: (windowPreview.matched_stop_tasks || []).map((m) => m.name).join(', '),
+                            })}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                              windowPreview.currently_in_window
+                                ? 'bg-brand-lime/15 text-brand-lime border border-brand-lime/30'
+                                : 'bg-white/5 text-[var(--text-secondary)] border border-[var(--glass-border)]'
+                            }`}
+                          >
+                            {windowPreview.currently_in_window
+                              ? t('tasks.serviceOrchestrator.windowPreviewInWindow', 'IN WINDOW NOW')
+                              : t('tasks.serviceOrchestrator.windowPreviewOutsideWindow', 'OUTSIDE WINDOW NOW')}
+                          </span>
+                        </div>
+                      )}
+                      {windowPreview.has_matching_stop_task && (
+                        <div className="text-[10px] text-[var(--text-secondary)] font-mono">
+                          {t('tasks.serviceOrchestrator.windowPreviewTimes', 'Last start: {{lastStart}} · Last stop: {{lastStop}} ({{tz}})', {
+                            lastStart: windowPreview.last_start_local || '-',
+                            lastStop: windowPreview.last_stop_local || '-',
+                            tz: windowPreview.tz_abbr || windowPreview.tz_name || 'Local',
+                          })}
+                        </div>
+                      )}
+                      {Array.isArray(windowPreview.unpaired_service_ids) &&
+                        windowPreview.unpaired_service_ids.length > 0 && (
+                          <div className="text-[10px] text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2 py-1">
+                            ⚠{' '}
+                            {t(
+                              'tasks.serviceOrchestrator.windowPreviewNoStopWarning',
+                              'No active recurring Stop task found for {{count}} selected service(s). Without a paired Stop cron, those services will always start on cold boot unless stopped manually.',
+                              { count: windowPreview.unpaired_service_ids.length }
+                            )}
+                          </div>
+                        )}
+                    </>
+                  ) : null}
                 </div>
               )}
             </div>

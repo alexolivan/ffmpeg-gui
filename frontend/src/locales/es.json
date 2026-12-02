@@ -2298,7 +2298,16 @@
       "staggerDelay": "Pausa Escalonada entre Operaciones",
       "staggerDelayDesc": "Segundos de espera antes de avanzar al siguiente servicio de la secuencia.",
       "badgeStart": "ARRANQUE SERVICIOS",
-      "badgeStop": "PARADA SERVICIOS"
+      "badgeStop": "PARADA SERVICIOS",
+      "reconcileOnBoot": "Reconciliar Ventana al Arrancar",
+      "reconcileOnBootDesc": "Recuperación al arranque en frío: inicia los servicios parados si el servidor arranca dentro de su ventana horaria Start/Stop (salvo parada manual).",
+      "reconcileOnBootBadge": "reconciliar boot",
+      "windowPreviewLoading": "Evaluando ventana horaria Start/Stop...",
+      "windowPreviewInWindow": "DENTRO DE VENTANA",
+      "windowPreviewOutsideWindow": "FUERA DE VENTANA",
+      "windowPreviewPairedWith": "Tarea(s) de parada emparejada(s): {{names}}",
+      "windowPreviewTimes": "Último arranque: {{lastStart}} · Última parada: {{lastStop}} ({{tz}})",
+      "windowPreviewNoStopWarning": "No hay tarea Stop recurrente activa para {{count}} servicio(s) seleccionado(s). Sin un cron de parada emparejado, esos servicios siempre arrancarán al encender el equipo salvo parada manual."
     },
     "mediaCleanup": {
       "badge": "LIMPIEZA MEDIA",
