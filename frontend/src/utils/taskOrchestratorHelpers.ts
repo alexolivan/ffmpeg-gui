@@ -148,3 +148,77 @@ export function formatStorageBytes(bytes: number): string {
   }
   return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
+
+export interface TaskExecutionLike {
+  id: number;
+  task_id?: number;
+  status?: string | null;
+  pid?: number | null;
+  cpu?: number | null;
+  ram?: number | null;
+  fps?: string | null;
+  bitrate?: string | null;
+  speed?: string | null;
+  retry_count?: number;
+  started_at?: string | null;
+  stopped_at?: string | null;
+  exit_code?: number | null;
+  error_message?: string | null;
+}
+
+export interface TaskSnapshotLike {
+  id: number;
+  last_execution?: TaskExecutionLike | null;
+}
+
+const ACTIVE_EXEC_STATUSES = new Set(['running', 'retrying']);
+const PENDING_OR_ACTIVE_EXEC_STATUSES = new Set(['pending', 'running', 'retrying']);
+
+export function getActiveExecutionSignature(
+  taskExecutions: ReadonlyArray<TaskExecutionLike>
+): string {
+  return taskExecutions
+    .filter((e) => e.status && ACTIVE_EXEC_STATUSES.has(e.status))
+    .map((e) => `${e.id}:${e.status}`)
+    .sort()
+    .join(',');
+}
+
+export function resolveCardExecutionState(
+  task: TaskSnapshotLike,
+  taskExecutions: ReadonlyArray<TaskExecutionLike>,
+  hasLiveTelemetry: boolean
+): { exec: TaskExecutionLike | null; isRunning: boolean } {
+  const liveExec = taskExecutions.find(
+    (e) =>
+      e.task_id === task.id &&
+      Boolean(e.status && ACTIVE_EXEC_STATUSES.has(e.status))
+  );
+  if (liveExec) {
+    return { exec: liveExec, isRunning: true };
+  }
+  const fallbackExec = task.last_execution ?? null;
+  const fallbackActive = Boolean(
+    fallbackExec?.status && ACTIVE_EXEC_STATUSES.has(fallbackExec.status)
+  );
+  return {
+    exec: fallbackExec,
+    isRunning: hasLiveTelemetry ? false : fallbackActive,
+  };
+}
+
+export function hasStaleRunningTaskSnapshot(
+  tasks: ReadonlyArray<TaskSnapshotLike>,
+  taskExecutions: ReadonlyArray<TaskExecutionLike>
+): boolean {
+  const activeTaskIds = new Set(
+    taskExecutions
+      .filter((e) => e.status && ACTIVE_EXEC_STATUSES.has(e.status) && e.task_id !== undefined)
+      .map((e) => e.task_id)
+  );
+  return tasks.some((t) => {
+    const st = t.last_execution?.status;
+    return Boolean(st && PENDING_OR_ACTIVE_EXEC_STATUSES.has(st) && !activeTaskIds.has(t.id));
+  });
+}
+
