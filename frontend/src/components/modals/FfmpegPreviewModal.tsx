@@ -8,6 +8,8 @@ import { PlayIcon, PowerIcon } from '../Icons';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { canCreateTask, getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
+import { formatDateTime24h } from '../../utils/dateTimeFormat';
+import { getWatchdogCounterSummary, type WatchdogTelemetry } from '../../types/watchdogTelemetry';
 
 interface FfmpegPreviewModalProps {
   selectedProcess: any;
@@ -99,6 +101,54 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
   const [copySuccess, setCopySuccess] = useState(false);
   const [copyHlsSuccess, setCopyHlsSuccess] = useState(false);
   const [showDiagnosticLogs, setShowDiagnosticLogs] = useState<boolean>(false);
+  const [resettingWatchdog, setResettingWatchdog] = useState<boolean>(false);
+  const [wdResetOverride, setWdResetOverride] = useState<{
+    processId: number;
+    snapshotTotal: number;
+    data: WatchdogTelemetry;
+  } | null>(null);
+
+  const baseTotalTrips = Number(currentProcess.watchdog_telemetry?.total_trips || 0);
+  const rawWatchdogTelemetry: WatchdogTelemetry | undefined =
+    wdResetOverride &&
+    wdResetOverride.processId === currentProcess.id &&
+    wdResetOverride.snapshotTotal === baseTotalTrips
+      ? wdResetOverride.data
+      : currentProcess.watchdog_telemetry;
+  const wdSummary = getWatchdogCounterSummary(rawWatchdogTelemetry);
+  const lastTrip = rawWatchdogTelemetry?.last_trip;
+  const signalBackoffSec = Number(rawWatchdogTelemetry?.signal_restart_backoff_seconds || 0);
+  const recentRestarts = Number(rawWatchdogTelemetry?.recent_restarts || 0);
+  const windowMinutes = Number(rawWatchdogTelemetry?.window_minutes || 10);
+  const showWatchdogDiagnostics =
+    wdSummary.isFlapping ||
+    wdSummary.totalTrips > 0 ||
+    (currentProcess.signal_watchdog_state?.state &&
+      currentProcess.signal_watchdog_state.state !== 'normal');
+
+  const handleResetWatchdog = async () => {
+    if (!canOperate || resettingWatchdog) return;
+    setResettingWatchdog(true);
+    try {
+      const res = await fetch(`${API}/processes/${currentProcess.id}/watchdog-reset`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.watchdog_telemetry) {
+          setWdResetOverride({
+            processId: currentProcess.id,
+            snapshotTotal: baseTotalTrips,
+            data: data.watchdog_telemetry,
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Failed resetting watchdog counters:', err);
+    } finally {
+      setResettingWatchdog(false);
+    }
+  };
 
   // Automatically expand diagnostic logs if the process is in an error or restarting state
   useEffect(() => {
@@ -277,6 +327,97 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
                     <PowerIcon size={14} />
                     <span>{t('modals.crashLoop.deactivateAndCancel', 'Desactivar servicio y cancelar reintentos')}</span>
                   </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Watchdog & Flapping Diagnostics Panel */}
+          {showWatchdogDiagnostics && (
+            <div className={`p-4 rounded-xl border space-y-3 ${
+              wdSummary.isFlapping || currentProcess.signal_watchdog_state?.state === 'alarm'
+                ? 'bg-amber-500/10 border-amber-500/30'
+                : 'bg-[var(--input-bg)] border-[var(--glass-border)]'
+            }`}>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded border ${
+                    wdSummary.isFlapping
+                      ? 'bg-amber-500/20 text-amber-400 border-amber-500/40 animate-pulse'
+                      : 'bg-purple-500/20 text-purple-400 border-purple-500/30'
+                  }`}>
+                    {wdSummary.isFlapping
+                      ? t('watchdog.previewFlappingTitle', '🔄 FLAPPING ({{count}} restarts / {{mins}}m)', {
+                          count: recentRestarts,
+                          mins: windowMinutes,
+                        })
+                      : t('watchdog.previewActivityTitle', '🛡️ WATCHDOG SESSION DIAGNOSTICS')}
+                  </span>
+                  {signalBackoffSec > 0 && (
+                    <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded">
+                      {t('watchdog.previewBackoffCooldown', 'Restart cooldown: {{sec}}s', { sec: signalBackoffSec })}
+                    </span>
+                  )}
+                </div>
+
+                {canOperate && (
+                  <button
+                    type="button"
+                    onClick={handleResetWatchdog}
+                    disabled={resettingWatchdog}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-[var(--input-bg)] hover:bg-white/10 text-[var(--text-primary)] border border-[var(--glass-border)] transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {resettingWatchdog
+                      ? t('common.saving', 'Resetting...')
+                      : t('watchdog.resetCounters', 'Reset Counters')}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+                <div className="px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] flex items-center justify-between">
+                  <span className="text-[var(--text-secondary)]">🛡️ {t('watchdog.sensorProcess', 'Process')}</span>
+                  <strong className={wdSummary.process > 0 ? 'text-amber-400' : 'text-[var(--text-primary)]'}>
+                    {wdSummary.process}
+                  </strong>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] flex items-center justify-between">
+                  <span className="text-[var(--text-secondary)]">🔇 {t('watchdog.sensorSilence', 'Silence')}</span>
+                  <strong className={wdSummary.silence > 0 ? 'text-amber-400' : 'text-[var(--text-primary)]'}>
+                    {wdSummary.silence}
+                  </strong>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] flex items-center justify-between">
+                  <span className="text-[var(--text-secondary)]">⬛ {t('watchdog.sensorBlack', 'Black')}</span>
+                  <strong className={wdSummary.black > 0 ? 'text-amber-400' : 'text-[var(--text-primary)]'}>
+                    {wdSummary.black}
+                  </strong>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] flex items-center justify-between">
+                  <span className="text-[var(--text-secondary)]">❄️ {t('watchdog.sensorFreeze', 'Freeze')}</span>
+                  <strong className={wdSummary.freeze > 0 ? 'text-amber-400' : 'text-[var(--text-primary)]'}>
+                    {wdSummary.freeze}
+                  </strong>
+                </div>
+              </div>
+
+              {lastTrip && (
+                <div className="text-[11px] font-mono text-[var(--text-secondary)] flex items-center gap-2 flex-wrap">
+                  <span>{t('watchdog.lastTripLabel', 'Last trigger')}:</span>
+                  <strong className="text-[var(--text-primary)]">
+                    {(lastTrip.sensors && lastTrip.sensors.length > 0 ? lastTrip.sensors : [lastTrip.sensor || 'unknown'])
+                      .map((s) => String(s).toUpperCase())
+                      .join(' + ')}
+                  </strong>
+                  <span>→</span>
+                  <code className="text-amber-400">
+                    {t(`watchdog.reaction_${lastTrip.reaction || 'unknown'}`, lastTrip.reaction || 'unknown')}
+                  </code>
+                  {lastTrip.at && (
+                    <span className="opacity-80">
+                      ({formatDateTime24h(lastTrip.at, { includeSeconds: true, includeTz: true })})
+                    </span>
+                  )}
                 </div>
               )}
             </div>

@@ -244,6 +244,35 @@ def set_reload_mode(val: bool = True):
     global is_reload_mode
     is_reload_mode = val
 
+
+def _get_runtime_watchdog_payload(process_id: int) -> dict:
+    """Return JSON-safe signal watchdog state and accumulated session watchdog telemetry."""
+    if hasattr(process_manager, "get_signal_watchdog_state_json"):
+        sig_state = process_manager.get_signal_watchdog_state_json(process_id)
+    elif hasattr(process_manager, "get_signal_watchdog_state"):
+        sig_state = process_manager.get_signal_watchdog_state(process_id)
+    else:
+        sig_state = {"state": "normal"}
+
+    if hasattr(process_manager, "get_watchdog_telemetry"):
+        wd_tel = process_manager.get_watchdog_telemetry(process_id)
+    else:
+        wd_tel = {
+            "counters": {"process": 0, "silence": 0, "black": 0, "freeze": 0},
+            "total_trips": 0,
+            "recent_restarts": 0,
+            "window_minutes": 10,
+            "is_flapping": False,
+            "flapping_threshold": 3,
+            "consecutive_signal_restarts": 0,
+            "signal_restart_backoff_seconds": 0,
+            "last_trip": None,
+        }
+    return {
+        "signal_watchdog_state": sig_state,
+        "watchdog_telemetry": wd_tel,
+    }
+
 app.add_middleware(NginxAccessLogMiddleware)
 
 _AUTH_PW_CACHE = {
@@ -4217,6 +4246,7 @@ async def telemetry_broadcast_loop():
                         "has_rrd_outlier": has_outlier,
                         "ptp_role": ptp_role,
                         "ptp_time_stamping": ptp_ts,
+                        **_get_runtime_watchdog_payload(p.id),
                     })
 
                 active_executions = db.query(TaskExecution).filter(TaskExecution.status.in_(["running", "pending"])).all()
@@ -5970,6 +6000,7 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
             "allow_peer_lease": bool(getattr(p, 'allow_peer_lease', False)),
             "ptp_role": ptp_role,
             "ptp_time_stamping": ptp_ts,
+            **_get_runtime_watchdog_payload(p.id),
         })
         if not ctx.is_owner:
             processes_data[-1] = redact_service_dict(processes_data[-1], svc_lvl)
@@ -7084,6 +7115,16 @@ async def reload_process_endpoint(process_id: int, request: Request, db: Session
     return res
 
 
+@app.post("/processes/{process_id}/watchdog-reset")
+async def reset_process_watchdog_endpoint(process_id: int, request: Request, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(process_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    telemetry = process_manager.reset_watchdog_telemetry(process_id)
+    audit_service_action("SERVICE_WATCHDOG_RESET", process_id, request, db, details="Watchdog counters reset")
+    return {"status": "reset", "process_id": process_id, "watchdog_telemetry": telemetry}
+
+
 def migrate_and_validate_profile(payload: dict, db: Session) -> dict:
     if "profile" in payload and isinstance(payload["profile"], dict):
         profile = dict(payload["profile"])
@@ -7735,6 +7776,7 @@ def list_services(request: Request = None, db: Session = Depends(get_db)):
             "is_shared_with_peers": bool(s.is_shared_with_peers),
             "allow_peer_lease": bool(s.allow_peer_lease),
             "public_hls_path": resolve_service_public_hls_path(s, hls_storages),
+            **_get_runtime_watchdog_payload(s.id),
         }
         items.append(redact_service_dict(item, lvl) if not ctx.is_owner else {**item, "effective_level": "admin"})
     return items
@@ -7930,6 +7972,16 @@ async def reload_service_endpoint(service_id: int, request: Request, db: Session
         raise HTTPException(status_code=409, detail=str(err))
     audit_service_action("SERVICE_RELOAD", service_id, request, db, details=res.get("detail", "Service reloaded"))
     return res
+
+
+@app.post("/api/services/{service_id}/watchdog-reset")
+async def reset_service_watchdog_endpoint(service_id: int, request: Request, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(service_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    telemetry = process_manager.reset_watchdog_telemetry(service_id)
+    audit_service_action("SERVICE_WATCHDOG_RESET", service_id, request, db, details="Watchdog counters reset")
+    return {"status": "reset", "watchdog_telemetry": telemetry}
 
 
 @app.get("/api/services/{service_id}/logs")
@@ -8861,7 +8913,7 @@ def _serialize_service(p) -> dict:
         "is_shared_with_peers": getattr(p, 'is_shared_with_peers', False),
         "allow_peer_lease": getattr(p, 'allow_peer_lease', False),
         "signal_watchdog": (p.config or {}).get("signal_watchdog") or {},
-        "signal_watchdog_state": process_manager.get_signal_watchdog_state(p.id) if hasattr(process_manager, "get_signal_watchdog_state") else {"state": "normal"},
+        **_get_runtime_watchdog_payload(p.id),
         "log_file_path": process_manager.get_process_log_path(p.id),
     }
 

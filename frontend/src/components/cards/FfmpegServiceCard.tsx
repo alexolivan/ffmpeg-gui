@@ -19,6 +19,11 @@ import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { hasMinLevel, type CapabilityLevel } from '../../utils/permissions';
+import {
+  getWatchdogCounterSummary,
+  type SignalWatchdogState,
+  type WatchdogTelemetry,
+} from '../../types/watchdogTelemetry';
 
 export interface ServiceItem {
   id: number;
@@ -52,11 +57,8 @@ export interface ServiceItem {
   watchdog_max_memory_mb?: number | null;
   watchdog_max_memory_duration?: number;
   signal_watchdog?: any;
-  signal_watchdog_state?: {
-    state?: string;
-    tripped_sensors?: string[];
-    [key: string]: any;
-  };
+  signal_watchdog_state?: SignalWatchdogState;
+  watchdog_telemetry?: WatchdogTelemetry;
   pending_changes?: boolean;
   last_start?: string | null;
   last_stop?: string | null;
@@ -186,6 +188,9 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
   const pid = telemetryItem?.pid || service.pid;
   const sparkline = telemetryItem?.sparkline || service.sparkline || [];
   const hasRrdOutlier = telemetryItem?.has_rrd_outlier ?? service.has_rrd_outlier ?? false;
+  const effectiveWatchdogTelemetry = telemetryItem?.watchdog_telemetry ?? service.watchdog_telemetry;
+  const effectiveSignalState = telemetryItem?.signal_watchdog_state ?? service.signal_watchdog_state;
+  const wdSummary = getWatchdogCounterSummary(effectiveWatchdogTelemetry);
 
   const serviceType = service.service_type || 'ffmpeg_stream';
   const isFfmpegStream = serviceType === 'ffmpeg_stream';
@@ -218,6 +223,7 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
             actionPending === 'stopping' ? 'bg-brand-orange animate-pulse' :
             actionPending === 'restarting' ? 'bg-purple-500 animate-pulse' :
             isRetrying ? 'bg-brand-orange animate-pulse' :
+            isRunning && wdSummary.isFlapping ? 'bg-amber-400 animate-pulse shadow-[0_0_6px_rgba(251,191,36,0.6)]' :
             isRunning ? 'bg-brand-lime shadow-[0_0_6px_rgba(212,255,91,0.5)]' :
             isError ? 'bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.5)]' :
             'bg-zinc-600'
@@ -297,14 +303,40 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
               <>
                 {showWatchdog && (
                   <span
-                    className="text-[9px] bg-purple-500/20 text-purple-400 border border-purple-500/30 px-2 py-0.5 rounded font-bold flex items-center gap-1"
-                    title={`Watchdog (${activeModes.join(' + ')})${service.restart_count ? ` — ${t('services.restartCount', 'Restarts')}: ${service.restart_count}` : ''}`}
+                    className={`text-[9px] px-2 py-0.5 rounded font-bold flex items-center gap-1 border ${
+                      wdSummary.totalTrips > 0
+                        ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                        : 'bg-purple-500/20 text-purple-400 border-purple-500/30'
+                    }`}
+                    title={`Watchdog (${activeModes.join(' + ')})${wdSummary.totalTrips > 0 ? ` — ${t('watchdog.totalTrips', 'Trips')}: ${wdSummary.totalTrips}` : ''}`}
                   >
-                    {service.watchdog_enabled && <ShieldIcon size={10} />}
-                    {hasSilence && <span>🔇</span>}
-                    {hasBlack && <span>⬛</span>}
-                    {hasFreeze && <span>❄️</span>}
-                    <span>WATCHDOG{service.restart_count && service.restart_count > 0 ? ` (${service.restart_count})` : ''}</span>
+                    {service.watchdog_enabled && (
+                      <span className="inline-flex items-center gap-0.5">
+                        <ShieldIcon size={10} />
+                        {wdSummary.process > 0 && <span className="font-mono">{wdSummary.process}</span>}
+                      </span>
+                    )}
+                    {hasSilence && (
+                      <span className="inline-flex items-center gap-0.5">
+                        🔇{wdSummary.silence > 0 && <span className="font-mono">{wdSummary.silence}</span>}
+                      </span>
+                    )}
+                    {hasBlack && (
+                      <span className="inline-flex items-center gap-0.5">
+                        ⬛{wdSummary.black > 0 && <span className="font-mono">{wdSummary.black}</span>}
+                      </span>
+                    )}
+                    {hasFreeze && (
+                      <span className="inline-flex items-center gap-0.5">
+                        ❄️{wdSummary.freeze > 0 && <span className="font-mono">{wdSummary.freeze}</span>}
+                      </span>
+                    )}
+                    <span>WATCHDOG</span>
+                  </span>
+                )}
+                {wdSummary.isFlapping && (
+                  <span className="text-[9px] bg-amber-500/20 text-amber-400 border border-amber-500/40 px-2 py-0.5 rounded font-black animate-pulse flex items-center gap-1">
+                    🔄 {t('watchdog.flappingBadge', 'FLAPPING')}
                   </span>
                 )}
                 {hasBackup && (
@@ -348,14 +380,14 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
             </span>
           )}
 
-          {service.signal_watchdog_state?.state && service.signal_watchdog_state.state !== 'normal' && (
+          {effectiveSignalState?.state && effectiveSignalState.state !== 'normal' && (
             <span
               className="text-[9px] bg-red-500/20 text-red-400 border border-red-500/40 px-2 py-0.5 rounded font-black animate-pulse flex items-center gap-1"
-              title={`Signal Watchdog: ${service.signal_watchdog_state.state} (${(service.signal_watchdog_state.tripped_sensors || []).join(', ')})`}
+              title={`Signal Watchdog: ${effectiveSignalState.state} (${(effectiveSignalState.tripped_sensors || []).join(', ')})`}
             >
               🚨 {t('watchdog.signalAlarmBadge', 'SIGNAL ALARM')}
-              {(service.signal_watchdog_state.tripped_sensors?.length ?? 0) > 0
-                ? `: ${(service.signal_watchdog_state.tripped_sensors || []).map((s: string) => s.toUpperCase()).join('+')}`
+              {(effectiveSignalState.tripped_sensors?.length ?? 0) > 0
+                ? `: ${(effectiveSignalState.tripped_sensors || []).map((s: string) => s.toUpperCase()).join('+')}`
                 : ''}
             </span>
           )}
