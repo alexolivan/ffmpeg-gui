@@ -326,6 +326,176 @@ class TestServiceHotReload(unittest.TestCase):
             if ephem and os.path.exists(ephem):
                 os.remove(ephem)
 
+    def test_ffmpeg_signal_watchdog_pending_change_mode(self):
+        base_cfg = {
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "url": "srt://127.0.0.1:9000"}},
+            "output_config": {"type": "udp", "url": "udp://127.0.0.1:5000"},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+        }
+
+        # Legacy snapshot without signal_watchdog vs disabled signal_watchdog -> no restart
+        svc = Service(
+            id=70,
+            name="Watchdog Pending Check",
+            service_type="ffmpeg_stream",
+            status="running",
+            config={
+                **base_cfg,
+                "signal_watchdog": {
+                    "silence_enabled": False,
+                    "black_enabled": False,
+                    "freeze_enabled": False,
+                    "reaction_mode": "alert_only",
+                },
+            },
+            last_started_config={"config": {**base_cfg}},
+        )
+        self.assertFalse(svc.pending_changes)
+        self.assertEqual(svc.pending_change_mode, "none")
+
+        # Enabling any CLI filter detector -> requires restart
+        for toggle_key in ("silence_enabled", "black_enabled", "freeze_enabled"):
+            svc.config = {
+                **base_cfg,
+                "signal_watchdog": {toggle_key: True},
+            }
+            self.assertTrue(svc.pending_changes, msg=f"Expected pending_changes=True for {toggle_key}")
+            self.assertEqual(svc.pending_change_mode, "restart", msg=f"Expected restart for {toggle_key}")
+
+        # Disabling previously active black detector while freeze stays enabled -> requires restart
+        svc.last_started_config = {
+            "config": {
+                **base_cfg,
+                "signal_watchdog": {
+                    "silence_enabled": False,
+                    "black_enabled": True,
+                    "black_duration": 5,
+                    "black_picture_ratio": 0.98,
+                    "black_threshold": 0.1,
+                    "freeze_enabled": True,
+                    "freeze_duration": 10,
+                    "freeze_noise_db": -60,
+                    "condition_logic": "or",
+                    "recovery_delay": 15,
+                    "reaction_mode": "alert_only",
+                    "backup_service_id": None,
+                },
+            }
+        }
+        svc.config = {
+            **base_cfg,
+            "signal_watchdog": {
+                "silence_enabled": False,
+                "black_enabled": False,
+                "black_duration": 5,
+                "black_picture_ratio": 0.98,
+                "black_threshold": 0.1,
+                "freeze_enabled": True,
+                "freeze_duration": 10,
+                "freeze_noise_db": -60,
+                "condition_logic": "or",
+                "recovery_delay": 15,
+                "reaction_mode": "alert_only",
+                "backup_service_id": None,
+            },
+        }
+        self.assertEqual(svc.pending_change_mode, "restart")
+
+        # Changing active filter parameters -> requires restart
+        started_all_active = {
+            **base_cfg,
+            "signal_watchdog": {
+                "silence_enabled": True,
+                "silence_threshold_db": -50,
+                "silence_duration": 10,
+                "black_enabled": True,
+                "black_duration": 5,
+                "black_picture_ratio": 0.98,
+                "black_threshold": 0.1,
+                "freeze_enabled": True,
+                "freeze_duration": 10,
+                "freeze_noise_db": -60,
+                "condition_logic": "or",
+                "recovery_delay": 15,
+                "reaction_mode": "alert_only",
+                "backup_service_id": None,
+            },
+        }
+        svc.last_started_config = {"config": started_all_active}
+        for key, new_val in (
+            ("silence_threshold_db", -42),
+            ("silence_duration", 20),
+            ("black_duration", 8),
+            ("black_picture_ratio", 0.92),
+            ("black_threshold", 0.15),
+            ("freeze_duration", 14),
+            ("freeze_noise_db", -52),
+        ):
+            updated_sw = dict(started_all_active["signal_watchdog"])
+            updated_sw[key] = new_val
+            svc.config = {**base_cfg, "signal_watchdog": updated_sw}
+            self.assertEqual(svc.pending_change_mode, "restart", msg=f"Expected restart when editing {key}")
+
+        # Changing parameters of a disabled sensor -> no restart
+        svc.last_started_config = {
+            "config": {
+                **base_cfg,
+                "signal_watchdog": {
+                    "silence_enabled": False,
+                    "black_enabled": False,
+                    "black_duration": 5,
+                    "freeze_enabled": True,
+                    "freeze_duration": 10,
+                    "freeze_noise_db": -60,
+                },
+            }
+        }
+        svc.config = {
+            **base_cfg,
+            "signal_watchdog": {
+                "silence_enabled": False,
+                "black_enabled": False,
+                "black_duration": 25,
+                "freeze_enabled": True,
+                "freeze_duration": 10,
+                "freeze_noise_db": -60,
+            },
+        }
+        self.assertEqual(svc.pending_change_mode, "none")
+
+        # Live Python evaluator keys + numeric int/float & black_pic_th alias equivalence -> no restart
+        svc.last_started_config = {
+            "config": {
+                **base_cfg,
+                "signal_watchdog": {
+                    "black_enabled": True,
+                    "black_duration": 5,
+                    "black_pic_th": 0.98,
+                    "black_pix_th": 0.10,
+                    "condition_logic": "or",
+                    "recovery_delay": 15,
+                    "reaction_mode": "alert_only",
+                    "backup_service_id": None,
+                },
+            }
+        }
+        svc.config = {
+            **base_cfg,
+            "signal_watchdog": {
+                "black_enabled": True,
+                "black_duration": 5.0,
+                "black_picture_ratio": 0.98,
+                "black_threshold": 0.1,
+                "condition_logic": "and",
+                "recovery_delay": 30,
+                "reaction_mode": "activate_backup",
+                "backup_service_id": 99,
+            },
+        }
+        self.assertFalse(svc.pending_changes)
+        self.assertEqual(svc.pending_change_mode, "none")
+
 
 if __name__ == "__main__":
     unittest.main()

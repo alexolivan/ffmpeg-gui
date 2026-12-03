@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.88.2] - 2026-12-03
+
+### Fixed
+- **Pending Reboot Detection on Signal Watchdog Filter Edits (`models.py`)**:
+  - Updated `Service.pending_change_mode` for `ffmpeg_stream` services via `_signal_watchdog_cli_signature` so enabling, disabling, or modifying FFmpeg-CLI-injected Signal Watchdog detectors (`silence`, `black`, `freeze` and their thresholds/durations) flags `PENDING REBOOT` while keeping live Python evaluator settings (`condition_logic`, `recovery_delay`, `reaction_mode`, `backup_service_id`) restart-free.
+- **Blackdetect UI Key Resolution (`filter_graph.py`)**:
+  - Updated `FilterGraphBuilder.build_video_filters` to honor frontend `black_picture_ratio` and `black_threshold` keys (falling back to `black_pic_th` / `black_pix_th`) so UI threshold changes take effect in FFmpeg's `blackdetect` filter.
+
 ## [2.88.1] - 2026-12-02
 
 ### Fixed

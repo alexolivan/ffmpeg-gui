@@ -1239,6 +1239,24 @@ class TestCommandGenerator(unittest.TestCase):
         self.assertNotIn("blackdetect", cmd_str)
         self.assertNotIn("freezedetect", cmd_str)
 
+    def test_signal_watchdog_frontend_black_threshold_keys(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        proc = {
+            "input_config": {"has_video": True, "has_audio": False, "input1": {"type": "srt", "url": "srt://127.0.0.1:9000"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "none"},
+            "filter_config": {},
+            "output_config": {"type": "udp", "url": "udp://127.0.0.1:5000"},
+            "signal_watchdog": {
+                "black_enabled": True,
+                "black_duration": 7,
+                "black_picture_ratio": 0.92,
+                "black_threshold": 0.15,
+            }
+        }
+        cmd = FFmpegCommandBuilder.build_cmd(proc, "ffmpeg")
+        cmd_str = " ".join(cmd)
+        self.assertIn("blackdetect=d=7:pic_th=0.92:pix_th=0.15", cmd_str)
+
     def test_flush_packets_auto_on_icecast_and_override_controls(self):
         from core.builders.ffmpeg_builder import FFmpegCommandBuilder
         # 1. Icecast auto-enables -flush_packets 1 even when filter_config.advanced omits flush_packets

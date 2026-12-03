@@ -498,6 +498,57 @@ class Service(Base):
             ))
         return sorted(relays)
 
+    @staticmethod
+    def _coerce_float(val, default: float) -> float:
+        """Convert optional numeric config value to float, falling back to default."""
+        if val is None or val == "":
+            return float(default)
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return float(default)
+
+    @classmethod
+    def _signal_watchdog_cli_signature(cls, cfg: dict) -> tuple:
+        """
+        Normalize only the signal_watchdog fields injected into FFmpeg filter graphs.
+        Live Python evaluator fields (condition_logic, recovery_delay, reaction_mode,
+        backup_service_id) are intentionally excluded so they apply without restart.
+        """
+        sw = cfg.get('signal_watchdog') if isinstance(cfg, dict) else None
+        if not isinstance(sw, dict):
+            return (None, None, None)
+
+        silence_sig = None
+        if bool(sw.get('silence_enabled')):
+            silence_sig = (
+                cls._coerce_float(sw.get('silence_threshold_db'), -50),
+                cls._coerce_float(sw.get('silence_duration'), 15),
+            )
+
+        black_sig = None
+        if bool(sw.get('black_enabled')):
+            raw_pic = sw.get('black_picture_ratio')
+            if raw_pic is None:
+                raw_pic = sw.get('black_pic_th')
+            raw_pix = sw.get('black_threshold')
+            if raw_pix is None:
+                raw_pix = sw.get('black_pix_th')
+            black_sig = (
+                cls._coerce_float(sw.get('black_duration'), 5),
+                cls._coerce_float(raw_pic, 0.98),
+                cls._coerce_float(raw_pix, 0.10),
+            )
+
+        freeze_sig = None
+        if bool(sw.get('freeze_enabled')):
+            freeze_sig = (
+                cls._coerce_float(sw.get('freeze_duration'), 5),
+                cls._coerce_float(sw.get('freeze_noise_db'), -60),
+            )
+
+        return (silence_sig, black_sig, freeze_sig)
+
     @property
     def pending_change_mode(self) -> str:
         """
@@ -578,7 +629,15 @@ class Service(Base):
         c_out, s_out = current_cfg.get('output_config'), started_cfg.get('output_config')
         c_codec, s_codec = current_cfg.get('codec_config'), started_cfg.get('codec_config')
         c_filter, s_filter = current_cfg.get('filter_config'), started_cfg.get('filter_config')
-        changed = (c_in != s_in) or (c_out != s_out) or (c_codec != s_codec) or (c_filter != s_filter)
+        c_sw = self._signal_watchdog_cli_signature(current_cfg)
+        s_sw = self._signal_watchdog_cli_signature(started_cfg)
+        changed = (
+            (c_in != s_in)
+            or (c_out != s_out)
+            or (c_codec != s_codec)
+            or (c_filter != s_filter)
+            or (c_sw != s_sw)
+        )
         return 'restart' if changed else 'none'
 
     @property

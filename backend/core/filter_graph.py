@@ -83,8 +83,12 @@ class FilterGraphBuilder:
         detector_filters = []
         if has_black:
             b_dur = sw.get('black_duration', 5)
-            b_pic = sw.get('black_pic_th', 0.98)
-            b_pix = sw.get('black_pix_th', 0.10)
+            b_pic = sw.get('black_picture_ratio')
+            if b_pic is None:
+                b_pic = sw.get('black_pic_th', 0.98)
+            b_pix = sw.get('black_threshold')
+            if b_pix is None:
+                b_pix = sw.get('black_pix_th', 0.10)
             detector_filters.append(
                 f"blackdetect=d={b_dur}:pic_th={b_pic}:pix_th={b_pix},metadata=mode=print:key=lavfi.black_start,metadata=mode=print:key=lavfi.black_end"
             )
