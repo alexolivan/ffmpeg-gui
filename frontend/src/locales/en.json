@@ -2718,6 +2718,9 @@
     "runningOppositeTitle": "Device active in opposite direction (Half/Full-Duplex check)",
     "runningOppositeDesc": "\"{{device}}\" is actively used by {{owners}}. Concurrent capture and playout only works if this sub-device supports and is configured for full-duplex operation.",
     "assignedStoppedTitle": "Device also configured on inactive process",
-    "assignedStoppedDesc": "\"{{device}}\" is configured in stopped or scheduled entry: {{owners}}. Make sure they do not run at the same time."
+    "assignedStoppedDesc": "\"{{device}}\" is configured in stopped or scheduled entry: {{owners}}. Make sure they do not run at the same time.",
+    "cardTag": "Card #{{index}}",
+    "legacyNameHint": "Using legacy device name (maps to {{label}}). Pin it to prevent ambiguity across identical cards.",
+    "pinCardBtn": "Pin to {{label}}"
   }
 }

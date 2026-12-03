@@ -314,16 +314,18 @@ class MagewellManager:
                 
                 matched = False
                 for inp in inputs_to_check:
-                    i_type = inp.get("type", "")
-                    i_dev = inp.get("device", "") or inp.get("path", "")
-                    i_audio = inp.get("audio_device", "") or inp.get("alsa_device", "")
-                    
-                    if i_type == "v4l2" and (device_path in i_dev or i_dev in device_path):
+                    i_type = str(inp.get("type", "") or "").strip().lower()
+                    i_dev = str(inp.get("device", "") or inp.get("path", "") or "").strip()
+                    i_audio = str(inp.get("audio_device", "") or inp.get("alsa_device", "") or "").strip()
+
+                    if i_type == "v4l2" and i_dev and i_dev == device_path.strip():
                         matched = True
                         break
-                    if i_type == "alsa" and alsa_dev and (alsa_dev in i_audio or alsa_dev in i_dev):
-                        matched = True
-                        break
+                    if i_type == "alsa" and alsa_dev:
+                        alsa_clean = alsa_dev.strip()
+                        if i_audio == alsa_clean or i_dev == alsa_clean:
+                            matched = True
+                            break
 
                 if matched:
                     active_names.append(f"{s.name} (ID: {s.id}) [INPUT]")

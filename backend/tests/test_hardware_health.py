@@ -309,6 +309,21 @@ class TestHardwareHealthManager(unittest.TestCase):
             self.assertEqual(snap["max_temp_c"], 42.0)
             mock_collect.assert_not_called()
 
+    def test_probe_av_hardware_groups_identical_decklink_cards(self):
+        dl_devs = [
+            {"index": 0, "display_name": "DeckLink Duo (1)", "model_name": "DeckLink Duo 2", "device_group_id": 100},
+            {"index": 1, "display_name": "DeckLink Duo (2)", "model_name": "DeckLink Duo 2", "device_group_id": 100},
+            {"index": 2, "display_name": "DeckLink Duo (1)", "model_name": "DeckLink Duo 2", "device_group_id": 200},
+            {"index": 3, "display_name": "DeckLink Duo (2)", "model_name": "DeckLink Duo 2", "device_group_id": 200},
+        ]
+        with patch("core.hardware_health.get_audioscience_health", return_value=[]), \
+             patch("core.magewell_manager.MagewellManager.get_devices", create=True, return_value=[]), \
+             patch("core.decklink_manager.DecklinkManager.list_devices_sync", return_value=dl_devs):
+            av = self.mgr._probe_av_hardware()
+
+        self.assertEqual(len(av["decklink"]), 2)
+        self.assertEqual([d["name"] for d in av["decklink"]], ["DeckLink Duo 2 #1", "DeckLink Duo 2 #2"])
+
 
 
 if __name__ == "__main__":

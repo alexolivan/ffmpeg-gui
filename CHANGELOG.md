@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.89.0] - 2026-12-03
+
+### Added
+- **Multi-Card Identical DeckLink Disambiguation (`decklink_manager.py`, `main.py`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `physicalDeviceUsage.ts`)**:
+  - Updated `GET /decklink/devices` to parse `BMDDeckLinkDeviceHandle` identifiers (`81:xxxxxxxx:00000000`) from `ffmpeg -sources/-sinks decklink` when multiple cards share identical display names (e.g. dual DeckLink Duo 2 setups), preserving all channels and per-card duplex/capability metadata while keeping single-card setups on classic display names.
+  - Added human-friendly card numbering (`Card #1` / `Tarjeta #1`, `DeckLink Duo 2 #1` / `DeckLink Duo 2 #2`, and `device_label` persistence in service cards) so raw hardware handles stay hidden under the hood while legacy single-card configs resolve cleanly to Card #1 with an optional 1-click pin prompt.
+
+### Fixed
+- **Hardware → DeckLink Service Matching & Per-Card Conflict Isolation (`decklink_manager.py`)**:
+  - Replaced substring-based `active_processes` and `configure_device()` matching with `resolve_device_for_spec()` so running services on Card #1 are no longer mirrored onto Card #2 and reconfiguring Card #2 is not blocked by Card #1 streams.
+- **Dashboard Multi-Card Grouping & Firmware Card Index (`hardware_health.py`, `main.py`, `DecklinkSettingsCard.tsx`)**:
+  - Grouped `/system/capabilities` DeckLink card counts and `HardwareHealthManager._probe_av_hardware()` telemetry badges by physical `card_group_id` with `#1`/`#2` human labels instead of collapsing cards by model name or emitting duplicated sub-device badges.
+  - Fixed `DecklinkSettingsCard` firmware update action to pass the physical card index instead of the logical sub-device index.
+- **Magewell Exact Device Matching (`magewell_manager.py`)**:
+  - Replaced substring device path checks in `MagewellManager._find_active_services()` with exact trimmed equality so `/dev/video1` never matches `/dev/video10` or empty device fields.
+
 ## [2.88.2] - 2026-12-03
 
 ### Fixed

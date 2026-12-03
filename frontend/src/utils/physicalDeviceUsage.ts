@@ -25,6 +25,12 @@ export type PhysicalDeviceUsageSeverity =
   | 'assigned_stopped';
 
 export interface DecklinkDeviceCapability {
+  display_name?: string;
+  device_handle?: string | null;
+  card_index?: number | null;
+  card_label?: string | null;
+  is_duplicate_name?: boolean;
+  legacy_alias?: string | null;
   duplex_mode?: string;
   profile_code?: string;
   is_inactive?: boolean;
@@ -70,6 +76,49 @@ export function normalizePhysicalDeviceId(kind: PhysicalDeviceKind, device: stri
   const trimmed = String(device ?? '').trim();
   if (!trimmed) return '';
   return kind === 'decklink' ? trimmed.toLowerCase() : trimmed;
+}
+
+/**
+ * Formats a human-readable DeckLink device label without exposing internal FFmpeg hardware handles.
+ */
+export function formatDecklinkDeviceLabel(
+  deviceValue: string,
+  capability?: DecklinkDeviceCapability | null,
+  t?: TFunction
+): string {
+  const baseName = capability?.display_name ? String(capability.display_name).trim() : '';
+  if (baseName) {
+    if (capability?.is_duplicate_name && capability?.card_index) {
+      const cardTag = t
+        ? t('physicalDeviceUsage.cardTag', 'Card #{{index}}', { index: capability.card_index })
+        : `Card #${capability.card_index}`;
+      return `${baseName} [${cardTag}]`;
+    }
+    return baseName;
+  }
+  return String(deviceValue ?? '');
+}
+
+/**
+ * Resolves a stored DeckLink device string (hardware handle or legacy display_name)
+ * to the matching dropdown option value in availableDevices, or '' if unresolved.
+ */
+export function resolveDecklinkOptionValue(
+  savedDevice: string | undefined | null,
+  availableDevices: string[],
+  details: Record<string, DecklinkDeviceCapability>
+): string {
+  const raw = String(savedDevice ?? '').trim();
+  if (!raw || availableDevices.length === 0) return '';
+  if (availableDevices.includes(raw)) return raw;
+
+  const rawLower = raw.toLowerCase();
+  for (const opt of availableDevices) {
+    if (opt.toLowerCase() === rawLower) return opt;
+    const alias = String(details[opt]?.legacy_alias ?? '').trim().toLowerCase();
+    if (alias && alias === rawLower) return opt;
+  }
+  return '';
 }
 
 function collectInputConfigs(item: ProcessOrTaskLike): IoConfigLike[] {
@@ -185,6 +234,14 @@ export function evaluatePhysicalDeviceUsage(
     };
   }
 
+  const targetKeys = new Set<string>([normalizedTarget]);
+  if (kind === 'decklink' && capability) {
+    const handleKey = normalizePhysicalDeviceId('decklink', capability.device_handle);
+    if (handleKey) targetKeys.add(handleKey);
+    const aliasKey = normalizePhysicalDeviceId('decklink', capability.legacy_alias);
+    if (aliasKey) targetKeys.add(aliasKey);
+  }
+
   const expectedOwnerType: PhysicalOwnerType = isTask ? 'task' : 'service';
   const hasCurrentId = currentProcessId !== undefined && currentProcessId !== null && String(currentProcessId) !== '';
 
@@ -196,7 +253,7 @@ export function evaluatePhysicalDeviceUsage(
   const isFullDuplex = String(capability?.duplex_mode ?? '').toLowerCase() === 'full';
 
   for (const entry of bindings) {
-    if (entry.kind !== kind || entry.normalizedDevice !== normalizedTarget) continue;
+    if (entry.kind !== kind || !targetKeys.has(entry.normalizedDevice)) continue;
 
     const isOwn =
       hasCurrentId &&

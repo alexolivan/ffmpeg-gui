@@ -165,6 +165,115 @@ class TestDecklinkManager(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--profile=2dhd", captured_cmds[0])
         self.assertIn("--video-input-connection=sdi", captured_cmds[0])
 
+    @staticmethod
+    def _sample_dual_duo2_devices():
+        return [
+            {
+                "index": 0, "display_name": "DeckLink Duo (1)", "model_name": "DeckLink Duo 2",
+                "persistent_id": 1768673904, "topological_id": 0x516500, "device_group_id": 1768673904,
+                "sub_device_index": 0, "num_sub_devices": 4, "duplex_mode": "half",
+                "video_input_connections": 1, "video_output_connections": 1,
+            },
+            {
+                "index": 1, "display_name": "DeckLink Duo (2)", "model_name": "DeckLink Duo 2",
+                "persistent_id": 1768673905, "topological_id": 0x516502, "device_group_id": 1768673904,
+                "sub_device_index": 1, "num_sub_devices": 4, "duplex_mode": "half",
+                "video_input_connections": 1, "video_output_connections": 1,
+            },
+            {
+                "index": 4, "display_name": "DeckLink Duo (1)", "model_name": "DeckLink Duo 2",
+                "persistent_id": 1027980144, "topological_id": 0x51b300, "device_group_id": 1027980144,
+                "sub_device_index": 0, "num_sub_devices": 4, "duplex_mode": "full",
+                "video_input_connections": 1, "video_output_connections": 1,
+            },
+            {
+                "index": 5, "display_name": "DeckLink Duo (2)", "model_name": "DeckLink Duo 2",
+                "persistent_id": 1027980145, "topological_id": 0x51b302, "device_group_id": 1027980144,
+                "sub_device_index": 1, "num_sub_devices": 4, "duplex_mode": "full",
+                "video_input_connections": 1, "video_output_connections": 1,
+            },
+            {
+                "index": 6, "display_name": "DeckLink Duo (3)", "model_name": "DeckLink Duo 2",
+                "persistent_id": 1027980146, "topological_id": 0x51b301, "device_group_id": 1027980144,
+                "sub_device_index": 2, "num_sub_devices": 4, "duplex_mode": "inactive",
+                "video_input_connections": 1, "video_output_connections": 1,
+            },
+        ]
+
+    @patch.object(DecklinkManager, "get_active_helper_path", return_value="/fake/decklink-ctl")
+    async def test_dual_duo2_grouping_labels_and_active_service_isolation(self, mock_path):
+        dual_raw = self._sample_dual_duo2_devices()
+        enriched = DecklinkManager.enrich_device_metadata(dual_raw)
+        cards = DecklinkManager.group_physical_cards(dual_raw)
+
+        self.assertEqual([c["card_label"] for c in cards], ["DeckLink Duo 2 #1", "DeckLink Duo 2 #2"])
+        self.assertEqual([c["physical_index"] for c in cards], [0, 1])
+        self.assertTrue(enriched[0]["has_duplicate_name"])
+        self.assertTrue(enriched[0]["legacy_display_owner"])
+        self.assertFalse(enriched[2]["legacy_display_owner"])
+
+        svc_legacy = MagicMock()
+        svc_legacy.id = 1
+        svc_legacy.name = "Tac12"
+        svc_legacy.alias = None
+        svc_legacy.status = "running"
+        svc_legacy.config = {"output_config": {"type": "decklink", "device": "DeckLink Duo (1)"}}
+
+        svc_card2 = MagicMock()
+        svc_card2.id = 20
+        svc_card2.name = "Card2 Feed"
+        svc_card2.alias = None
+        svc_card2.status = "running"
+        svc_card2.config = {"input_config": {"input1": {"type": "decklink", "device": "81:3d45bb70:00000000"}}}
+
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.all.return_value = [svc_legacy, svc_card2]
+
+        with patch.object(self.mgr, "get_devices", AsyncMock(return_value=dual_raw)), \
+             patch.object(self.mgr, "get_desktopvideo_version", return_value="14.2.1"), \
+             patch.object(self.mgr, "get_helper_version", return_value="v1.1.0"), \
+             patch.object(self.mgr, "get_firmware_status", return_value={"available": True, "needs_update": False}):
+            status = await self.mgr.get_system_status(db=mock_db)
+
+        devs = status["devices"]
+        # Card #1 Ch1 gets ONLY legacy Tac12; Card #2 Ch1 gets ONLY handle-pinned Card2 Feed; others empty
+        self.assertEqual([p["name"] for p in devs[0]["active_processes"]], ["Tac12"])
+        self.assertEqual(devs[1]["active_processes"], [])
+        self.assertEqual([p["name"] for p in devs[2]["active_processes"]], ["Card2 Feed"])
+        self.assertEqual(devs[3]["active_processes"], [])
+        self.assertEqual(devs[4]["active_processes"], [])
+
+    @patch.object(DecklinkManager, "get_active_helper_path", return_value="/fake/decklink-ctl")
+    async def test_dual_duo2_configure_device_conflict_scoped_per_card(self, mock_path):
+        self.mgr._cache_devices = self._sample_dual_duo2_devices()
+
+        svc_card1 = MagicMock()
+        svc_card1.id = 1
+        svc_card1.name = "Tac12"
+        svc_card1.alias = None
+        svc_card1.status = "running"
+        svc_card1.config = {"output_config": {"type": "decklink", "device": "DeckLink Duo (1)"}}
+
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.all.return_value = [svc_card1]
+
+        async def fake_ok_exec(*args, **kwargs):
+            mock_p = AsyncMock()
+            mock_p.communicate.return_value = (json.dumps({"success": True}).encode("utf-8"), b"")
+            mock_p.returncode = 0
+            return mock_p
+
+        # Configuring Card #2 (1027980144) must NOT conflict with Tac12 running on Card #1
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_ok_exec):
+            res_card2 = await self.mgr.configure_device("1027980144", {"profile": "2dhd"}, db=mock_db)
+        self.assertTrue(res_card2["success"])
+
+        # Configuring Card #1 (1768673904) profile MUST conflict with Tac12 on Card #1
+        res_card1 = await self.mgr.configure_device("1768673904", {"profile": "1dfd"}, db=mock_db)
+        self.assertFalse(res_card1["success"])
+        self.assertTrue(res_card1.get("conflict"))
+        self.assertIn("Tac12", res_card1["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

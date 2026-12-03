@@ -1476,6 +1476,29 @@ class TestCommandGenerator(unittest.TestCase):
         self.assertIn("/media_vol/audio/radio_%Y-%m-%d_%H-%M-%S_%Z.mp3", cmd_a_str)
         self.assertNotIn("-force_key_frames", cmd_a_str)
 
+    def test_decklink_unique_hardware_handle_passthrough(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        proc = {
+            "id": 901,
+            "type": "service",
+            "input_config": {
+                "has_video": True,
+                "has_audio": True,
+                "input1": {"type": "decklink", "device": "81:3d45bb70:00000000", "video_input": "sdi", "format_code": "Hp50"},
+            },
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "decklink",
+                "device": "81:696bd271:00000000",
+                "format_code": "Hp50",
+            },
+        }
+        cmd = FFmpegCommandBuilder.build_cmd(proc, "ffmpeg")
+        cmd_str = " ".join(cmd)
+        self.assertIn("-f decklink -i 81:3d45bb70:00000000", cmd_str)
+        self.assertIn("-f decklink -format_code Hp50 -field_order progressive 81:696bd271:00000000", cmd_str)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -96,7 +96,7 @@ export const formatInputDesc = (inputCfg: unknown): string => {
       case 'ndi':
         return `${typeUpper}(${asText(inp.source_name) || asText(inp.ndi_source) || 'default'})`;
       case 'decklink':
-        return `${typeUpper}(${asText(inp.device) || 'device'})`;
+        return `${typeUpper}(${asText(inp.device_label) || asText(inp.device) || 'device'})`;
       case 'alsa':
         return `${typeUpper}(${asText(inp.device) || 'default'})`;
       case 'pipewire':
@@ -136,7 +136,7 @@ export const formatOutputDesc = (outputCfg: unknown): string => {
     case 'ndi':
       return `${typeUpper}(${asText(out.name) || asText(out.ndi_name) || 'ndi'})`;
     case 'decklink':
-      return `${typeUpper}(${asText(out.device) || 'device'})`;
+      return `${typeUpper}(${asText(out.device_label) || asText(out.device) || 'device'})`;
     case 'alsa':
       return `${typeUpper}(${asText(out.device) || 'default'})`;
     case 'pipewire':

@@ -6,7 +6,7 @@ import shutil
 import asyncio
 import logging
 import subprocess
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 from sqlalchemy.orm import Session
 try:
     from database.models import SoftwareBuild, Service
@@ -320,28 +320,43 @@ class DecklinkManager:
             return "Playout Only"
         return "General SDI/HDMI"
 
+    _DEVICE_HANDLE_RE = re.compile(r"^([0-9a-fA-F]+):([0-9a-fA-F]{1,8}):([0-9a-fA-F]{1,8})$")
+
+    @classmethod
+    def parse_device_handle(cls, handle: Optional[str]) -> Tuple[Optional[int], Optional[int]]:
+        """Parse an FFmpeg DeckLink device handle ('81:3d45bb70:00000000') into (persistent_id, topological_id)."""
+        text = str(handle or "").strip()
+        m = cls._DEVICE_HANDLE_RE.match(text)
+        if not m:
+            return (None, None)
+        pers_raw = int(m.group(2), 16)
+        topo_raw = int(m.group(3), 16)
+        return (pers_raw if pers_raw != 0 else None, topo_raw if topo_raw != 0 else None)
+
+    @staticmethod
+    def _safe_int(val: Any) -> Optional[int]:
+        if val is None or val == "":
+            return None
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return None
+
     @classmethod
     def enrich_device_metadata(cls, devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Normalize card group IDs, profile codes, active/inactive flags, I/O support, and BNC connector maps."""
+        """Normalize card group IDs, human card numbering, duplicate-name flags, profile codes, and connector maps."""
         enriched: List[Dict[str, Any]] = []
         for raw in devices or []:
             dev = dict(raw)
-            topo_id = 0
-            try:
-                topo_id = int(dev.get("topological_id") or 0)
-            except (TypeError, ValueError):
-                topo_id = 0
-
-            dev_group = 0
-            try:
-                dev_group = int(dev.get("device_group_id") or 0)
-            except (TypeError, ValueError):
-                dev_group = 0
+            topo_id = cls._safe_int(dev.get("topological_id")) or 0
+            dev_group = cls._safe_int(dev.get("device_group_id")) or 0
 
             if dev_group > 0:
                 card_group_id: Any = f"grp_{dev_group}"
             elif topo_id > 255:
                 card_group_id = f"topo_{topo_id >> 8}"
+            elif "sub_device_index" not in dev and "index" in dev:
+                card_group_id = f"pci_{dev.get('index', 0)}"
             else:
                 card_group_id = str(dev.get("model_name") or dev.get("display_name") or f"idx_{dev.get('index', 0)}")
 
@@ -370,7 +385,178 @@ class DecklinkManager:
                 dev, is_inactive, supports_capture, supports_playback
             )
             enriched.append(dev)
+
+        # Compute card_index, physical_index, human card_label, and duplicate display_name ownership
+        card_order: List[str] = []
+        card_models: Dict[str, str] = {}
+        for dev in enriched:
+            cg = str(dev["card_group_id"])
+            if cg not in card_models:
+                card_order.append(cg)
+                card_models[cg] = str(dev.get("model_name") or dev.get("display_name") or "Blackmagic DeckLink").strip()
+
+        model_totals: Dict[str, int] = {}
+        for cg in card_order:
+            m_name = card_models[cg]
+            model_totals[m_name] = model_totals.get(m_name, 0) + 1
+
+        model_seen: Dict[str, int] = {}
+        card_meta: Dict[str, Dict[str, Any]] = {}
+        total_cards = len(card_order)
+        for phys_idx, cg in enumerate(card_order):
+            m_name = card_models[cg]
+            model_seen[m_name] = model_seen.get(m_name, 0) + 1
+            m_idx = model_seen[m_name]
+            m_tot = model_totals[m_name]
+            card_label = f"{m_name} #{m_idx}" if m_tot > 1 else m_name
+            card_meta[cg] = {
+                "physical_index": phys_idx,
+                "card_index": phys_idx + 1,
+                "card_count": total_cards,
+                "model_card_index": m_idx,
+                "model_card_count": m_tot,
+                "card_label": card_label,
+            }
+
+        name_counts: Dict[str, int] = {}
+        for dev in enriched:
+            dn_l = str(dev.get("display_name") or "").strip().lower()
+            if dn_l:
+                name_counts[dn_l] = name_counts.get(dn_l, 0) + 1
+
+        seen_names = set()
+        for dev in enriched:
+            cg = str(dev["card_group_id"])
+            dev.update(card_meta[cg])
+            dn_l = str(dev.get("display_name") or "").strip().lower()
+            has_dup = bool(dn_l and name_counts.get(dn_l, 0) > 1)
+            is_owner = bool(dn_l and dn_l not in seen_names)
+            if dn_l:
+                seen_names.add(dn_l)
+            dev["has_duplicate_name"] = has_dup
+            dev["legacy_display_owner"] = is_owner
+
         return enriched
+
+    @classmethod
+    def group_physical_cards(cls, devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Group sub-devices into physical DeckLink cards preserving discovery order."""
+        enriched = cls.enrich_device_metadata(devices)
+        cards: Dict[str, Dict[str, Any]] = {}
+        for dev in enriched:
+            cg = str(dev["card_group_id"])
+            if cg not in cards:
+                cards[cg] = {
+                    "card_index": dev["card_index"],
+                    "physical_index": dev["physical_index"],
+                    "card_group_id": cg,
+                    "model_name": str(dev.get("model_name") or dev.get("display_name") or "Blackmagic DeckLink").strip(),
+                    "card_label": dev["card_label"],
+                    "sub_device_count": 0,
+                    "channels": [],
+                }
+            cards[cg]["channels"].append(dev)
+            cards[cg]["sub_device_count"] = len(cards[cg]["channels"])
+        return list(cards.values())
+
+    @classmethod
+    def resolve_device_for_spec(cls, device_spec: Optional[str], devices: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Resolve a DeckLink device specification (FFmpeg handle '81:3d45bb70:00000000',
+        numeric persistent_id/index, or legacy display_name) to at most ONE sub-device.
+        Never performs fuzzy model_name or substring matching.
+        """
+        spec = str(device_spec or "").strip()
+        if not spec or not devices:
+            return None
+
+        spec_lower = spec.lower()
+
+        # 1. Exact device_handle match if pre-populated
+        for dev in devices:
+            dh = str(dev.get("device_handle") or "").strip().lower()
+            if dh and dh == spec_lower:
+                return dev
+
+        # 2. FFmpeg hardware handle (A:persistent_hex:topo_hex)
+        if cls._DEVICE_HANDLE_RE.match(spec):
+            pers_id, topo_id = cls.parse_device_handle(spec)
+            if pers_id is not None:
+                for dev in devices:
+                    if cls._safe_int(dev.get("persistent_id")) == pers_id:
+                        return dev
+            elif topo_id is not None:
+                for dev in devices:
+                    if cls._safe_int(dev.get("topological_id")) == topo_id:
+                        return dev
+            return None
+
+        # 3. Exact numeric persistent_id or OS sub-device index
+        if spec.isdigit():
+            for dev in devices:
+                if str(dev.get("persistent_id", "")).strip() == spec:
+                    return dev
+            for dev in devices:
+                if str(dev.get("index", "")).strip() == spec:
+                    return dev
+            return None
+
+        # 4. Legacy exact display_name match -> ONLY the first matching card/channel (matches FFmpeg behavior)
+        for dev in devices:
+            dn = str(dev.get("display_name") or "").strip().lower()
+            if dn and dn == spec_lower:
+                return dev
+
+        return None
+
+    @classmethod
+    def extract_service_decklink_specs(cls, svc: Any) -> List[Tuple[str, str]]:
+        """Extract unique (direction, device_spec) tuples used by a Service or runtime process."""
+        cfg = (svc.get("config") if isinstance(svc, dict) else getattr(svc, "config", None)) or {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+
+        raw_in = svc.get("input_config") if isinstance(svc, dict) else getattr(svc, "input_config", None)
+        raw_out = svc.get("output_config") if isinstance(svc, dict) else getattr(svc, "output_config", None)
+        in_cfg = raw_in if (isinstance(raw_in, dict) and raw_in) else (cfg.get("input_config") or {})
+        out_cfg = raw_out if (isinstance(raw_out, dict) and raw_out) else (cfg.get("output_config") or {})
+
+        specs: List[Tuple[str, str]] = []
+        seen = set()
+
+        def _add(direction: str, raw_spec: Any):
+            val = str(raw_spec or "").strip()
+            if not val:
+                return
+            key = (direction, val.lower())
+            if key not in seen:
+                seen.add(key)
+                specs.append((direction, val))
+
+        if isinstance(in_cfg, dict):
+            for candidate in (in_cfg, in_cfg.get("input1"), in_cfg.get("input2")):
+                if not isinstance(candidate, dict):
+                    continue
+                c_type = str(candidate.get("type") or "").strip().lower()
+                c_fmt = str(candidate.get("format") or "").strip().lower()
+                if c_type == "decklink" or c_fmt == "decklink":
+                    _add("input", candidate.get("device") or candidate.get("path") or candidate.get("url"))
+
+        in_url = str(cfg.get("input_url") or "").strip()
+        if in_url.lower().startswith("decklink:"):
+            _add("input", in_url.split(":", 1)[1])
+
+        if isinstance(out_cfg, dict):
+            o_type = str(out_cfg.get("type") or "").strip().lower()
+            o_fmt = str(out_cfg.get("format") or "").strip().lower()
+            if o_type == "decklink" or o_fmt == "decklink":
+                _add("output", out_cfg.get("device") or out_cfg.get("path") or out_cfg.get("url"))
+
+        out_url = str(cfg.get("output_url") or "").strip()
+        if out_url.lower().startswith("decklink:"):
+            _add("output", out_url.split(":", 1)[1])
+
+        return specs
 
     async def get_devices(self, db: Optional[Session] = None) -> List[Dict[str, Any]]:
         """Invoca 'decklink-ctl list' para obtener la lista estructurada de tarjetas y subdispositivos."""
@@ -530,30 +716,42 @@ class DecklinkManager:
                 "error": "decklink-ctl helper no disponible. Compile la receta 'DeckLink Tools' en la Forja.",
             }
 
-        # Safety Check: Inspect active services in ProcessManager / DB
+        # Safety Check: Inspect active services in ProcessManager / DB using strict device resolution
         dev_str = str(device_id).strip().lower()
-        target_display_names = {dev_str}
-        for cached_dev in self._cache_devices or []:
-            if str(cached_dev.get("persistent_id", "")) == str(device_id) or str(cached_dev.get("index", "")) == str(device_id):
-                dn = str(cached_dev.get("display_name") or "").strip().lower()
-                if dn:
-                    target_display_names.add(dn)
+        cached_enriched = self.enrich_device_metadata(self._cache_devices) if self._cache_devices else []
+        target_dev = self.resolve_device_for_spec(str(device_id), cached_enriched) if cached_enriched else None
+
+        affected_keys = set()
+        if target_dev is not None:
+            if payload.get("profile") or payload.get("duplex"):
+                target_cg = str(target_dev.get("card_group_id"))
+                affected_devs = [d for d in cached_enriched if str(d.get("card_group_id")) == target_cg]
+            else:
+                affected_devs = [target_dev]
+            affected_keys = {(d.get("index"), d.get("persistent_id")) for d in affected_devs}
+
+        def _has_conflict(entity: Any) -> bool:
+            specs = self.extract_service_decklink_specs(entity)
+            if not specs:
+                return False
+            if target_dev is not None:
+                for _, spec in specs:
+                    resolved = self.resolve_device_for_spec(spec, cached_enriched)
+                    if resolved is not None and (resolved.get("index"), resolved.get("persistent_id")) in affected_keys:
+                        return True
+                return False
+            return any(spec.strip().lower() == dev_str for _, spec in specs)
 
         if process_manager is not None and hasattr(process_manager, "get_active_processes"):
             try:
                 active_procs = process_manager.get_active_processes()
                 for p in active_procs:
-                    cfg = getattr(p, "config", {}) or {}
-                    input_url = str(cfg.get("input_url", "")).lower()
-                    output_url = str(cfg.get("output_url", "")).lower()
-
-                    if "decklink" in input_url or "decklink" in output_url:
-                        if any(name in input_url or name in output_url for name in target_display_names if name):
-                            return {
-                                "success": False,
-                                "conflict": True,
-                                "error": f"El dispositivo DeckLink '{device_id}' está siendo utilizado por el servicio activo '{getattr(p, 'name', p.id)}'. Detenga el servicio antes de reconfigurar.",
-                            }
+                    if _has_conflict(p):
+                        return {
+                            "success": False,
+                            "conflict": True,
+                            "error": f"El dispositivo DeckLink '{device_id}' está siendo utilizado por el servicio activo '{getattr(p, 'name', getattr(p, 'id', ''))}'. Detenga el servicio antes de reconfigurar.",
+                        }
             except Exception as e:
                 logger.warning(f"Error checking active process conflicts: {e}")
 
@@ -561,16 +759,7 @@ class DecklinkManager:
             try:
                 running_services = db.query(Service).filter(Service.status == "running").all()
                 for svc in running_services:
-                    cfg = getattr(svc, "config", {}) or {}
-                    in_cfg = getattr(svc, "input_config", None) or cfg.get("input_config") or {}
-                    out_cfg = getattr(svc, "output_config", None) or cfg.get("output_config") or {}
-                    in_devs = [
-                        str(in_cfg.get("device", "")).strip().lower(),
-                        str((in_cfg.get("input1") or {}).get("device", "") if isinstance(in_cfg.get("input1"), dict) else "").strip().lower(),
-                        str((in_cfg.get("input2") or {}).get("device", "") if isinstance(in_cfg.get("input2"), dict) else "").strip().lower(),
-                    ]
-                    out_dev = str(out_cfg.get("device", "")).strip().lower()
-                    if any(d in target_display_names for d in (*in_devs, out_dev) if d):
+                    if _has_conflict(svc):
                         return {
                             "success": False,
                             "conflict": True,
@@ -653,88 +842,39 @@ class DecklinkManager:
         firmware_info = self.get_firmware_status()
         helper_path = self.get_active_helper_path(db)
         helper_ver = self.get_helper_version(helper_path) if helper_path else None
-        devices = await self.get_devices(db)
+        devices = self.enrich_device_metadata(await self.get_devices(db))
 
-        # Inspect active processes using each DeckLink device
+        # Inspect active processes using each DeckLink device via strict hardware/legacy resolution
         if db is not None and devices:
             try:
                 active_procs = db.query(Service).filter(Service.status == "running").all()
-                for dev in devices:
-                    dev_idx_str = str(dev.get("index", ""))
-                    dev_pers_str = str(dev.get("persistent_id", ""))
-                    dev_name = str(dev.get("display_name", "")).strip().lower()
-                    dev_model = str(dev.get("model_name", "")).strip().lower()
+                dev_pos_by_id = {id(dev): idx for idx, dev in enumerate(devices)}
+                matched_by_pos: Dict[int, List[Dict[str, Any]]] = {idx: [] for idx in range(len(devices))}
+                seen_by_pos: Dict[int, set] = {idx: set() for idx in range(len(devices))}
 
-                    matched_procs = []
-                    for p in active_procs:
-                        cfg = getattr(p, "config", {}) or {}
-                        input_cfg = cfg.get("input_config") or {}
-                        input1_cfg = input_cfg.get("input1") if isinstance(input_cfg, dict) else {}
-                        input2_cfg = input_cfg.get("input2") if isinstance(input_cfg, dict) else {}
-                        output_cfg = cfg.get("output_config") or {}
+                for p in active_procs:
+                    for direction, spec in self.extract_service_decklink_specs(p):
+                        resolved = self.resolve_device_for_spec(spec, devices)
+                        if resolved is None:
+                            continue
+                        pos = dev_pos_by_id[id(resolved)]
+                        pair = (p.id, direction)
+                        if pair in seen_by_pos[pos]:
+                            continue
+                        seen_by_pos[pos].add(pair)
+                        matched_by_pos[pos].append({
+                            "process_id": p.id,
+                            "name": p.alias or p.name or f"Service #{p.id}",
+                            "status": p.status,
+                            "direction": direction,
+                        })
 
-                        # Extract all input fields (from input_config directly or nested input1/input2)
-                        in_types = [
-                            str(input_cfg.get("type", "")),
-                            str(input1_cfg.get("type", "") if isinstance(input1_cfg, dict) else ""),
-                            str(input2_cfg.get("type", "") if isinstance(input2_cfg, dict) else ""),
-                        ]
-                        in_devices = [
-                            str(input_cfg.get("device", "")),
-                            str(input1_cfg.get("device", "") if isinstance(input1_cfg, dict) else ""),
-                            str(input2_cfg.get("device", "") if isinstance(input2_cfg, dict) else ""),
-                        ]
-                        in_fmts = [
-                            str(input_cfg.get("format", "")),
-                            str(input1_cfg.get("format", "") if isinstance(input1_cfg, dict) else ""),
-                            str(input2_cfg.get("format", "") if isinstance(input2_cfg, dict) else ""),
-                        ]
-                        in_urls = [
-                            str(input_cfg.get("url", "") or cfg.get("input_url", "")),
-                            str(input1_cfg.get("path", "") if isinstance(input1_cfg, dict) else ""),
-                            str(input2_cfg.get("path", "") if isinstance(input2_cfg, dict) else ""),
-                        ]
-                        in_combined = f"{' '.join(in_types)} {' '.join(in_fmts)} {' '.join(in_devices)} {' '.join(in_urls)}".strip().lower()
-
-                        out_type = str(output_cfg.get("type", "")).strip().lower()
-                        out_fmt = str(output_cfg.get("format", "")).strip().lower()
-                        out_device = str(output_cfg.get("device", "")).strip().lower()
-                        out_url = str(output_cfg.get("url", "") or cfg.get("output_url", "")).strip().lower()
-                        out_combined = f"{out_type} {out_fmt} {out_device} {out_url}"
-
-                        # In FFmpeg, DeckLink input/output is specified via type='decklink' or format='decklink' with device='...'
-                        is_dl_in = any(t == "decklink" for t in in_types) or any(f == "decklink" for f in in_fmts) or "decklink" in in_combined
-                        is_dl_out = out_type == "decklink" or out_fmt == "decklink" or "decklink" in out_combined
-
-                        # Match by device name, model, persistent_id, or device index in combined fields
-                        matches_in = is_dl_in and (
-                            (dev_name and dev_name in in_combined) or
-                            (dev_model and dev_model in in_combined) or
-                            (dev_idx_str and (any(d == dev_idx_str for d in in_devices) or f"({dev_idx_str})" in in_combined or f":{dev_idx_str}" in in_combined or in_combined.endswith(f" {dev_idx_str}"))) or
-                            (dev_pers_str and dev_pers_str in in_combined) or
-                            (len(devices) == 1 and is_dl_in)
-                        )
-                        matches_out = is_dl_out and (
-                            (dev_name and dev_name in out_combined) or
-                            (dev_model and dev_model in out_combined) or
-                            (dev_idx_str and (out_device == dev_idx_str or out_url == dev_idx_str or f"({dev_idx_str})" in out_combined or f":{dev_idx_str}" in out_combined or out_combined.endswith(f" {dev_idx_str}"))) or
-                            (dev_pers_str and dev_pers_str in out_combined) or
-                            (len(devices) == 1 and is_dl_out)
-                        )
-
-                        if matches_in or matches_out:
-                            matched_procs.append({
-                                "process_id": p.id,
-                                "name": p.name or f"Service #{p.id}",
-                                "status": p.status,
-                                "direction": "input" if matches_in else "output",
-                            })
-                    dev["active_processes"] = matched_procs
+                for idx, dev in enumerate(devices):
+                    dev["active_processes"] = matched_by_pos[idx]
             except Exception as e:
                 logger.warning(f"Error mapping active processes to DeckLink devices: {e}")
 
         # Compatibility Assessment
-        devices = self.enrich_device_metadata(devices)
         helper_supports_profiles = bool(
             helper_ver and not any(v in helper_ver for v in ("v1.0.0", "v1.0.1", "v1.0.2"))
         )

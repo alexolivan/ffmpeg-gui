@@ -160,6 +160,24 @@ class TestMagewellManager(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["success"])
         self.assertIn("Cannot reconfigure channel while active service", res["error"])
 
+    def test_find_active_services_requires_exact_device_path_match(self):
+        mock_db = MagicMock()
+        svc_v10 = MagicMock()
+        svc_v10.id = 10
+        svc_v10.name = "Capture Video10"
+        svc_v10.status = "running"
+        svc_v10.config = {"input_config": {"input1": {"type": "v4l2", "device": "/dev/video10"}}}
+
+        svc_empty = MagicMock()
+        svc_empty.id = 11
+        svc_empty.name = "Capture Empty"
+        svc_empty.status = "running"
+        svc_empty.config = {"input_config": {"input1": {"type": "v4l2", "device": ""}}}
+
+        mock_db.query.return_value.filter.return_value.all.return_value = [svc_v10, svc_empty]
+        self.assertEqual(self.mgr._find_active_services("/dev/video1", "hw:1,0", mock_db), [])
+        self.assertEqual(self.mgr._find_active_services("/dev/video10", "hw:1,0", mock_db), ["Capture Video10 (ID: 10) [INPUT]"])
+
 
 if __name__ == "__main__":
     unittest.main()

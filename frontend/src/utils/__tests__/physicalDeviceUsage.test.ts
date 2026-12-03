@@ -3,7 +3,10 @@ import type { TFunction } from 'i18next';
 import {
   extractPhysicalDeviceBindings,
   evaluatePhysicalDeviceUsage,
+  formatDecklinkDeviceLabel,
   formatPhysicalDeviceOptionSuffix,
+  resolveDecklinkOptionValue,
+  type DecklinkDeviceCapability,
   type ProcessOrTaskLike,
 } from '../physicalDeviceUsage';
 
@@ -167,5 +170,75 @@ describe('physicalDeviceUsage helpers', () => {
     );
     expect(unsupportedOut.severity).toBe('unsupported_direction');
     expect(formatPhysicalDeviceOptionSuffix(unsupportedOut, mockT)).toContain('⛔');
+  });
+
+  it('disambiguates identical DeckLink cards with human labels and resolves legacy names to Card #1', () => {
+    const services: ProcessOrTaskLike[] = [
+      {
+        id: 1,
+        name: 'Tac12',
+        status: 'running',
+        output_config: { type: 'decklink', device: 'DeckLink Duo (1)' },
+      },
+    ];
+    const bindings = extractPhysicalDeviceBindings(services, [], new Set());
+
+    const details: Record<string, DecklinkDeviceCapability> = {
+      '81:696bd270:00000000': {
+        display_name: 'DeckLink Duo (1)',
+        device_handle: '81:696bd270:00000000',
+        card_index: 1,
+        is_duplicate_name: true,
+        legacy_alias: 'DeckLink Duo (1)',
+        duplex_mode: 'half',
+      },
+      '81:3d45bb70:00000000': {
+        display_name: 'DeckLink Duo (1)',
+        device_handle: '81:3d45bb70:00000000',
+        card_index: 2,
+        is_duplicate_name: true,
+        legacy_alias: null,
+        duplex_mode: 'full',
+      },
+    };
+
+    // Human label never exposes 81:xxxxxxxx:00000000
+    const lblCard1 = formatDecklinkDeviceLabel('81:696bd270:00000000', details['81:696bd270:00000000'], mockT);
+    const lblCard2 = formatDecklinkDeviceLabel('81:3d45bb70:00000000', details['81:3d45bb70:00000000'], mockT);
+    expect(lblCard1).toBe('DeckLink Duo (1) [Card #1]');
+    expect(lblCard2).toBe('DeckLink Duo (1) [Card #2]');
+    expect(lblCard2).not.toContain('3d45bb70');
+
+    // Single card returns clean display name without [Card #N]
+    expect(
+      formatDecklinkDeviceLabel('Intensity Pro', { display_name: 'Intensity Pro', is_duplicate_name: false }, mockT)
+    ).toBe('Intensity Pro');
+
+    // Legacy stored name resolves cleanly to Card #1 handle
+    const available = ['81:696bd270:00000000', '81:3d45bb70:00000000'];
+    expect(resolveDecklinkOptionValue('DeckLink Duo (1)', available, details)).toBe('81:696bd270:00000000');
+    expect(resolveDecklinkOptionValue('81:3d45bb70:00000000', available, details)).toBe('81:3d45bb70:00000000');
+
+    // Collision stays isolated to Card #1 while Card #2 stays available
+    const evalCard1 = evaluatePhysicalDeviceUsage(
+      bindings,
+      'decklink',
+      '81:696bd270:00000000',
+      'output',
+      99,
+      false,
+      details['81:696bd270:00000000']
+    );
+    const evalCard2 = evaluatePhysicalDeviceUsage(
+      bindings,
+      'decklink',
+      '81:3d45bb70:00000000',
+      'output',
+      99,
+      false,
+      details['81:3d45bb70:00000000']
+    );
+    expect(evalCard1.severity).toBe('running_same');
+    expect(evalCard2.severity).toBe('available');
   });
 });

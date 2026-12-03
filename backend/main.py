@@ -3329,20 +3329,17 @@ def get_system_capabilities():
     decklink_cards = []
     decklink_nodes = glob.glob("/dev/blackmagic/io*") + glob.glob("/dev/blackmagic/dv*") + glob.glob("/dev/bm*")
     try:
-        from core.decklink_manager import decklink_manager
+        from core.decklink_manager import decklink_manager, DecklinkManager
         with SessionLocal() as db_session:
             devices = decklink_manager.list_devices_sync(db_session)
         if devices:
-            seen_models = {}
-            for d in devices:
-                m = d.get("model_name") or d.get("display_name") or "DeckLink Device"
-                seen_models[m] = seen_models.get(m, 0) + 1
-            
-            for m, count in seen_models.items():
-                if count > 1:
-                    decklink_cards.append(f"{m} ({count} sub-devices)")
+            for card in DecklinkManager.group_physical_cards(devices):
+                label = card.get("card_label") or "DeckLink Device"
+                sub_count = int(card.get("sub_device_count") or 0)
+                if sub_count > 1:
+                    decklink_cards.append(f"{label} ({sub_count} sub-devices)")
                 else:
-                    decklink_cards.append(m)
+                    decklink_cards.append(label)
     except Exception as e:
         logger.warning(f"Error querying DeckLink devices for system_info: {e}")
 
@@ -3561,12 +3558,42 @@ async def get_alsa_playback_devices_hierarchical_route():
 
 
 
+_DECKLINK_HANDLE_ENTRY_RE = re.compile(
+    r"^\s*([0-9a-fA-F]+:[0-9a-fA-F]{1,8}:[0-9a-fA-F]{1,8})\s+\[([^\]]+)\]"
+)
+
+
+def _parse_ffmpeg_decklink_entries(output: str) -> List[tuple]:
+    """Parse FFmpeg -sources/-sinks decklink output into (hardware_handle_or_None, display_name) tuples."""
+    entries: List[tuple] = []
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        handle_match = _DECKLINK_HANDLE_ENTRY_RE.match(line)
+        if handle_match:
+            handle = handle_match.group(1).strip()
+            item_clean = handle_match.group(2).strip()
+            if item_clean and not any(p in item_clean for p in ("decklink", "in#", "out#", "@")):
+                entries.append((handle, item_clean))
+            continue
+
+        brackets = re.findall(r"\[([^\]]+)\]", line)
+        for item in brackets:
+            item_clean = item.strip()
+            if item_clean and not any(p in item_clean for p in ("decklink", "in#", "out#", "@")):
+                entries.append((None, item_clean))
+    return entries
+
+
 @app.get("/decklink/devices")
 async def get_decklink_devices():
-    import re
+    from collections import Counter
+    from core.decklink_manager import DecklinkManager
+
     ffmpeg_bin = get_effective_ffmpeg_path()
-    inputs = []
-    outputs = []
+    raw_inputs: List[tuple] = []
+    raw_outputs: List[tuple] = []
 
     # 1. Query inputs
     try:
@@ -3577,18 +3604,11 @@ async def get_decklink_devices():
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
         output = stdout.decode('utf-8', errors='replace') + stderr.decode('utf-8', errors='replace')
-        
-        for line in output.splitlines():
-            line = line.strip()
-            brackets = re.findall(r'\[([^\]]+)\]', line)
-            for item in brackets:
-                item_clean = item.strip()
-                if not any(p in item_clean for p in ("decklink", "in#", "out#", "@")):
-                    inputs.append(item_clean)
+        raw_inputs = _parse_ffmpeg_decklink_entries(output)
     except Exception as e:
         logger.warning(f"Error querying decklink sources: {e}")
 
-    if not inputs:
+    if not raw_inputs:
         try:
             proc = await asyncio.create_subprocess_exec(
                 ffmpeg_bin, "-f", "decklink", "-list_devices", "1", "-i", "dummy",
@@ -3597,7 +3617,7 @@ async def get_decklink_devices():
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
             output = stderr.decode('utf-8', errors='replace')
-            
+
             in_input_devices = False
             for line in output.splitlines():
                 line = line.strip()
@@ -3607,11 +3627,11 @@ async def get_decklink_devices():
                 elif "devices:" in line:
                     in_input_devices = False
                     continue
-                
+
                 if in_input_devices and not any(k in line for k in ("Error", "opening", "Failed")):
                     match = re.search(r"'(.*?)'", line)
                     if match:
-                        inputs.append(match.group(1))
+                        raw_inputs.append((None, match.group(1).strip()))
         except Exception as e:
             logger.warning(f"Error fallback querying decklink sources: {e}")
 
@@ -3624,18 +3644,11 @@ async def get_decklink_devices():
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
         output = stdout.decode('utf-8', errors='replace') + stderr.decode('utf-8', errors='replace')
-        
-        for line in output.splitlines():
-            line = line.strip()
-            brackets = re.findall(r'\[([^\]]+)\]', line)
-            for item in brackets:
-                item_clean = item.strip()
-                if not any(p in item_clean for p in ("decklink", "in#", "out#", "@")):
-                    outputs.append(item_clean)
+        raw_outputs = _parse_ffmpeg_decklink_entries(output)
     except Exception as e:
         logger.warning(f"Error querying decklink sinks: {e}")
 
-    if not outputs:
+    if not raw_outputs:
         try:
             proc = await asyncio.create_subprocess_exec(
                 ffmpeg_bin, "-f", "lavfi", "-t", "1", "-i", "nullsrc", "-f", "decklink", "-list_devices", "1", "dummy",
@@ -3644,7 +3657,7 @@ async def get_decklink_devices():
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
             output = stderr.decode('utf-8', errors='replace')
-            
+
             in_output_devices = False
             for line in output.splitlines():
                 line = line.strip()
@@ -3654,22 +3667,103 @@ async def get_decklink_devices():
                 elif "devices:" in line:
                     in_output_devices = False
                     continue
-                
+
                 if in_output_devices and not any(k in line for k in ("Error", "opening", "Failed")):
                     match = re.search(r"'(.*?)'", line)
                     if match:
-                        outputs.append(match.group(1))
+                        raw_outputs.append((None, match.group(1).strip()))
         except Exception as e:
             logger.warning(f"Error fallback querying decklink sinks: {e}")
 
-    device_details = {}
+    dl_devices: List[Dict[str, Any]] = []
     try:
-        dl_devices = await decklink_manager.get_devices()
-        for dev in dl_devices or []:
+        dl_devices = DecklinkManager.enrich_device_metadata(await decklink_manager.get_devices())
+    except (Exception, StopIteration):
+        dl_devices = []
+
+    dl_by_name: Dict[str, List[Dict[str, Any]]] = {}
+    for dev in dl_devices:
+        dn_l = str(dev.get("display_name") or "").strip().lower()
+        if dn_l:
+            dl_by_name.setdefault(dn_l, []).append(dev)
+
+    in_name_counts = Counter(dn.lower() for _, dn in raw_inputs if dn)
+    out_name_counts = Counter(dn.lower() for _, dn in raw_outputs if dn)
+    dup_names = {dn for dn, cnt in in_name_counts.items() if cnt > 1} | {
+        dn for dn, cnt in out_name_counts.items() if cnt > 1
+    } | {
+        str(d.get("display_name") or "").strip().lower()
+        for d in dl_devices
+        if d.get("has_duplicate_name")
+    }
+
+    device_details: Dict[str, Dict[str, Any]] = {}
+
+    def _build_option_list(raw_entries: List[tuple]) -> List[str]:
+        options: List[str] = []
+        seen_opts = set()
+        occ_counts: Dict[str, int] = {}
+
+        for handle, display_name in raw_entries:
+            dn_l = display_name.lower()
+            occ = occ_counts.get(dn_l, 0) + 1
+            occ_counts[dn_l] = occ
+
+            dl_dev = None
+            if handle and dl_devices:
+                dl_dev = DecklinkManager.resolve_device_for_spec(handle, dl_devices)
+            if dl_dev is None and dl_by_name.get(dn_l):
+                candidates = dl_by_name[dn_l]
+                if occ - 1 < len(candidates):
+                    dl_dev = candidates[occ - 1]
+
+            is_dup = dn_l in dup_names
+            option_value = handle if (is_dup and handle) else display_name
+            if option_value not in seen_opts:
+                seen_opts.add(option_value)
+                options.append(option_value)
+
+            card_idx = (dl_dev.get("card_index") if dl_dev else None) or (occ if is_dup else None)
+            detail: Dict[str, Any] = dict(device_details.get(option_value) or {})
+            detail.update({
+                "display_name": display_name,
+                "device_handle": handle,
+                "card_index": card_idx,
+                "card_label": (dl_dev.get("card_label") if dl_dev else None) or (f"Card #{occ}" if is_dup else None),
+                "is_duplicate_name": is_dup,
+                "legacy_alias": display_name if (option_value != display_name and occ == 1) else detail.get("legacy_alias"),
+            })
+            if dl_dev:
+                detail.update({
+                    "duplex_mode": dl_dev.get("duplex_mode"),
+                    "profile_code": dl_dev.get("profile_code"),
+                    "is_inactive": bool(dl_dev.get("is_inactive")),
+                    "supports_capture": bool(dl_dev.get("supports_capture", True)),
+                    "supports_playback": bool(dl_dev.get("supports_playback", True)),
+                    "connector_mapping": dl_dev.get("connector_mapping"),
+                    "sub_device_index": dl_dev.get("sub_device_index"),
+                    "num_sub_devices": dl_dev.get("num_sub_devices"),
+                })
+            device_details[option_value] = detail
+
+        return options
+
+    inputs = _build_option_list(raw_inputs)
+    outputs = _build_option_list(raw_outputs)
+
+    # Fallback details when decklink-ctl succeeded without FFmpeg entries
+    if dl_devices and not device_details:
+        for dev in dl_devices:
             d_name = str(dev.get("display_name") or "").strip()
-            if not d_name:
+            if not d_name or d_name in device_details:
                 continue
             device_details[d_name] = {
+                "display_name": d_name,
+                "device_handle": None,
+                "card_index": dev.get("card_index"),
+                "card_label": dev.get("card_label"),
+                "is_duplicate_name": bool(dev.get("has_duplicate_name")),
+                "legacy_alias": None,
                 "duplex_mode": dev.get("duplex_mode"),
                 "profile_code": dev.get("profile_code"),
                 "is_inactive": bool(dev.get("is_inactive")),
@@ -3679,12 +3773,10 @@ async def get_decklink_devices():
                 "sub_device_index": dev.get("sub_device_index"),
                 "num_sub_devices": dev.get("num_sub_devices"),
             }
-    except (Exception, StopIteration):
-        device_details = {}
 
     return {
-        "inputs": list(dict.fromkeys(inputs)),
-        "outputs": list(dict.fromkeys(outputs)),
+        "inputs": inputs,
+        "outputs": outputs,
         "device_details": device_details,
     }
 

@@ -14,7 +14,9 @@ import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
 import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
 import {
   evaluatePhysicalDeviceUsage,
+  formatDecklinkDeviceLabel,
   formatPhysicalDeviceOptionSuffix,
+  resolveDecklinkOptionValue,
   type DecklinkDeviceCapability,
 } from '../../utils/physicalDeviceUsage';
 import { MediaLibraryIcon } from '../Icons';
@@ -69,6 +71,7 @@ export interface OutputConfig {
   icecast_mount?: string;
   icecast_password?: string;
   device?: string;
+  device_label?: string;
   format_code?: string;
   video_size?: string;
   framerate?: string;
@@ -249,6 +252,15 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [manualDeviceMode, setManualDeviceMode] = React.useState(false);
 
+  const resolvedDecklinkValue = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? resolveDecklinkOptionValue(config.device, devices, decklinkDeviceDetails)
+        : '',
+    [config.type, config.device, devices, decklinkDeviceDetails]
+  );
+  const effectiveDecklinkKey = resolvedDecklinkValue || config.device || '';
+
   const [alsaDevices, setAlsaDevices] = React.useState<any[]>([]);
   const [alsaCards, setAlsaCards] = React.useState<any[]>([]);
   const [selectedCardId, setSelectedCardId] = React.useState<string | number>('');
@@ -263,8 +275,12 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
       setDevices(destinationCache.decklinkDevices);
       setDecklinkDeviceDetails(destinationCache.decklinkDeviceDetails || {});
       if (destinationCache.decklinkDevices.length > 0) {
-        const found = destinationCache.decklinkDevices.includes(config.device || '');
-        if (!found && config.device) {
+        const resolved = resolveDecklinkOptionValue(
+          config.device,
+          destinationCache.decklinkDevices,
+          destinationCache.decklinkDeviceDetails || {}
+        );
+        if (!resolved && config.device) {
           setManualDeviceMode(true);
         }
       }
@@ -285,8 +301,8 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
           setDevices(outputs);
           setDecklinkDeviceDetails(details);
           if (outputs.length > 0) {
-            const found = outputs.includes(config.device || '');
-            if (!found && config.device) {
+            const resolved = resolveDecklinkOptionValue(config.device, outputs, details);
+            if (!resolved && config.device) {
               setManualDeviceMode(true);
             }
           }
@@ -305,13 +321,13 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   const [loadingFormats, setLoadingFormats] = React.useState(false);
 
   React.useEffect(() => {
-    if (config.type !== 'decklink' || !config.device) {
+    if (config.type !== 'decklink' || !effectiveDecklinkKey || manualDeviceMode) {
       setFormats([]);
       return;
     }
     let active = true;
 
-    const cacheKey = config.device;
+    const cacheKey = effectiveDecklinkKey;
     if (destinationCache.decklinkFormats[cacheKey] !== undefined) {
       setFormats(destinationCache.decklinkFormats[cacheKey]);
       return;
@@ -320,7 +336,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
     const fetchFormats = async () => {
       setLoadingFormats(true);
       try {
-        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(config.device || '')}`);
+        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(effectiveDecklinkKey)}`);
         if (!res.ok) throw new Error("Failed to fetch formats");
         const data = await res.json();
         const formatsList = data || [];
@@ -337,7 +353,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
     };
     fetchFormats();
     return () => { active = false; };
-  }, [config.type, config.device, manualDeviceMode]);
+  }, [config.type, effectiveDecklinkKey, manualDeviceMode]);
 
   const fetchAlsaPlayback = React.useCallback(async (force = false) => {
     if (!force && destinationCache.alsaHierarchicalCards !== null && destinationCache.alsaHierarchicalCards !== undefined) {
@@ -480,8 +496,8 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   const [remoteResourceLocks, setRemoteResourceLocks] = React.useState<any[]>([]);
   const physicalBindings = usePhysicalDeviceBindings(config.type === 'decklink');
   const selectedDecklinkCapability = React.useMemo(
-    () => (config.type === 'decklink' && config.device ? decklinkDeviceDetails[config.device] || null : null),
-    [config.type, config.device, decklinkDeviceDetails]
+    () => (config.type === 'decklink' && effectiveDecklinkKey ? decklinkDeviceDetails[effectiveDecklinkKey] || null : null),
+    [config.type, effectiveDecklinkKey, decklinkDeviceDetails]
   );
   const selectedDecklinkEvaluation = React.useMemo(
     () =>
@@ -489,14 +505,14 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
         ? evaluatePhysicalDeviceUsage(
             physicalBindings,
             'decklink',
-            config.device,
+            effectiveDecklinkKey,
             'output',
             currentProcessId,
             isTask,
             selectedDecklinkCapability
           )
         : null,
-    [physicalBindings, config.type, config.device, currentProcessId, isTask, selectedDecklinkCapability]
+    [physicalBindings, config.type, effectiveDecklinkKey, currentProcessId, isTask, selectedDecklinkCapability]
   );
 
   React.useEffect(() => {
@@ -2822,7 +2838,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       : 'border-white/10'
                   }`}
                   value={config.device || ''}
-                  onChange={e => update({ device: e.target.value })}
+                  onChange={e => update({ device: e.target.value, device_label: undefined })}
                 />
                 {validationErrors?.device && (
                   <span className="text-[10px] text-red-400 block mt-1">{validationErrors.device}</span>
@@ -2838,13 +2854,17 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       wrapLabels
                       maxDropdownWidth={440}
                       buttonClassName={`p-1.5 ${validationErrors?.device ? '!border-red-500/50 !bg-red-500/5' : ''}`}
-                      value={config.device || ''}
+                      value={effectiveDecklinkKey}
                       onChange={val => {
                         if (val === '__manual__') {
                           setManualDeviceMode(true);
-                          update({ device: '' });
+                          update({ device: '', device_label: undefined });
                         } else {
-                          update({ device: val });
+                          const cap = decklinkDeviceDetails[val] || null;
+                          update({
+                            device: val,
+                            device_label: val && cap ? formatDecklinkDeviceLabel(val, cap, t) : undefined,
+                          });
                         }
                       }}
                       options={[
@@ -2862,7 +2882,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                           );
                           return {
                             value: d,
-                            label: `${d}${formatPhysicalDeviceOptionSuffix(evalRes, t, cap)}`,
+                            label: `${formatDecklinkDeviceLabel(d, cap, t)}${formatPhysicalDeviceOptionSuffix(evalRes, t, cap)}`,
                           };
                         }),
                         { value: '__manual__', label: t('sources.manualInput') },
@@ -2881,14 +2901,19 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                             : 'border-white/10'
                         }`}
                         value={config.device || ''}
-                        onChange={e => update({ device: e.target.value })}
+                        onChange={e => update({ device: e.target.value, device_label: undefined })}
                       />
                       <button
                         type="button"
                         className="px-2.5 bg-white/10 hover:bg-white/20 rounded-lg text-xs transition-colors"
                         onClick={() => {
                           setManualDeviceMode(false);
-                          update({ device: devices[0] || '' });
+                          const firstDev = devices[0] || '';
+                          const cap = firstDev ? decklinkDeviceDetails[firstDev] || null : null;
+                          update({
+                            device: firstDev,
+                            device_label: firstDev && cap ? formatDecklinkDeviceLabel(firstDev, cap, t) : undefined,
+                          });
                         }}
                       >
                         {t('common.list')}
@@ -2899,9 +2924,35 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                 {validationErrors?.device && (
                   <span className="text-[10px] text-red-400 block mt-1">{validationErrors.device}</span>
                 )}
+                {!manualDeviceMode &&
+                  config.device &&
+                  resolvedDecklinkValue &&
+                  resolvedDecklinkValue !== config.device &&
+                  selectedDecklinkCapability?.is_duplicate_name && (() => {
+                    const humanLabel = formatDecklinkDeviceLabel(resolvedDecklinkValue, selectedDecklinkCapability, t);
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)]">
+                        <span className="text-[var(--text-secondary)]">
+                          ⚠️ {t('physicalDeviceUsage.legacyNameHint', { label: humanLabel })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            update({
+                              device: resolvedDecklinkValue,
+                              device_label: humanLabel,
+                            })
+                          }
+                          className="px-2 py-0.5 rounded bg-brand-lime text-black font-bold text-[10px] hover:opacity-90 cursor-pointer shrink-0"
+                        >
+                          {t('physicalDeviceUsage.pinCardBtn', { label: humanLabel })}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 <PhysicalDeviceUsageBanner
                   evaluation={selectedDecklinkEvaluation}
-                  deviceLabel={config.device || ''}
+                  deviceLabel={formatDecklinkDeviceLabel(effectiveDecklinkKey, selectedDecklinkCapability, t)}
                   currentDirection="output"
                   capability={selectedDecklinkCapability}
                 />

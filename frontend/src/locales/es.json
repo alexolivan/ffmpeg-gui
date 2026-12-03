@@ -2718,6 +2718,9 @@
     "runningOppositeTitle": "Dispositivo activo en dirección opuesta (revisar Half/Full-Duplex)",
     "runningOppositeDesc": "\"{{device}}\" está siendo utilizado activamente por {{owners}}. La captura y salida simultánea solo funcionará si este subdispositivo soporta y está en modo full-duplex.",
     "assignedStoppedTitle": "Dispositivo también configurado en otro proceso inactivo",
-    "assignedStoppedDesc": "\"{{device}}\" está configurado en entradas detenidas o programadas: {{owners}}. Asegúrate de no ejecutarlos al mismo tiempo."
+    "assignedStoppedDesc": "\"{{device}}\" está configurado en entradas detenidas o programadas: {{owners}}. Asegúrate de no ejecutarlos al mismo tiempo.",
+    "cardTag": "Tarjeta #{{index}}",
+    "legacyNameHint": "Usando nombre heredado (apunta a {{label}}). Fíjalo para evitar ambigüedad entre tarjetas idénticas.",
+    "pinCardBtn": "Fijar en {{label}}"
   }
 }

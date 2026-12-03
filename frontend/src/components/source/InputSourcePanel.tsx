@@ -6,7 +6,9 @@ import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
 import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
 import {
   evaluatePhysicalDeviceUsage,
+  formatDecklinkDeviceLabel,
   formatPhysicalDeviceOptionSuffix,
+  resolveDecklinkOptionValue,
   type DecklinkDeviceCapability,
 } from '../../utils/physicalDeviceUsage';
 import { MediaLibraryIcon, PlayIcon } from '../Icons';
@@ -50,6 +52,7 @@ export interface InputSourceConfig {
   port?: string;
   mode?: string;
   device?: string;
+  device_label?: string;
   name?: string;
   latency?: number;
   pattern?: string;
@@ -211,13 +214,22 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     deviceCache.decklinkDeviceDetails || {}
   );
 
+  const resolvedDecklinkValue = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? resolveDecklinkOptionValue(config.device, devices, decklinkDeviceDetails)
+        : '',
+    [config.type, config.device, devices, decklinkDeviceDetails]
+  );
+  const effectiveDecklinkKey = resolvedDecklinkValue || config.device || '';
+
   const physicalBindings = usePhysicalDeviceBindings(
     config.type === 'decklink' || config.type === 'v4l2'
   );
 
   const selectedDecklinkCapability = React.useMemo(
-    () => (config.type === 'decklink' && config.device ? decklinkDeviceDetails[config.device] || null : null),
-    [config.type, config.device, decklinkDeviceDetails]
+    () => (config.type === 'decklink' && effectiveDecklinkKey ? decklinkDeviceDetails[effectiveDecklinkKey] || null : null),
+    [config.type, effectiveDecklinkKey, decklinkDeviceDetails]
   );
 
   const selectedDecklinkEvaluation = React.useMemo(
@@ -226,14 +238,14 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         ? evaluatePhysicalDeviceUsage(
             physicalBindings,
             'decklink',
-            config.device,
+            effectiveDecklinkKey,
             'input',
             currentProcessId,
             isTask,
             selectedDecklinkCapability
           )
         : null,
-    [physicalBindings, config.type, config.device, currentProcessId, isTask, selectedDecklinkCapability]
+    [physicalBindings, config.type, effectiveDecklinkKey, currentProcessId, isTask, selectedDecklinkCapability]
   );
 
   const selectedV4l2Evaluation = React.useMemo(
@@ -384,8 +396,12 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
       setDevices(deviceCache.decklinkDevices);
       setDecklinkDeviceDetails(deviceCache.decklinkDeviceDetails || {});
       if (deviceCache.decklinkDevices.length > 0) {
-        const found = deviceCache.decklinkDevices.includes(config.device || '');
-        if (!found && config.device) {
+        const resolved = resolveDecklinkOptionValue(
+          config.device,
+          deviceCache.decklinkDevices,
+          deviceCache.decklinkDeviceDetails || {}
+        );
+        if (!resolved && config.device) {
           setManualDeviceMode(true);
         }
       }
@@ -406,8 +422,8 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
           setDevices(inputs);
           setDecklinkDeviceDetails(details);
           if (inputs.length > 0) {
-            const found = inputs.includes(config.device || '');
-            if (!found && config.device) {
+            const resolved = resolveDecklinkOptionValue(config.device, inputs, details);
+            if (!resolved && config.device) {
               setManualDeviceMode(true);
             }
           }
@@ -423,13 +439,13 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   }, [config.type]);
 
   React.useEffect(() => {
-    if (config.type !== 'decklink' || !config.device || manualDeviceMode) {
+    if (config.type !== 'decklink' || !effectiveDecklinkKey || manualDeviceMode) {
       setFormats([]);
       return;
     }
     let active = true;
 
-    const cacheKey = config.device;
+    const cacheKey = effectiveDecklinkKey;
     if (deviceCache.decklinkFormats[cacheKey] !== undefined) {
       setFormats(deviceCache.decklinkFormats[cacheKey]);
       return;
@@ -438,7 +454,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     const fetchFormats = async () => {
       setLoadingFormats(true);
       try {
-        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(config.device || '')}`);
+        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(effectiveDecklinkKey)}`);
         if (!res.ok) throw new Error("Failed to fetch formats");
         const data = await res.json();
         const formatsList = data || [];
@@ -455,7 +471,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     };
     fetchFormats();
     return () => { active = false; };
-  }, [config.type, config.device, manualDeviceMode]);
+  }, [config.type, effectiveDecklinkKey, manualDeviceMode]);
 
   // Fetch V4L2 devices
   React.useEffect(() => {
@@ -3648,7 +3664,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   placeholder="Device name (e.g. DeckLink Mini Recorder)"
                   className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
                   value={config.device || ''}
-                  onChange={e => update({ device: e.target.value })}
+                  onChange={e => update({ device: e.target.value, device_label: undefined })}
                 />
               </div>
             ) : (
@@ -3661,13 +3677,17 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       wrapLabels
                       maxDropdownWidth={440}
                       buttonClassName="p-1.5"
-                      value={config.device || ''}
+                      value={effectiveDecklinkKey}
                       onChange={val => {
                         if (val === '__manual__') {
                           setManualDeviceMode(true);
-                          update({ device: '' });
+                          update({ device: '', device_label: undefined });
                         } else {
-                          update({ device: val });
+                          const cap = decklinkDeviceDetails[val] || null;
+                          update({
+                            device: val,
+                            device_label: val && cap ? formatDecklinkDeviceLabel(val, cap, t) : undefined,
+                          });
                         }
                       }}
                       options={[
@@ -3685,7 +3705,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                           );
                           return {
                             value: d,
-                            label: `${d}${formatPhysicalDeviceOptionSuffix(evalRes, t, cap)}`,
+                            label: `${formatDecklinkDeviceLabel(d, cap, t)}${formatPhysicalDeviceOptionSuffix(evalRes, t, cap)}`,
                           };
                         }),
                         { value: '__manual__', label: t('sources.manualInput') },
@@ -3701,14 +3721,19 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                           placeholder="Device Name"
                           className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
                           value={config.device || ''}
-                          onChange={e => update({ device: e.target.value })}
+                          onChange={e => update({ device: e.target.value, device_label: undefined })}
                         />
                         <button
                           type="button"
                           className="px-2.5 bg-white/10 hover:bg-white/20 rounded-lg text-xs transition-colors shrink-0"
                           onClick={() => {
                             setManualDeviceMode(false);
-                            update({ device: devices[0] || '' });
+                            const firstDev = devices[0] || '';
+                            const cap = firstDev ? decklinkDeviceDetails[firstDev] || null : null;
+                            update({
+                              device: firstDev,
+                              device_label: firstDev && cap ? formatDecklinkDeviceLabel(firstDev, cap, t) : undefined,
+                            });
                           }}
                         >
                           {t('common.list')}
@@ -3717,9 +3742,35 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                     </div>
                   )}
                 </div>
+                {!manualDeviceMode &&
+                  config.device &&
+                  resolvedDecklinkValue &&
+                  resolvedDecklinkValue !== config.device &&
+                  selectedDecklinkCapability?.is_duplicate_name && (() => {
+                    const humanLabel = formatDecklinkDeviceLabel(resolvedDecklinkValue, selectedDecklinkCapability, t);
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)]">
+                        <span className="text-[var(--text-secondary)]">
+                          ⚠️ {t('physicalDeviceUsage.legacyNameHint', { label: humanLabel })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            update({
+                              device: resolvedDecklinkValue,
+                              device_label: humanLabel,
+                            })
+                          }
+                          className="px-2 py-0.5 rounded bg-brand-lime text-black font-bold text-[10px] hover:opacity-90 cursor-pointer shrink-0"
+                        >
+                          {t('physicalDeviceUsage.pinCardBtn', { label: humanLabel })}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 <PhysicalDeviceUsageBanner
                   evaluation={selectedDecklinkEvaluation}
-                  deviceLabel={config.device || ''}
+                  deviceLabel={formatDecklinkDeviceLabel(effectiveDecklinkKey, selectedDecklinkCapability, t)}
                   currentDirection="input"
                   capability={selectedDecklinkCapability}
                 />

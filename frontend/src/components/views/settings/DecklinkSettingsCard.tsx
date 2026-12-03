@@ -24,6 +24,9 @@ export interface DecklinkSubDevice {
   topological_id: number;
   device_group_id?: number;
   card_group_id?: number | string;
+  card_index?: number;
+  physical_index?: number;
+  card_label?: string;
   sub_device_index: number;
   num_sub_devices: number;
   profile_id: number;
@@ -87,7 +90,9 @@ function getProfileDisplayLabel(
 
 export interface PhysicalDecklinkCard {
   id: string;
+  physical_index: number;
   model_name: string;
+  card_label: string;
   display_name: string;
   channels: DecklinkSubDevice[];
 }
@@ -280,17 +285,34 @@ export const DecklinkSettingsCard: React.FC<{
         : dev.model_name || dev.display_name || `card_${dev.index}`;
 
       if (!map.has(cardKey)) {
+        const idxInList = map.size;
+        const modelName = dev.model_name || dev.display_name || 'DeckLink Card';
         map.set(cardKey, {
           id: cardKey,
-          model_name: dev.model_name || dev.display_name || 'DeckLink Card',
-          display_name: (dev.display_name || dev.model_name || 'DeckLink Card').replace(/\s*\(\d+\)$/, '').trim(),
+          physical_index: dev.physical_index ?? idxInList,
+          model_name: modelName,
+          card_label: dev.card_label || modelName,
+          display_name: (dev.display_name || modelName).replace(/\s*\(\d+\)$/, '').trim(),
           channels: [],
         });
       }
       map.get(cardKey)!.channels.push(dev);
     });
 
-    return Array.from(map.values());
+    const list = Array.from(map.values());
+    const modelTotals: Record<string, number> = {};
+    list.forEach((c) => {
+      modelTotals[c.model_name] = (modelTotals[c.model_name] || 0) + 1;
+    });
+    const modelSeen: Record<string, number> = {};
+    list.forEach((c) => {
+      modelSeen[c.model_name] = (modelSeen[c.model_name] || 0) + 1;
+      if (modelTotals[c.model_name] > 1 && !/#\d+$/.test(c.card_label)) {
+        c.card_label = `${c.model_name} #${modelSeen[c.model_name]}`;
+      }
+    });
+
+    return list;
   }, [status?.devices]);
 
   const currentCard = physicalCards[selectedCardIdx] || physicalCards[0] || null;
@@ -428,7 +450,7 @@ export const DecklinkSettingsCard: React.FC<{
             </div>
             {canManage && (
               <button
-                onClick={() => handleFirmwareUpdate(activeChannel?.index || 0)}
+                onClick={() => handleFirmwareUpdate(currentCard?.physical_index ?? selectedCardIdx)}
                 disabled={isUpdatingFirmware}
                 className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-black font-black text-xs rounded-xl transition-all cursor-pointer disabled:opacity-50 shrink-0"
               >
@@ -484,7 +506,7 @@ export const DecklinkSettingsCard: React.FC<{
                 }}
                 options={physicalCards.map((c, idx) => ({
                   value: String(idx),
-                  label: `[${idx + 1}] ${c.display_name} (${c.channels.length} ${c.channels.length === 1 ? 'Channel' : 'Channels'})`,
+                  label: `[${idx + 1}] ${c.card_label || c.display_name} (${c.channels.length} ${c.channels.length === 1 ? 'Channel' : 'Channels'})`,
                 }))}
               />
             </div>

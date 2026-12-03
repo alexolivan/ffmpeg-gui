@@ -2718,6 +2718,9 @@
     "runningOppositeTitle": "Dispositiu actiu en direcció oposada (reviseu Half/Full-Duplex)",
     "runningOppositeDesc": "\"{{device}}\" s'està utilitzant activament per {{owners}}. La captura i sortida simultània només funcionarà si aquest subdispositiu suporta i està en mode full-duplex.",
     "assignedStoppedTitle": "Dispositiu també configurat en un altre procés inactiu",
-    "assignedStoppedDesc": "\"{{device}}\" està configurat en entrades aturades o programades: {{owners}}. Assegureu-vos de no executar-los al mateix temps."
+    "assignedStoppedDesc": "\"{{device}}\" està configurat en entrades aturades o programades: {{owners}}. Assegureu-vos de no executar-los al mateix temps.",
+    "cardTag": "Targeta #{{index}}",
+    "legacyNameHint": "Usant nom heretat (apunta a {{label}}). Fixa'l per evitar ambigüitat entre targetes idèntiques.",
+    "pinCardBtn": "Fixar a {{label}}"
   }
 }
