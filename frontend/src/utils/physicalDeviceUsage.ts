@@ -108,7 +108,7 @@ export function resolveDecklinkOptionValue(
   availableDevices: string[],
   details: Record<string, DecklinkDeviceCapability>
 ): string {
-    const raw = String(savedDevice ?? '').trim();
+  const raw = String(savedDevice ?? '').trim();
   if (!raw || availableDevices.length === 0) return '';
   if (availableDevices.includes(raw)) return raw;
 
@@ -122,35 +122,52 @@ export function resolveDecklinkOptionValue(
 }
 
 export interface DecklinkSdkCompatibility {
+  status: 'not_supported' | 'mismatch' | 'compatible';
   mismatch: boolean;
   buildSdkVersion: string;
   hostDriverVersion: string;
-  buildMajor: number;
-  hostMajor: number;
+  buildMajor: number | null;
+  hostMajor: number | null;
 }
 
 /**
- * Compares the DeckLink SDK version used to compile the selected FFmpeg build
+ * Compares the DeckLink compile support and SDK version of the selected FFmpeg build
  * against the host Desktop Video driver version using leading major version numbers.
  */
 export function evaluateDecklinkSdkCompatibility(
   buildSdkVersion: string | undefined | null,
-  hostDriverVersion: string | undefined | null
+  hostDriverVersion: string | undefined | null,
+  buildHasDecklink?: boolean | null
 ): DecklinkSdkCompatibility | null {
   const cleanBuild = String(buildSdkVersion ?? '').trim();
   const cleanHost = String(hostDriverVersion ?? '').trim();
+  const hostMatch = cleanHost ? cleanHost.match(/^v?(\d+)/i) : null;
+  const parsedHostMajor = hostMatch ? parseInt(hostMatch[1], 10) : NaN;
+  const hostMajor = !Number.isNaN(parsedHostMajor) ? parsedHostMajor : null;
+
+  if (buildHasDecklink === false) {
+    return {
+      status: 'not_supported',
+      mismatch: true,
+      buildSdkVersion: '',
+      hostDriverVersion: cleanHost,
+      buildMajor: null,
+      hostMajor,
+    };
+  }
+
   if (!cleanBuild || !cleanHost) return null;
 
   const buildMatch = cleanBuild.match(/^v?(\d+)/i);
-  const hostMatch = cleanHost.match(/^v?(\d+)/i);
-  if (!buildMatch || !hostMatch) return null;
+  if (!buildMatch || hostMajor === null) return null;
 
   const buildMajor = parseInt(buildMatch[1], 10);
-  const hostMajor = parseInt(hostMatch[1], 10);
-  if (Number.isNaN(buildMajor) || Number.isNaN(hostMajor)) return null;
+  if (Number.isNaN(buildMajor)) return null;
 
+  const isMismatch = buildMajor !== hostMajor;
   return {
-    mismatch: buildMajor !== hostMajor,
+    status: isMismatch ? 'mismatch' : 'compatible',
+    mismatch: isMismatch,
     buildSdkVersion: cleanBuild,
     hostDriverVersion: cleanHost,
     buildMajor,

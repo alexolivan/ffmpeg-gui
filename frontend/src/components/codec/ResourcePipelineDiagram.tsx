@@ -55,6 +55,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
     isVram,
     codecId,
     audioCodecId,
+    hasCpuFilters: forcedCpuFilters = false,
     inputType,
     outputType,
     filters,
@@ -72,12 +73,13 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
   const isEncodeGPU = !isRawOutput && isHwEncoder;
 
   // 3. Calculate filter locations
-  const hasGpuFilters = !!(hasVideo && isDecodeGPU && isVram && (filters?.scale || filters?.deinterlace || filters?.framerate) && !filters?.overlays?.length);
-  const hasCpuFilters = !!(hasVideo && (!isVram || !!(filters?.overlays && filters.overlays.length > 0) || !isDecodeGPU));
+  const hasForcedCpuFilters = Boolean(forcedCpuFilters || (filters?.overlays && filters.overlays.length > 0));
+  const hasGpuFilters = !!(hasVideo && isDecodeGPU && isVram && (filters?.scale || filters?.deinterlace || filters?.framerate) && !hasForcedCpuFilters);
+  const hasCpuFilters = !!(hasVideo && (!isVram || hasForcedCpuFilters || !isDecodeGPU));
   
   // Recalculate helper flags for diagram
   const hasVideoGpuFilters = !!(hasVideo && isDecodeGPU && isVram && (filters?.scale || filters?.deinterlace || filters?.framerate));
-  const isHybridFilters = hasVideoGpuFilters && !!(filters?.overlays && filters.overlays.length > 0);
+  const isHybridFilters = hasVideoGpuFilters && hasForcedCpuFilters;
 
   // Audio filter count and presence
   let audioFilterCount = 0;
@@ -118,7 +120,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
       if (isHybridFilters) {
         videoPath += ` L 300,35 L 300,${videoCpuY}`;
         currentY = videoCpuY;
-      } else if (hasVideoGpuFilters && !filters?.overlays?.length) {
+      } else if (hasVideoGpuFilters && !hasForcedCpuFilters) {
         videoPath += ` L 300,35`;
         currentY = 35;
       } else if (hasCpuFilters) {
@@ -128,10 +130,8 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
         videoPath += ` L 300,${currentY}`;
       }
       
-      if (!isRawOutput) {
-        currentY = isEncodeGPU ? gpuY : videoCpuY;
-        videoPath += ` L 420,${currentY}`;
-      }
+      currentY = isEncodeGPU ? gpuY : videoCpuY;
+      videoPath += ` L 420,${currentY}`;
       
       videoPath += ` L 540,${videoCpuY}`;
     }
@@ -152,8 +152,8 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
   const filterCpuActive = (hasVideo && !isVideoCopy && hasCpuFilters) || (hasAudio && !isAudioCopy && hasAudioFilters);
   const filterGpuActive = hasVideo && !isVideoCopy && hasVideoGpuFilters;
 
-  // Station 420: ENCODE
-  const encodeCpuActive = (hasVideo && !isRawOutput && !isVideoCopy && !isEncodeGPU) || (hasAudio && !isAudioCopy);
+  // Station 420: ENCODE (DeckLink/raw outputs still pack CPU frames via wrapped_avframe/rawvideo)
+  const encodeCpuActive = (hasVideo && !isVideoCopy && !isEncodeGPU) || (hasAudio && !isAudioCopy);
   const encodeGpuActive = hasVideo && !isRawOutput && !isVideoCopy && isEncodeGPU;
 
   // Station 540: OUTPUT
@@ -176,7 +176,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
       if (filters?.overlays?.length) count += filters.overlays.length;
       return count;
     }
-    if (station === 'encode') return (isRawOutput || isVideoCopy || isEncodeGPU) ? 0 : 1;
+    if (station === 'encode') return (isVideoCopy || isEncodeGPU) ? 0 : 1;
     if (station === 'output') return 1;
     return 0;
   };
@@ -362,7 +362,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
           {renderStationNode(60, inputCpuActive, inputGpuActive, hasVideo, hasAudio, 'input')}
           {renderStationNode(180, decodeCpuActive, decodeGpuActive, hasVideo && !isRawInput && !isVideoCopy && !isDecodeGPU, hasAudio && !isAudioCopy, 'decode')}
           {renderStationNode(300, filterCpuActive, filterGpuActive, hasVideo && !isVideoCopy && hasCpuFilters, hasAudio && !isAudioCopy && hasAudioFilters, 'filter')}
-          {renderStationNode(420, encodeCpuActive, encodeGpuActive, hasVideo && !isRawOutput && !isVideoCopy && !isEncodeGPU, hasAudio && !isAudioCopy, 'encode')}
+          {renderStationNode(420, encodeCpuActive, encodeGpuActive, hasVideo && !isVideoCopy && !isEncodeGPU, hasAudio && !isAudioCopy, 'encode')}
           {renderStationNode(540, outputCpuActive, outputGpuActive, hasVideo, hasAudio, 'output')}
 
           {/* Display operation counts for CPU nodes */}

@@ -2723,6 +2723,8 @@
     "legacyNameHint": "Usant nom heretat (apunta a {{label}}). Fixa'l per evitar ambigüitat entre targetes idèntiques.",
     "pinCardBtn": "Fixar a {{label}}",
     "decklinkSdkMismatchTitle": "Desfasament entre l'SDK DeckLink i el driver del host",
-    "decklinkSdkMismatchDesc": "El build d'FFmpeg seleccionat es va compilar amb DeckLink SDK {{buildSdk}}, mentre que el driver Desktop Video del host és {{hostDriver}}. Les diferències de versió major poden provocar bloquejos o errors en captura/sortida."
+    "decklinkSdkMismatchDesc": "El build d'FFmpeg seleccionat es va compilar amb DeckLink SDK {{buildSdk}}, mentre que el driver Desktop Video del host és {{hostDriver}}. Les diferències de versió major poden provocar bloquejos o errors en captura/sortida.",
+    "decklinkNotCompiledTitle": "El build d'FFmpeg seleccionat no té suport DeckLink",
+    "decklinkNotCompiledDesc": "El binari d'FFmpeg seleccionat (p. ex. el del sistema) no es va compilar amb suport per a DeckLink SDK (--enable-decklink). Seleccioneu un build de la Forja compilat amb suport DeckLink per utilitzar captura o sortida SDI/HDMI."
   }
 }

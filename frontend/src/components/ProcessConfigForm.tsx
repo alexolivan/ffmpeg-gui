@@ -708,6 +708,13 @@ const hasNDICodecIncompatibility = isNDIOutput && (
   const selectedBuild = availableBuilds.find(b => b.id === config.ffmpeg_build_id);
   const activeBuild = selectedBuild || availableBuilds.find(b => b.is_default);
   const selectedDecklinkSdkVersion: string | null = activeBuild?.sdk_paths?.decklink || null;
+  const selectedBuildHasDecklink: boolean | null = activeBuild
+    ? Boolean(
+        activeBuild.build_options?.decklink ||
+        activeBuild.sdk_paths?.decklink ||
+        String(activeBuild.version_output || '').toLowerCase().includes('--enable-decklink')
+      )
+    : null;
   const isFfmpeg9Plus = Boolean(activeBuild && (() => {
     const tag = activeBuild.ffmpeg_version || activeBuild.version_tag || '';
     const tagMatch = tag.match(/(?:^|[^\d])n?(\d+)(?:\.(\d+)|$)/);
@@ -1790,6 +1797,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 onSyncAlsaAudio={handleSyncAlsaAudio}
                 ffmpegBuildId={config.ffmpeg_build_id}
                 selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                selectedBuildHasDecklink={selectedBuildHasDecklink}
                 idPrefix="input1"
                 storages={storages}
                 currentProcessId={initialConfig?.id}
@@ -1833,6 +1841,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   systemCapabilities={systemCapabilities}
                   ffmpegBuildId={config.ffmpeg_build_id}
                   selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                  selectedBuildHasDecklink={selectedBuildHasDecklink}
                   idPrefix="input2"
                   storages={storages}
                   currentProcessId={initialConfig?.id}
@@ -1965,6 +1974,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 onChange={handleOutputChange}
                 systemCapabilities={systemCapabilities}
                 selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                selectedBuildHasDecklink={selectedBuildHasDecklink}
                 validationErrors={validationErrors}
                 validationWarnings={localValidationWarnings}
                 storages={storages}

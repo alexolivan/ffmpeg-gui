@@ -244,7 +244,8 @@ describe('physicalDeviceUsage helpers', () => {
   });
 
   it('evaluates DeckLink SDK vs host driver major version compatibility generically', () => {
-    expect(evaluateDecklinkSdkCompatibility('12.0', '16.0a1')).toEqual({
+    expect(evaluateDecklinkSdkCompatibility('12.0', '16.0a1', true)).toEqual({
+      status: 'mismatch',
       mismatch: true,
       buildSdkVersion: '12.0',
       hostDriverVersion: '16.0a1',
@@ -252,7 +253,8 @@ describe('physicalDeviceUsage helpers', () => {
       hostMajor: 16,
     });
 
-    expect(evaluateDecklinkSdkCompatibility('16.0', '16.0.1-1')).toEqual({
+    expect(evaluateDecklinkSdkCompatibility('16.0', '16.0.1-1', true)).toEqual({
+      status: 'compatible',
       mismatch: false,
       buildSdkVersion: '16.0',
       hostDriverVersion: '16.0.1-1',
@@ -260,8 +262,17 @@ describe('physicalDeviceUsage helpers', () => {
       hostMajor: 16,
     });
 
+    expect(evaluateDecklinkSdkCompatibility(null, '16.0a1', false)).toEqual({
+      status: 'not_supported',
+      mismatch: true,
+      buildSdkVersion: '',
+      hostDriverVersion: '16.0a1',
+      buildMajor: null,
+      hostMajor: 16,
+    });
+
     expect(evaluateDecklinkSdkCompatibility('15.2', '16.0')?.mismatch).toBe(true);
-    expect(evaluateDecklinkSdkCompatibility(null, '16.0')).toBeNull();
+    expect(evaluateDecklinkSdkCompatibility(null, '16.0', true)).toBeNull();
     expect(evaluateDecklinkSdkCompatibility('16.0', '')).toBeNull();
     expect(evaluateDecklinkSdkCompatibility('custom', '16.0')).toBeNull();
   });

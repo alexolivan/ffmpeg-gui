@@ -2723,6 +2723,8 @@
     "legacyNameHint": "Using legacy device name (maps to {{label}}). Pin it to prevent ambiguity across identical cards.",
     "pinCardBtn": "Pin to {{label}}",
     "decklinkSdkMismatchTitle": "DeckLink SDK / host driver version mismatch",
-    "decklinkSdkMismatchDesc": "Selected FFmpeg build was compiled against DeckLink SDK {{buildSdk}}, while the host Desktop Video driver is {{hostDriver}}. Major version differences can cause capture/playout stalls or failures."
+    "decklinkSdkMismatchDesc": "Selected FFmpeg build was compiled against DeckLink SDK {{buildSdk}}, while the host Desktop Video driver is {{hostDriver}}. Major version differences can cause capture/playout stalls or failures.",
+    "decklinkNotCompiledTitle": "Selected FFmpeg build has no DeckLink support",
+    "decklinkNotCompiledDesc": "The selected FFmpeg binary (e.g. system FFmpeg) was not compiled with DeckLink SDK support (--enable-decklink). Select a Forge FFmpeg build compiled with DeckLink support to use SDI/HDMI capture or playout."
   }
 }

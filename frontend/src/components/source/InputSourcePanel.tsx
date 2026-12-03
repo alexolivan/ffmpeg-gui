@@ -113,6 +113,7 @@ interface InputSourcePanelProps {
   onSyncAlsaAudio?: (alsaDevice: string) => void;
   ffmpegBuildId?: number | null;
   selectedDecklinkSdkVersion?: string | null;
+  selectedBuildHasDecklink?: boolean | null;
   idPrefix?: string;
   storages?: any[];
   currentProcessId?: number | string | null;
@@ -175,6 +176,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   onSyncAlsaAudio,
   ffmpegBuildId,
   selectedDecklinkSdkVersion = null,
+  selectedBuildHasDecklink = null,
   idPrefix = 'input',
   storages = [],
   currentProcessId = null,
@@ -254,9 +256,13 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const decklinkSdkCompat = React.useMemo(
     () =>
       config.type === 'decklink'
-        ? evaluateDecklinkSdkCompatibility(selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version)
+        ? evaluateDecklinkSdkCompatibility(
+            selectedDecklinkSdkVersion,
+            systemCapabilities?.decklink?.driver_version,
+            selectedBuildHasDecklink
+          )
         : null,
-    [config.type, selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version]
+    [config.type, selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version, selectedBuildHasDecklink]
   );
 
   const selectedV4l2Evaluation = React.useMemo(
@@ -3779,15 +3785,15 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       </div>
                     );
                   })()}
-                <PhysicalDeviceUsageBanner
-                  evaluation={selectedDecklinkEvaluation}
-                  deviceLabel={formatDecklinkDeviceLabel(effectiveDecklinkKey, selectedDecklinkCapability, t)}
-                  currentDirection="input"
-                  capability={selectedDecklinkCapability}
-                  sdkCompatibility={decklinkSdkCompat}
-                />
               </div>
             )}
+            <PhysicalDeviceUsageBanner
+              evaluation={selectedDecklinkEvaluation}
+              deviceLabel={formatDecklinkDeviceLabel(effectiveDecklinkKey, selectedDecklinkCapability, t)}
+              currentDirection="input"
+              capability={selectedDecklinkCapability}
+              sdkCompatibility={decklinkSdkCompat}
+            />
           </div>
 
           <div>

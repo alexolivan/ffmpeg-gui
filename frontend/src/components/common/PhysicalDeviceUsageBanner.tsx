@@ -51,24 +51,41 @@ export const PhysicalDeviceUsageBanner: React.FC<PhysicalDeviceUsageBannerProps>
 
   const sdkBanner =
     hasSdkMismatch && sdkCompatibility ? (
-      <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[var(--text-primary)] text-xs mt-1.5">
-        <span className="text-sm shrink-0">⚠️</span>
-        <div className="space-y-0.5 min-w-0">
-          <div className="font-semibold text-amber-400">
-            {t('physicalDeviceUsage.decklinkSdkMismatchTitle', 'DeckLink SDK / host driver version mismatch')}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed break-words">
-            {t(
-              'physicalDeviceUsage.decklinkSdkMismatchDesc',
-              'Selected FFmpeg build was compiled against DeckLink SDK {{buildSdk}}, while the host Desktop Video driver is {{hostDriver}}. Major version differences can cause capture/playout stalls or failures.',
-              {
-                buildSdk: sdkCompatibility.buildSdkVersion,
-                hostDriver: sdkCompatibility.hostDriverVersion,
-              }
-            )}
+      sdkCompatibility.status === 'not_supported' ? (
+        <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[var(--text-primary)] text-xs mt-1.5">
+          <span className="text-sm shrink-0">⛔</span>
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold text-red-400">
+              {t('physicalDeviceUsage.decklinkNotCompiledTitle', 'Selected FFmpeg build has no DeckLink support')}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed break-words">
+              {t(
+                'physicalDeviceUsage.decklinkNotCompiledDesc',
+                'The selected FFmpeg binary (e.g. system FFmpeg) was not compiled with DeckLink SDK support (--enable-decklink). Select a Forge FFmpeg build compiled with DeckLink support to use SDI/HDMI capture or playout.'
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[var(--text-primary)] text-xs mt-1.5">
+          <span className="text-sm shrink-0">⚠️</span>
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold text-amber-400">
+              {t('physicalDeviceUsage.decklinkSdkMismatchTitle', 'DeckLink SDK / host driver version mismatch')}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed break-words">
+              {t(
+                'physicalDeviceUsage.decklinkSdkMismatchDesc',
+                'Selected FFmpeg build was compiled against DeckLink SDK {{buildSdk}}, while the host Desktop Video driver is {{hostDriver}}. Major version differences can cause capture/playout stalls or failures.',
+                {
+                  buildSdk: sdkCompatibility.buildSdkVersion,
+                  hostDriver: sdkCompatibility.hostDriverVersion,
+                }
+              )}
+            </div>
+          </div>
+        </div>
+      )
     ) : null;
 
   let usageBanner: React.ReactNode = null;

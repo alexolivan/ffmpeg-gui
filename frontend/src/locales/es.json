@@ -2723,6 +2723,8 @@
     "legacyNameHint": "Usando nombre heredado (apunta a {{label}}). Fíjalo para evitar ambigüedad entre tarjetas idénticas.",
     "pinCardBtn": "Fijar en {{label}}",
     "decklinkSdkMismatchTitle": "Desfase entre el SDK DeckLink y el driver del host",
-    "decklinkSdkMismatchDesc": "El build de FFmpeg seleccionado se compiló con DeckLink SDK {{buildSdk}}, mientras que el driver Desktop Video del host es {{hostDriver}}. Las diferencias de versión mayor pueden provocar bloqueos o fallos en captura/salida."
+    "decklinkSdkMismatchDesc": "El build de FFmpeg seleccionado se compiló con DeckLink SDK {{buildSdk}}, mientras que el driver Desktop Video del host es {{hostDriver}}. Las diferencias de versión mayor pueden provocar bloqueos o fallos en captura/salida.",
+    "decklinkNotCompiledTitle": "El build de FFmpeg seleccionado no tiene soporte DeckLink",
+    "decklinkNotCompiledDesc": "El binario de FFmpeg seleccionado (p. ej. el del sistema) no fue compilado con soporte para DeckLink SDK (--enable-decklink). Selecciona un build de la Forja compilado con soporte DeckLink para usar captura o salida SDI/HDMI."
   }
 }

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.90.1] - 2026-12-03
+
+### Fixed
+- **Missing DeckLink Support Warning for System / Non-DeckLink FFmpeg Builds (`ProcessConfigForm.tsx`, `PhysicalDeviceUsageBanner.tsx`, `physicalDeviceUsage.ts`, `en/es/ca.json`)**:
+  - Updated `evaluateDecklinkSdkCompatibility()` and DeckLink Source/Destination banners to show a clear non-blocking warning whenever the selected FFmpeg build (such as the host system binary) lacks `--enable-decklink` compile-time support, even when no DeckLink device list is returned.
+- **Active Transcode Pipeline CPU Encode Node & CPU Filter Routing (`ResourcePipelineDiagram.tsx`)**:
+  - Fixed `ResourcePipelineDiagram` so DeckLink video outputs (`wrapped_avframe`/`rawvideo`) visibly route through the CPU `ENCODE` station (`[ 1 | 1 ]` with PCM audio) instead of skipping directly from `FILTER` to `OUTPUT`, and honored `hasCpuFilters` (CPU Signal Watchdog / overlay filters).
+
 ## [2.90.0] - 2026-12-03
 
 ### Added
