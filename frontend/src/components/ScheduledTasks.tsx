@@ -6,6 +6,7 @@ import { ForgeBuildTaskForm } from './modals/ForgeBuildTaskForm';
 import { MediaCleanupTaskForm } from './modals/MediaCleanupTaskForm';
 import { TaskTypePickerModal, type TaskCategory } from './modals/TaskTypePickerModal';
 import { formatInputDesc, formatOutputDesc } from '../utils/formatters';
+import { useIoDisplayContext } from '../hooks/useIoDisplayContext';
 import { formatDateTime24h, formatTime24h } from '../utils/dateTimeFormat';
 import {
   getActiveExecutionSignature,
@@ -49,6 +50,7 @@ interface ScheduledTasksProps {
 
 export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecutions, permissions }) => {
   const { t } = useTranslation();
+  const ioDisplayCtx = useIoDisplayContext();
   const [tasks, setTasks] = useState<any[]>([]);
   const [allServices, setAllServices] = useState<any[]>([]);
   const [mediaStorages, setMediaStorages] = useState<any[]>([]);
@@ -775,12 +777,20 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           </p>
                         ) : (
                           <>
-                            <p className="truncate">
-                              {t('tasks.inputLabel', 'Input:')} <code className="text-[var(--text-primary)] font-mono">{formatInputDesc(task.input_config)}</code>
-                            </p>
-                            <p className="truncate">
-                              {t('tasks.outputLabel', 'Output:')} <code className="text-[var(--text-primary)] font-mono">{formatOutputDesc(task.output_config)}</code>
-                            </p>
+                            {(() => {
+                              const inLabel = formatInputDesc(task.input_config, ioDisplayCtx);
+                              const outLabel = formatOutputDesc(task.output_config, ioDisplayCtx);
+                              return (
+                                <>
+                                  <p className="truncate" title={inLabel}>
+                                    {t('tasks.inputLabel', 'Input:')} <code className="text-[var(--text-primary)] font-mono">{inLabel}</code>
+                                  </p>
+                                  <p className="truncate" title={outLabel}>
+                                    {t('tasks.outputLabel', 'Output:')} <code className="text-[var(--text-primary)] font-mono">{outLabel}</code>
+                                  </p>
+                                </>
+                              );
+                            })()}
                           </>
                         )}
                         {isRunning ? (
@@ -1130,12 +1140,20 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           </p>
                         ) : (
                           <>
-                            <p className="truncate">
-                              {t('tasks.inputLabel', 'Input:')} <code className="text-text-secondary font-mono">{formatInputDesc(task.input_config)}</code>
-                            </p>
-                            <p className="truncate">
-                              {t('tasks.outputLabel', 'Output:')} <code className="text-text-secondary font-mono">{formatOutputDesc(task.output_config)}</code>
-                            </p>
+                            {(() => {
+                              const inLabel = formatInputDesc(task.input_config, ioDisplayCtx);
+                              const outLabel = formatOutputDesc(task.output_config, ioDisplayCtx);
+                              return (
+                                <>
+                                  <p className="truncate" title={inLabel}>
+                                    {t('tasks.inputLabel', 'Input:')} <code className="text-text-secondary font-mono">{inLabel}</code>
+                                  </p>
+                                  <p className="truncate" title={outLabel}>
+                                    {t('tasks.outputLabel', 'Output:')} <code className="text-text-secondary font-mono">{outLabel}</code>
+                                  </p>
+                                </>
+                              );
+                            })()}
                           </>
                         )}
                         {isRunning ? (

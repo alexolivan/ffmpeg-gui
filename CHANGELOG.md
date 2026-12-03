@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.92.0] - 2026-12-03
+
+### Improved
+- **Human-Friendly Service & Task Card I/O Summaries (`formatters.ts`, `useIoDisplayContext.ts`, `UnifiedServiceCard.tsx`, `FfmpegServiceCard.tsx`, `ScheduledTasks.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `backend/main.py`)**:
+  - **NDI**: Read `input.name` and `output.path` / `output.name` accurately instead of displaying `NDI(default)`.
+  - **DeckLink Multi-Card Symmetry**: Applied `DeckLink Duo (1) [Card #1]` / `[Card #2]` labels symmetrically on both Card #1 and Card #2 via shared `useIoDisplayContext()` hardware catalog resolution and updated `GET /decklink/devices` fallback disambiguation.
+  - **ALSA & V4L2**: Resolved human sound-card and subdevice names (including normalized `hw:Loopback,1,0` aliases) across Service/Task cards and persisted `device_label` in ALSA/V4L2 selectors.
+  - **SRT, Network & Virtual Protocols**: Displayed SRT mode (`listen :PORT` vs `caller HOST:PORT`) and MediaMTX `path_id` / safe `streamid` resource without exposing credentials (`passphrase`, `u=`, `p=`), plus richer `UDP`/`RTP` listener, `RTP_MPEGTS`, `RTSP`, `RTMP`, `WHIP`, `HLS`, `Desktop`, `PipeWire` hub, and `Lavfi` summaries with hover tooltips.
+
 ## [2.91.0] - 2026-12-03
 
 ### Added

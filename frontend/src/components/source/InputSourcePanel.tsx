@@ -3944,7 +3944,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                     const curDev = (config.device || '').trim();
                     if (!curDev || curDev === 'default') {
                       setSelectedCardId('__default__');
-                      update({ device: 'default' });
+                      update({ device: 'default', device_label: undefined });
                     } else {
                       const matchCap = findAlsaDeviceCapability(curDev, alsaCards);
                       const matchCard =
@@ -3956,19 +3956,19 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                         setSelectedCardId(matchCard.card_id);
                       } else if (alsaCards.length > 0 && alsaCards[0].devices?.length > 0) {
                         setSelectedCardId(alsaCards[0].card_id);
-                        update({
-                          device: pickFirstAvailableAlsaDevice(
-                            alsaCards[0].devices,
-                            physicalBindings,
-                            'input',
-                            currentProcessId,
-                            isTask,
-                            alsaCards[0]
-                          ),
-                        });
+                        const firstDev = pickFirstAvailableAlsaDevice(
+                          alsaCards[0].devices,
+                          physicalBindings,
+                          'input',
+                          currentProcessId,
+                          isTask,
+                          alsaCards[0]
+                        );
+                        const matched = (alsaCards[0].devices || []).find((d: any) => d.device === firstDev);
+                        update({ device: firstDev, device_label: matched?.name || undefined });
                       } else {
                         setSelectedCardId('__default__');
-                        update({ device: 'default' });
+                        update({ device: 'default', device_label: undefined });
                       }
                     }
                   }}
@@ -4026,7 +4026,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                 placeholder="hw:0,0 or default"
                 className="w-full bg-input-bg border border-glass-border rounded-lg p-2 text-xs text-text-primary outline-none focus:border-purple-400 font-mono transition-all"
                 value={config.device || ''}
-                onChange={e => update({ device: e.target.value })}
+                onChange={e => update({ device: e.target.value, device_label: undefined })}
               />
               <span className="text-[10px] text-text-secondary block">
                 {t('sources.alsaDeviceManualHelp', 'Specify custom ALSA device string (e.g. hw:0,0, hw:2,0,1, plughw:1,0 or default).')}
@@ -4043,7 +4043,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                 placeholder="ALSA Device ID (e.g. hw:0,0)"
                 className="w-full bg-input-bg border border-glass-border rounded-lg p-1.5 text-xs text-text-primary outline-none font-mono"
                 value={config.device || ''}
-                onChange={e => update({ device: e.target.value })}
+                onChange={e => update({ device: e.target.value, device_label: undefined })}
               />
             </div>
           ) : (
@@ -4063,28 +4063,28 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   onChange={newCardId => {
                     if (newCardId === '__default__') {
                       setSelectedCardId('__default__');
-                      update({ device: 'default' });
+                      update({ device: 'default', device_label: undefined });
                       return;
                     }
                     setSelectedCardId(newCardId);
                     if (newCardId === '') {
-                      update({ device: '' });
+                      update({ device: '', device_label: undefined });
                       return;
                     }
                     const card = alsaCards.find(c => String(c.card_id) === String(newCardId));
                     if (card && card.devices && card.devices.length > 0) {
-                      update({
-                        device: pickFirstAvailableAlsaDevice(
-                          card.devices,
-                          physicalBindings,
-                          'input',
-                          currentProcessId,
-                          isTask,
-                          card
-                        ),
-                      });
+                      const nextDev = pickFirstAvailableAlsaDevice(
+                        card.devices,
+                        physicalBindings,
+                        'input',
+                        currentProcessId,
+                        isTask,
+                        card
+                      );
+                      const matched = card.devices.find((d: any) => d.device === nextDev);
+                      update({ device: nextDev, device_label: matched?.name || undefined });
                     } else {
-                      update({ device: '' });
+                      update({ device: '', device_label: undefined });
                     }
                   }}
                   options={[
@@ -4129,7 +4129,10 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                         maxDropdownWidth={560}
                         disabled={subdevices.length === 0}
                         value={resolvedValue}
-                        onChange={val => update({ device: val })}
+                        onChange={val => {
+                          const matched = subdevices.find((d: any) => d.device === val);
+                          update({ device: val, device_label: matched?.name || undefined });
+                        }}
                         options={[
                           { value: '', label: t('sources.alsaSelectSubdevice') },
                           ...subdevices.map((d: any) => {
@@ -4308,7 +4311,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   placeholder="Device Path (e.g. /dev/video0)"
                   className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
                   value={config.device || ''}
-                  onChange={e => update({ device: e.target.value })}
+                  onChange={e => update({ device: e.target.value, device_label: undefined })}
                 />
               </div>
             ) : (
@@ -4325,9 +4328,10 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       onChange={val => {
                         if (val === '__manual__') {
                           setManualV4l2Mode(true);
-                          update({ device: '' });
+                          update({ device: '', device_label: undefined });
                         } else {
-                          update({ device: val });
+                          const matched = v4l2Devices.find(d => d.device === val);
+                          update({ device: val, device_label: matched?.name || undefined });
                         }
                       }}
                       options={[
@@ -4357,14 +4361,15 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                           placeholder="Device Path (e.g. /dev/video0)"
                           className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
                           value={config.device || ''}
-                          onChange={e => update({ device: e.target.value })}
+                          onChange={e => update({ device: e.target.value, device_label: undefined })}
                         />
                         <button
                           type="button"
                           className="px-2.5 bg-white/10 hover:bg-white/20 rounded-lg text-xs transition-colors shrink-0"
                           onClick={() => {
                             setManualV4l2Mode(false);
-                            update({ device: v4l2Devices[0]?.device || '' });
+                            const firstV4l2 = v4l2Devices[0];
+                            update({ device: firstV4l2?.device || '', device_label: firstV4l2?.name || undefined });
                           }}
                         >
                           {t('common.list')}
