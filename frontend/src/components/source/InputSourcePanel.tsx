@@ -7,9 +7,12 @@ import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings
 import {
   evaluateDecklinkSdkCompatibility,
   evaluatePhysicalDeviceUsage,
+  findAlsaDeviceCapability,
   formatDecklinkDeviceLabel,
   formatPhysicalDeviceOptionSuffix,
+  pickFirstAvailableAlsaDevice,
   resolveDecklinkOptionValue,
+  summarizeAlsaCardAvailability,
   type DecklinkDeviceCapability,
 } from '../../utils/physicalDeviceUsage';
 import { MediaLibraryIcon, PlayIcon } from '../Icons';
@@ -229,7 +232,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const effectiveDecklinkKey = resolvedDecklinkValue || config.device || '';
 
   const physicalBindings = usePhysicalDeviceBindings(
-    config.type === 'decklink' || config.type === 'v4l2'
+    config.type === 'decklink' || config.type === 'v4l2' || config.type === 'alsa'
   );
 
   const selectedDecklinkCapability = React.useMemo(
@@ -287,6 +290,34 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const [selectedCardId, setSelectedCardId] = React.useState<string | number>('');
   const [loadingAlsaDevices, setLoadingAlsaDevices] = React.useState(false);
   const [manualAlsaMode, setManualAlsaMode] = React.useState(false);
+
+  const selectedAlsaCapability = React.useMemo(
+    () => (config.type === 'alsa' ? findAlsaDeviceCapability(config.device, alsaCards) : null),
+    [config.type, config.device, alsaCards]
+  );
+
+  const selectedAlsaEvaluation = React.useMemo(
+    () =>
+      config.type === 'alsa'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'alsa',
+            config.device,
+            'input',
+            currentProcessId,
+            isTask,
+            selectedAlsaCapability
+          )
+        : null,
+    [physicalBindings, config.type, config.device, currentProcessId, isTask, selectedAlsaCapability]
+  );
+
+  const selectedAlsaLabel = React.useMemo(() => {
+    if (selectedAlsaCapability?.name && selectedAlsaCapability?.device) {
+      return `${selectedAlsaCapability.name} (${selectedAlsaCapability.device})`;
+    }
+    return String(config.device ?? '');
+  }, [selectedAlsaCapability, config.device]);
 
   // Virtual Desktop (x11grab) State
   const [desktops, setDesktops] = React.useState<any[]>([]);
@@ -569,19 +600,20 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     return () => { active = false; };
   }, [config.type, config.device, manualV4l2Mode]);
 
-  // Fetch ALSA devices
+  // Fetch ALSA devices (hydrating from cache when available, then refreshing kernel busy state)
   const fetchAlsa = React.useCallback(async (force = false) => {
-    if (!force && deviceCache.alsaHierarchicalCards !== null) {
+    const hasCache = !force && deviceCache.alsaHierarchicalCards !== null;
+    if (hasCache && deviceCache.alsaHierarchicalCards !== null) {
       setAlsaCards(deviceCache.alsaHierarchicalCards);
-      const allDevs: any[] = [];
+      const cachedDevs: any[] = [];
       deviceCache.alsaHierarchicalCards.forEach((c: any) => {
-        if (Array.isArray(c.devices)) allDevs.push(...c.devices);
+        if (Array.isArray(c.devices)) cachedDevs.push(...c.devices);
       });
-      setAlsaDevices(allDevs);
-      return;
+      setAlsaDevices(cachedDevs);
+    } else {
+      setLoadingAlsaDevices(true);
     }
 
-    setLoadingAlsaDevices(true);
     try {
       const res = await fetch('/alsa/devices-hierarchical');
       if (!res.ok) throw new Error("Failed to fetch hierarchical ALSA devices");
@@ -596,38 +628,42 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
       deviceCache.alsaDevices = allDevs;
       setAlsaDevices(allDevs);
     } catch (err) {
-      console.error("Error fetching ALSA devices:", err);
-      // Fallback to flat /alsa/devices
-      try {
-        const fallbackRes = await fetch('/alsa/devices');
-        if (fallbackRes.ok) {
-          const flatList = await fallbackRes.json();
-          setAlsaDevices(flatList || []);
-          // Synthesize cards from flat list if hierarchical failed
-          const cardsDict: Record<number, any> = {};
-          (flatList || []).forEach((d: any) => {
-            const m = String(d.device || '').match(/hw:(\d+)/);
-            const cardId = m ? parseInt(m[1], 10) : 0;
-            if (!cardsDict[cardId]) {
-              const cardName = (d.name || `Card ${cardId}`).split(' - ')[0];
-              cardsDict[cardId] = {
-                card_id: cardId,
-                card_name: cardName,
-                card_label: `${cardName} [Card ${cardId}]`,
-                devices: []
-              };
-            }
-            cardsDict[cardId].devices.push(d);
-          });
-          const synthesizedCards = Object.values(cardsDict);
-          deviceCache.alsaHierarchicalCards = synthesizedCards;
-          setAlsaCards(synthesizedCards);
+      if (!hasCache) {
+        console.error("Error fetching ALSA devices:", err);
+        // Fallback to flat /alsa/devices
+        try {
+          const fallbackRes = await fetch('/alsa/devices');
+          if (fallbackRes.ok) {
+            const flatList = await fallbackRes.json();
+            setAlsaDevices(flatList || []);
+            // Synthesize cards from flat list if hierarchical failed
+            const cardsDict: Record<number, any> = {};
+            (flatList || []).forEach((d: any) => {
+              const m = String(d.device || '').match(/hw:(\d+)/);
+              const cardId = m ? parseInt(m[1], 10) : 0;
+              if (!cardsDict[cardId]) {
+                const cardName = (d.name || `Card ${cardId}`).split(' - ')[0];
+                cardsDict[cardId] = {
+                  card_id: cardId,
+                  card_name: cardName,
+                  card_label: `${cardName} [Card ${cardId}]`,
+                  devices: []
+                };
+              }
+              cardsDict[cardId].devices.push(d);
+            });
+            const synthesizedCards = Object.values(cardsDict);
+            deviceCache.alsaHierarchicalCards = synthesizedCards;
+            setAlsaCards(synthesizedCards);
+          }
+        } catch (fbErr) {
+          console.error("Fallback ALSA query also failed:", fbErr);
         }
-      } catch (fbErr) {
-        console.error("Fallback ALSA query also failed:", fbErr);
       }
     } finally {
-      setLoadingAlsaDevices(false);
+      if (!hasCache) {
+        setLoadingAlsaDevices(false);
+      }
     }
   }, []);
 
@@ -654,6 +690,13 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
       return;
     }
 
+    const matchedCap = findAlsaDeviceCapability(curDev, alsaCards);
+    if (matchedCap && matchedCap.card_index !== undefined && matchedCap.card_index !== null) {
+      setSelectedCardId(matchedCap.card_index);
+      setManualAlsaMode(false);
+      return;
+    }
+
     const matchedCard = alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
     if (matchedCard) {
       setSelectedCardId(matchedCard.card_id);
@@ -669,6 +712,11 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     const curDev = (config.device || '').trim();
     if (!curDev || curDev === 'default') {
       setSelectedCardId('__default__');
+      return;
+    }
+    const matchedCap = findAlsaDeviceCapability(curDev, alsaCards);
+    if (matchedCap && matchedCap.card_index !== undefined && matchedCap.card_index !== null) {
+      setSelectedCardId(matchedCap.card_index);
       return;
     }
     for (const card of alsaCards) {
@@ -3898,12 +3946,26 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       setSelectedCardId('__default__');
                       update({ device: 'default' });
                     } else {
-                      const matchCard = alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
+                      const matchCap = findAlsaDeviceCapability(curDev, alsaCards);
+                      const matchCard =
+                        (matchCap?.card_index !== undefined && matchCap?.card_index !== null
+                          ? alsaCards.find(c => String(c.card_id) === String(matchCap.card_index))
+                          : undefined) ||
+                        alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
                       if (matchCard) {
                         setSelectedCardId(matchCard.card_id);
                       } else if (alsaCards.length > 0 && alsaCards[0].devices?.length > 0) {
                         setSelectedCardId(alsaCards[0].card_id);
-                        update({ device: alsaCards[0].devices[0].device });
+                        update({
+                          device: pickFirstAvailableAlsaDevice(
+                            alsaCards[0].devices,
+                            physicalBindings,
+                            'input',
+                            currentProcessId,
+                            isTask,
+                            alsaCards[0]
+                          ),
+                        });
                       } else {
                         setSelectedCardId('__default__');
                         update({ device: 'default' });
@@ -4011,7 +4073,16 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                     }
                     const card = alsaCards.find(c => String(c.card_id) === String(newCardId));
                     if (card && card.devices && card.devices.length > 0) {
-                      update({ device: card.devices[0].device });
+                      update({
+                        device: pickFirstAvailableAlsaDevice(
+                          card.devices,
+                          physicalBindings,
+                          'input',
+                          currentProcessId,
+                          isTask,
+                          card
+                        ),
+                      });
                     } else {
                       update({ device: '' });
                     }
@@ -4019,10 +4090,22 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   options={[
                     { value: '__default__', label: `🌟 ${t('sources.defaultDevice', 'System Default (default)')}` },
                     { value: '', label: t('sources.alsaSelectCard') },
-                    ...alsaCards.map(c => ({
-                      value: String(c.card_id),
-                      label: `🎛️ ${c.card_label || `${c.card_name} [Card ${c.card_id}]`}`,
-                    })),
+                    ...alsaCards.map(c => {
+                      const summary = summarizeAlsaCardAvailability(c, physicalBindings, 'input', currentProcessId, isTask);
+                      const statusBadge =
+                        summary.total === 0
+                          ? ''
+                          : summary.available === 0
+                          ? ` · 🔴 ${t('physicalDeviceUsage.alsaCardAllBusy', 'All in use ({{total}})', { total: summary.total })}`
+                          : ` · 🟢 ${t('physicalDeviceUsage.alsaCardAvailable', '{{available}}/{{total}} available', {
+                              available: summary.available,
+                              total: summary.total,
+                            })}`;
+                      return {
+                        value: String(c.card_id),
+                        label: `🎛️ ${c.card_label || `${c.card_name} [Card ${c.card_id}]`}${statusBadge}`,
+                      };
+                    }),
                   ]}
                 />
               </div>
@@ -4036,22 +4119,39 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   {(() => {
                     const currentCard = alsaCards.find(c => String(c.card_id) === String(selectedCardId));
                     const subdevices = currentCard ? (currentCard.devices || []) : alsaDevices;
+                    const resolvedValue = selectedAlsaCapability?.device || config.device || '';
 
                     return (
                       <SearchableSelect
                         id={`${idPrefix}-alsa-subdevice`}
                         accent="lime"
                         wrapLabels
-                        maxDropdownWidth={460}
+                        maxDropdownWidth={560}
                         disabled={subdevices.length === 0}
-                        value={config.device || ''}
+                        value={resolvedValue}
                         onChange={val => update({ device: val })}
                         options={[
                           { value: '', label: t('sources.alsaSelectSubdevice') },
-                          ...subdevices.map((d: any) => ({
-                            value: d.device,
-                            label: `${d.name} (${d.device})`,
-                          })),
+                          ...subdevices.map((d: any) => {
+                            const ev = evaluatePhysicalDeviceUsage(
+                              physicalBindings,
+                              'alsa',
+                              d.device,
+                              'input',
+                              currentProcessId,
+                              isTask,
+                              {
+                                card_index: currentCard?.card_id ?? d.card_index,
+                                card_alsa_id: currentCard?.card_alsa_id ?? d.card_alsa_id,
+                                ...d,
+                              }
+                            );
+                            const suffix = formatPhysicalDeviceOptionSuffix(ev, t);
+                            return {
+                              value: d.device,
+                              label: `${d.name} (${d.device})${suffix}`,
+                            };
+                          }),
                         ]}
                       />
                     );
@@ -4059,6 +4159,15 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {!loadingAlsaDevices && config.device && String(config.device).trim() !== 'default' && (
+            <PhysicalDeviceUsageBanner
+              evaluation={selectedAlsaEvaluation}
+              deviceLabel={selectedAlsaLabel}
+              currentDirection="input"
+              deviceKind="alsa"
+            />
           )}
         </div>
       )}

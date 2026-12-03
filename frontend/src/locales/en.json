@@ -2725,6 +2725,14 @@
     "decklinkSdkMismatchTitle": "DeckLink SDK / host driver version mismatch",
     "decklinkSdkMismatchDesc": "Selected FFmpeg build was compiled against DeckLink SDK {{buildSdk}}, while the host Desktop Video driver is {{hostDriver}}. Major version differences can cause capture/playout stalls or failures.",
     "decklinkNotCompiledTitle": "Selected FFmpeg build has no DeckLink support",
-    "decklinkNotCompiledDesc": "The selected FFmpeg binary (e.g. system FFmpeg) was not compiled with DeckLink SDK support (--enable-decklink). Select a Forge FFmpeg build compiled with DeckLink support to use SDI/HDMI capture or playout."
+    "decklinkNotCompiledDesc": "The selected FFmpeg binary (e.g. system FFmpeg) was not compiled with DeckLink SDK support (--enable-decklink). Select a Forge FFmpeg build compiled with DeckLink support to use SDI/HDMI capture or playout.",
+    "alsaCardAvailable": "{{available}}/{{total}} available",
+    "alsaCardAllBusy": "All in use ({{total}})",
+    "externalBusy": "In use by system",
+    "externalBusyProcess": "In use by system ({{process}})",
+    "externalUnknownProcess": "an external process",
+    "externalBusyTitle": "ALSA subdevice currently held open by host process",
+    "externalBusyDesc": "\"{{device}}\" is currently opened in the Linux ALSA subsystem by {{process}}. Direct hardware capture/playback will fail while locked; choose another subdevice or share audio via PipeWire Audio Hub.",
+    "alsaRunningSameDesc": "\"{{device}}\" is actively locked as {{direction}} by {{owners}}. Direct ALSA hardware subdevices are exclusive; select another subdevice or route shared audio through a PipeWire Audio Hub."
   }
 }
