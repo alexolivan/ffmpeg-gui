@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { TFunction } from 'i18next';
 import {
   extractPhysicalDeviceBindings,
+  evaluateDecklinkSdkCompatibility,
   evaluatePhysicalDeviceUsage,
   formatDecklinkDeviceLabel,
   formatPhysicalDeviceOptionSuffix,
@@ -240,5 +241,28 @@ describe('physicalDeviceUsage helpers', () => {
     );
     expect(evalCard1.severity).toBe('running_same');
     expect(evalCard2.severity).toBe('available');
+  });
+
+  it('evaluates DeckLink SDK vs host driver major version compatibility generically', () => {
+    expect(evaluateDecklinkSdkCompatibility('12.0', '16.0a1')).toEqual({
+      mismatch: true,
+      buildSdkVersion: '12.0',
+      hostDriverVersion: '16.0a1',
+      buildMajor: 12,
+      hostMajor: 16,
+    });
+
+    expect(evaluateDecklinkSdkCompatibility('16.0', '16.0.1-1')).toEqual({
+      mismatch: false,
+      buildSdkVersion: '16.0',
+      hostDriverVersion: '16.0.1-1',
+      buildMajor: 16,
+      hostMajor: 16,
+    });
+
+    expect(evaluateDecklinkSdkCompatibility('15.2', '16.0')?.mismatch).toBe(true);
+    expect(evaluateDecklinkSdkCompatibility(null, '16.0')).toBeNull();
+    expect(evaluateDecklinkSdkCompatibility('16.0', '')).toBeNull();
+    expect(evaluateDecklinkSdkCompatibility('custom', '16.0')).toBeNull();
   });
 });

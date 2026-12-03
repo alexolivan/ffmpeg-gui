@@ -13,6 +13,7 @@ import { SearchableSelect, type SelectOption } from '../common/SearchableSelect'
 import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
 import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
 import {
+  evaluateDecklinkSdkCompatibility,
   evaluatePhysicalDeviceUsage,
   formatDecklinkDeviceLabel,
   formatPhysicalDeviceOptionSuffix,
@@ -148,6 +149,7 @@ interface DestinationPanelProps {
   hasAudio: boolean;
   onChange: (config: OutputConfig) => void;
   systemCapabilities?: SystemCapabilities;
+  selectedDecklinkSdkVersion?: string | null;
   validationErrors?: Record<string, string>;
   validationWarnings?: Record<string, string>;
   storages?: any[];
@@ -212,6 +214,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   hasAudio,
   onChange,
   systemCapabilities,
+  selectedDecklinkSdkVersion = null,
   validationErrors,
   validationWarnings,
   storages = [],
@@ -513,6 +516,14 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
           )
         : null,
     [physicalBindings, config.type, effectiveDecklinkKey, currentProcessId, isTask, selectedDecklinkCapability]
+  );
+
+  const decklinkSdkCompat = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? evaluateDecklinkSdkCompatibility(selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version)
+        : null,
+    [config.type, selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version]
   );
 
   React.useEffect(() => {
@@ -2955,6 +2966,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   deviceLabel={formatDecklinkDeviceLabel(effectiveDecklinkKey, selectedDecklinkCapability, t)}
                   currentDirection="output"
                   capability={selectedDecklinkCapability}
+                  sdkCompatibility={decklinkSdkCompat}
                 />
               </div>
             )}

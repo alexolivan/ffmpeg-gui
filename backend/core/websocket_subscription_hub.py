@@ -26,8 +26,8 @@ class WebSocketSubscriptionHub:
         }
         # Reverse mapping: WebSocket -> Set[(topic, item_id)]
         self._client_subs: Dict[Any, Set[Tuple[str, Any]]] = {}
-        # Client position tracking: (WebSocket, topic, item_id) -> last_seen_index/timestamp
-        self._client_offsets: Dict[Tuple[Any, str, Any], int] = {}
+        # Client position tracking: (WebSocket, topic, item_id) -> cursor (int or (gen, seq))
+        self._client_offsets: Dict[Tuple[Any, str, Any], Any] = {}
         # Client options tracking: (WebSocket, topic, item_id) -> dict(range, metric, etc.)
         self._client_options: Dict[Tuple[Any, str, Any], Dict[str, Any]] = {}
         # Cache for diffing changes
@@ -197,6 +197,34 @@ class WebSocketSubscriptionHub:
                 self._last_pipewire_graph_sig.pop(target_id, None)
                 self._last_pipewire_poll_ts.pop(target_id, None)
 
+    @staticmethod
+    def _get_log_buffer_state(process_manager: Any, buffer_attr: str, gen_attr: str, key: Any) -> Optional[Tuple[Any, List[Any]]]:
+        """Return (generation_token, buffered_lines) for an active in-memory log deque, or None."""
+        if not process_manager or not hasattr(process_manager, buffer_attr):
+            return None
+        buffers = getattr(process_manager, buffer_attr, None)
+        if not isinstance(buffers, dict) or key not in buffers:
+            return None
+        buf = buffers[key]
+        gens = getattr(process_manager, gen_attr, None)
+        gen = gens[key] if (isinstance(gens, dict) and key in gens) else id(buf)
+        return (gen, list(buf))
+
+    @staticmethod
+    def _filter_log_lines(topic: str, raw_lines: List[Any]) -> List[Any]:
+        if topic == "process_logs":
+            return [
+                entry for entry in raw_lines
+                if "missing timeout" not in str((entry.get("message", "") if isinstance(entry, dict) else entry)).lower()
+            ]
+        return list(raw_lines)
+
+    @staticmethod
+    def _extract_log_cursor(raw_lines: List[Any]) -> Tuple[bool, int]:
+        if raw_lines and isinstance(raw_lines[-1], dict) and isinstance(raw_lines[-1].get("seq"), int):
+            return (True, int(raw_lines[-1]["seq"]))
+        return (False, len(raw_lines))
+
     async def _send_initial_snapshot(
         self,
         ws: Any,
@@ -211,44 +239,44 @@ class WebSocketSubscriptionHub:
             if topic == "process_logs" and item_id is not None:
                 lines = []
                 target_id = int(item_id) if (isinstance(item_id, (int, str)) and str(item_id).isdigit()) else item_id
-                if process_manager and hasattr(process_manager, "log_buffers"):
-                    if target_id in process_manager.log_buffers:
-                        lines = [
-                            entry for entry in process_manager.log_buffers[target_id]
-                            if "missing timeout" not in entry.get("message", "").lower()
-                        ]
+                buf_state = self._get_log_buffer_state(process_manager, "log_buffers", "log_generations", target_id)
+                if buf_state is not None:
+                    cur_gen, raw_buf_lines = buf_state
+                    _, cursor = self._extract_log_cursor(raw_buf_lines)
+                    lines = self._filter_log_lines("process_logs", raw_buf_lines)
+                    self._client_offsets[(ws, topic, item_id)] = (cur_gen, cursor)
+                else:
+                    # If no in-memory buffer, check if log file exists on disk
+                    if db_session_factory and process_manager:
+                        try:
+                            with db_session_factory() as session:
+                                try:
+                                    from database.models import MediaProcess
+                                except ImportError:
+                                    from backend.database.models import MediaProcess
+                                proc = session.get(MediaProcess, target_id) if hasattr(session, "get") else session.query(MediaProcess).get(target_id)
+                                if proc:
+                                    log_file = process_manager.get_process_log_path(
+                                        target_id, proc.log_storage_id, session=session
+                                    )
+                                    if os.path.exists(log_file):
+                                        f_size = os.path.getsize(log_file)
+                                        with open(log_file, "rb") as f:
+                                            if f_size > 65536:
+                                                f.seek(f_size - 65536)
+                                            chunk = f.read().decode("utf-8", errors="replace")
+                                        raw_lines = [
+                                            l.strip() for l in chunk.splitlines()
+                                            if l.strip() and "missing timeout" not in l.lower()
+                                        ][-100:]
+                                        lines = [
+                                            {"timestamp": "", "level": "INFO", "message": l}
+                                            for l in raw_lines
+                                        ]
+                        except Exception as e:
+                            logger.error(f"Error fetching initial log file for process {target_id}: {e}")
+                    self._client_offsets[(ws, topic, item_id)] = ("disk", -1)
 
-                # If no in-memory buffer, check if log file exists on disk
-                if not lines and db_session_factory and process_manager:
-                    try:
-                        with db_session_factory() as session:
-                            try:
-                                from database.models import MediaProcess
-                            except ImportError:
-                                from backend.database.models import MediaProcess
-                            proc = session.get(MediaProcess, target_id) if hasattr(session, "get") else session.query(MediaProcess).get(target_id)
-                            if proc:
-                                log_file = process_manager.get_process_log_path(
-                                    target_id, proc.log_storage_id, session=session
-                                )
-                                if os.path.exists(log_file):
-                                    f_size = os.path.getsize(log_file)
-                                    with open(log_file, "rb") as f:
-                                        if f_size > 65536:
-                                            f.seek(f_size - 65536)
-                                        chunk = f.read().decode("utf-8", errors="replace")
-                                    raw_lines = [
-                                        l.strip() for l in chunk.splitlines()
-                                        if l.strip() and "missing timeout" not in l.lower()
-                                    ][-100:]
-                                    lines = [
-                                        {"timestamp": "", "level": "INFO", "message": l}
-                                        for l in raw_lines
-                                    ]
-                    except Exception as e:
-                        logger.error(f"Error fetching initial log file for process {target_id}: {e}")
-
-                self._client_offsets[(ws, topic, item_id)] = len(lines)
                 await ws.send_json({
                     "type": "process_logs",
                     "id": item_id,
@@ -258,47 +286,50 @@ class WebSocketSubscriptionHub:
 
             elif topic == "sidecar_logs" and item_id is not None:
                 lines = []
-                if process_manager and hasattr(process_manager, "sidecar_log_buffers"):
-                    if item_id in process_manager.sidecar_log_buffers:
-                        lines = list(process_manager.sidecar_log_buffers[item_id])
+                buf_state = self._get_log_buffer_state(process_manager, "sidecar_log_buffers", "sidecar_log_generations", item_id)
+                if buf_state is not None:
+                    cur_gen, raw_buf_lines = buf_state
+                    _, cursor = self._extract_log_cursor(raw_buf_lines)
+                    lines = self._filter_log_lines("sidecar_logs", raw_buf_lines)
+                    self._client_offsets[(ws, topic, item_id)] = (cur_gen, cursor)
+                else:
+                    # If no in-memory buffer, check if sidecar log file exists on disk
+                    if db_session_factory and process_manager and ":" in str(item_id):
+                        try:
+                            svc_part, sidecar_name = str(item_id).split(":", 1)
+                            if svc_part.isdigit() and sidecar_name in ("ptp4l", "phc2sys"):
+                                target_svc_id = int(svc_part)
+                                with db_session_factory() as session:
+                                    try:
+                                        from database.models import MediaProcess
+                                    except ImportError:
+                                        from backend.database.models import MediaProcess
+                                    proc = session.get(MediaProcess, target_svc_id) if hasattr(session, "get") else session.query(MediaProcess).get(target_svc_id)
+                                    if proc:
+                                        log_storage_id = (proc.config or {}).get("log_storage_id")
+                                        logs_dir = process_manager.get_process_log_storage_path(
+                                            process_id=target_svc_id, log_storage_id=log_storage_id, session=session
+                                        )
+                                        sidecar_log_file = os.path.join(logs_dir, f"{sidecar_name}_{target_svc_id}.log")
+                                        if os.path.exists(sidecar_log_file):
+                                            f_size = os.path.getsize(sidecar_log_file)
+                                            with open(sidecar_log_file, "rb") as f:
+                                                if f_size > 65536:
+                                                    f.seek(f_size - 65536)
+                                                chunk = f.read().decode("utf-8", errors="replace")
+                                            raw_lines = [l.strip() for l in chunk.splitlines() if l.strip()][-100:]
+                                            lines = [
+                                                {
+                                                    "timestamp": "",
+                                                    "level": "ERROR" if any(kw in l.lower() for kw in ["error", "failed", "invalid", "could not", "cannot", "fatal"]) else ("WARN" if "warn" in l.lower() else "INFO"),
+                                                    "message": l
+                                                }
+                                                for l in raw_lines
+                                            ]
+                        except Exception as e:
+                            logger.error(f"Error fetching initial sidecar log file for {item_id}: {e}")
+                    self._client_offsets[(ws, topic, item_id)] = ("disk", -1)
 
-                # If no in-memory buffer, check if sidecar log file exists on disk
-                if not lines and db_session_factory and process_manager and ":" in str(item_id):
-                    try:
-                        svc_part, sidecar_name = str(item_id).split(":", 1)
-                        if svc_part.isdigit() and sidecar_name in ("ptp4l", "phc2sys"):
-                            target_svc_id = int(svc_part)
-                            with db_session_factory() as session:
-                                try:
-                                    from database.models import MediaProcess
-                                except ImportError:
-                                    from backend.database.models import MediaProcess
-                                proc = session.get(MediaProcess, target_svc_id) if hasattr(session, "get") else session.query(MediaProcess).get(target_svc_id)
-                                if proc:
-                                    log_storage_id = (proc.config or {}).get("log_storage_id")
-                                    logs_dir = process_manager.get_process_log_storage_path(
-                                        process_id=target_svc_id, log_storage_id=log_storage_id, session=session
-                                    )
-                                    sidecar_log_file = os.path.join(logs_dir, f"{sidecar_name}_{target_svc_id}.log")
-                                    if os.path.exists(sidecar_log_file):
-                                        f_size = os.path.getsize(sidecar_log_file)
-                                        with open(sidecar_log_file, "rb") as f:
-                                            if f_size > 65536:
-                                                f.seek(f_size - 65536)
-                                            chunk = f.read().decode("utf-8", errors="replace")
-                                        raw_lines = [l.strip() for l in chunk.splitlines() if l.strip()][-100:]
-                                        lines = [
-                                            {
-                                                "timestamp": "",
-                                                "level": "ERROR" if any(kw in l.lower() for kw in ["error", "failed", "invalid", "could not", "cannot", "fatal"]) else ("WARN" if "warn" in l.lower() else "INFO"),
-                                                "message": l
-                                            }
-                                            for l in raw_lines
-                                        ]
-                    except Exception as e:
-                        logger.error(f"Error fetching initial sidecar log file for {item_id}: {e}")
-
-                self._client_offsets[(ws, topic, item_id)] = len(lines)
                 await ws.send_json({
                     "type": "sidecar_logs",
                     "id": item_id,
@@ -406,6 +437,84 @@ class WebSocketSubscriptionHub:
         except Exception as err:
             logger.debug(f"Failed to send initial snapshot for {topic}:{item_id}: {err}")
 
+    async def _broadcast_log_topic_deltas(
+        self,
+        topic: str,
+        process_manager: Any,
+        buffer_attr: str,
+        gen_attr: str,
+    ) -> None:
+        """Emit full resets on new run generations and exact sequence deltas without deque maxlen stalling."""
+        active_subs = self._topics.get(topic, {})
+        if not active_subs:
+            return
+
+        for item_id, subscribers in list(active_subs.items()):
+            if not subscribers:
+                continue
+            target_key = (
+                int(item_id)
+                if (topic == "process_logs" and isinstance(item_id, (int, str)) and str(item_id).isdigit())
+                else item_id
+            )
+            buf_state = self._get_log_buffer_state(process_manager, buffer_attr, gen_attr, target_key)
+            if buf_state is None:
+                continue
+
+            cur_gen, all_lines = buf_state
+            has_seq, latest_cursor = self._extract_log_cursor(all_lines)
+            dead_clients = []
+
+            for ws in subscribers:
+                stored = self._client_offsets.get((ws, topic, item_id))
+                client_gen, client_cursor = stored if (isinstance(stored, tuple) and len(stored) == 2) else (None, 0)
+
+                payload_lines: Optional[List[Any]] = None
+                is_reset = False
+
+                if cur_gen != client_gen:
+                    payload_lines = self._filter_log_lines(topic, all_lines)
+                    is_reset = True
+                    self._client_offsets[(ws, topic, item_id)] = (cur_gen, latest_cursor)
+                elif has_seq:
+                    new_raw = [
+                        entry for entry in all_lines
+                        if isinstance(entry, dict) and int(entry.get("seq", 0)) > int(client_cursor)
+                    ]
+                    if new_raw:
+                        self._client_offsets[(ws, topic, item_id)] = (cur_gen, int(new_raw[-1]["seq"]))
+                        filtered = self._filter_log_lines(topic, new_raw)
+                        if filtered:
+                            payload_lines = filtered
+                else:
+                    total_len = len(all_lines)
+                    prev_len = int(client_cursor)
+                    if total_len < prev_len:
+                        self._client_offsets[(ws, topic, item_id)] = (cur_gen, total_len)
+                        payload_lines = self._filter_log_lines(topic, all_lines)
+                        is_reset = True
+                    elif total_len > prev_len:
+                        self._client_offsets[(ws, topic, item_id)] = (cur_gen, total_len)
+                        filtered = self._filter_log_lines(topic, all_lines[prev_len:total_len])
+                        if filtered:
+                            payload_lines = filtered
+
+                if payload_lines is None:
+                    continue
+
+                try:
+                    await ws.send_json({
+                        "type": topic,
+                        "id": item_id,
+                        "lines": payload_lines,
+                        "reset": is_reset,
+                    })
+                except Exception:
+                    dead_clients.append(ws)
+
+            for dead in dead_clients:
+                self.unregister_client(dead)
+
     async def broadcast_deltas(
         self,
         process_manager: Any = None,
@@ -416,69 +525,12 @@ class WebSocketSubscriptionHub:
         to clients subscribed to those specific entities.
         """
         # 1. Process log deltas
-        if process_manager and hasattr(process_manager, "log_buffers"):
-            active_proc_subs = self._topics.get("process_logs", {})
-            for proc_id, subscribers in list(active_proc_subs.items()):
-                if not subscribers:
-                    continue
-                target_id = int(proc_id) if (isinstance(proc_id, (int, str)) and str(proc_id).isdigit()) else proc_id
-                buffer = process_manager.log_buffers.get(target_id)
-                if not buffer:
-                    continue
-
-                all_lines = list(buffer)
-                total_len = len(all_lines)
-
-                dead_clients = []
-                for ws in subscribers:
-                    last_idx = self._client_offsets.get((ws, "process_logs", proc_id), 0)
-                    if total_len > last_idx:
-                        delta = all_lines[last_idx:total_len]
-                        self._client_offsets[(ws, "process_logs", proc_id)] = total_len
-                        try:
-                            await ws.send_json({
-                                "type": "process_logs",
-                                "id": proc_id,
-                                "lines": delta,
-                                "reset": False
-                            })
-                        except Exception:
-                            dead_clients.append(ws)
-
-                for dead in dead_clients:
-                    self.unregister_client(dead)
+        await self._broadcast_log_topic_deltas("process_logs", process_manager, "log_buffers", "log_generations")
 
         # 1.5. Sidecar log deltas
-        if process_manager and hasattr(process_manager, "sidecar_log_buffers"):
-            active_sidecar_subs = self._topics.get("sidecar_logs", {})
-            for sidecar_id, subscribers in list(active_sidecar_subs.items()):
-                if not subscribers:
-                    continue
-                buffer = process_manager.sidecar_log_buffers.get(sidecar_id)
-                if not buffer:
-                    continue
-
-                all_lines = list(buffer)
-                total_len = len(all_lines)
-
-                dead_clients = []
-                for ws in subscribers:
-                    last_idx = self._client_offsets.get((ws, "sidecar_logs", sidecar_id), 0)
-                    if total_len > last_idx:
-                        delta = all_lines[last_idx:total_len]
-                        self._client_offsets[(ws, "sidecar_logs", sidecar_id)] = total_len
-                        try:
-                            await ws.send_json({
-                                "type": "sidecar_logs",
-                                "id": sidecar_id,
-                                "lines": delta,
-                                "reset": False
-                            })
-                        except Exception:
-                            dead_clients.append(ws)
-
-                for dead in dead_clients:
-                    self.unregister_client(dead)
+        await self._broadcast_log_topic_deltas(
+            "sidecar_logs", process_manager, "sidecar_log_buffers", "sidecar_log_generations"
+        )
 
         # 2. Resource locks (if subscribed)
         lock_subs = self._topics.get("resource_locks", {}).get(None, set())

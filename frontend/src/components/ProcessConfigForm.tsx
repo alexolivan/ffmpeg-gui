@@ -707,6 +707,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
 
   const selectedBuild = availableBuilds.find(b => b.id === config.ffmpeg_build_id);
   const activeBuild = selectedBuild || availableBuilds.find(b => b.is_default);
+  const selectedDecklinkSdkVersion: string | null = activeBuild?.sdk_paths?.decklink || null;
   const isFfmpeg9Plus = Boolean(activeBuild && (() => {
     const tag = activeBuild.ffmpeg_version || activeBuild.version_tag || '';
     const tagMatch = tag.match(/(?:^|[^\d])n?(\d+)(?:\.(\d+)|$)/);
@@ -1788,6 +1789,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 systemCapabilities={systemCapabilities}
                 onSyncAlsaAudio={handleSyncAlsaAudio}
                 ffmpegBuildId={config.ffmpeg_build_id}
+                selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
                 idPrefix="input1"
                 storages={storages}
                 currentProcessId={initialConfig?.id}
@@ -1830,6 +1832,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   onChange={handleInput2Change}
                   systemCapabilities={systemCapabilities}
                   ffmpegBuildId={config.ffmpeg_build_id}
+                  selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
                   idPrefix="input2"
                   storages={storages}
                   currentProcessId={initialConfig?.id}
@@ -1961,6 +1964,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 hasAudio={config.has_audio}
                 onChange={handleOutputChange}
                 systemCapabilities={systemCapabilities}
+                selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
                 validationErrors={validationErrors}
                 validationWarnings={localValidationWarnings}
                 storages={storages}

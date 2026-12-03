@@ -35,9 +35,9 @@ export function useProcesses() {
 
     const unsub = subscribe('process_logs', selectedProcess.id, (msg: any) => {
       if (msg.reset) {
-        setLogs(msg.lines || []);
+        setLogs((msg.lines || []).slice(-500));
       } else if (Array.isArray(msg.lines) && msg.lines.length > 0) {
-        setLogs(prev => [...prev, ...msg.lines]);
+        setLogs(prev => [...prev, ...msg.lines].slice(-500));
       }
     });
 

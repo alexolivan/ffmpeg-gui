@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.90.0] - 2026-12-03
+
+### Added
+- **Generic DeckLink SDK vs Host Driver Compatibility Warning (`main.py`, `ProcessConfigForm.tsx`, `PhysicalDeviceUsageBanner.tsx`, `physicalDeviceUsage.ts`, `en/es/ca.json`)**:
+  - Exposed `decklink.driver_version` (`desktopvideo`) in `GET /system/capabilities` and added `evaluateDecklinkSdkCompatibility()` comparing the selected FFmpeg build's compile-time `sdk_paths.decklink` major version against the host Desktop Video driver major version.
+  - Displays a non-blocking amber warning banner in DeckLink Source and Destination selectors whenever major versions diverge.
+
+### Fixed
+- **Live Preview Log Console Reset on Start & 100-Line Freeze (`process_manager.py`, `websocket_subscription_hub.py`, `FfmpegPreviewModal.tsx`, `useProcesses.ts`)**:
+  - Added monotonic run generation counters (`log_generations`, `sidecar_log_generations`) and per-line sequence numbers (`log_seqs`, `sidecar_log_seqs`) across `ProcessManager` and `WebSocketSubscriptionHub` (`maxlen=200`).
+  - Starting or restarting a service now reliably emits `reset: true` over WebSocket so the virtual console clears stale logs from previous runs, and delta streaming advances by sequence number so live logs never stall when the deque reaches capacity.
+  - Updated `FfmpegPreviewModal` to honor empty `reset: true` snapshots via `hasWsLogs` rather than falling back to stale `externalLogs`, and capped client log state at 500 lines.
+
 ## [2.89.0] - 2026-12-03
 
 ### Added

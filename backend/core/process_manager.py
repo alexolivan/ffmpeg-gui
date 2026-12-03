@@ -25,7 +25,11 @@ class ProcessManager:
     def __init__(self, db_session_factory):
         self.processes: Dict[int, asyncio.subprocess.Process] = {}
         self.log_buffers: Dict[int, collections.deque] = {}
+        self.log_generations: Dict[int, int] = {}
+        self.log_seqs: Dict[int, int] = {}
         self.sidecar_log_buffers: Dict[str, collections.deque] = {}
+        self.sidecar_log_generations: Dict[str, int] = {}
+        self.sidecar_log_seqs: Dict[str, int] = {}
         self.restart_counts: Dict[int, int] = {}
         self.pending_restarts: Dict[int, asyncio.Task] = {}
         self.watchdog_tasks: Dict[int, asyncio.Task] = {}
@@ -160,6 +164,46 @@ class ProcessManager:
         from core.dependency_manager import dependency_manager
         await dependency_manager.release_dependencies('service', process_id, allow_auto_stop=allow_auto_stop)
 
+    def _init_log_buffer(self, process_id: int, reset: bool = True):
+        """Initialize or rotate in-memory log buffer with monotonic generation and sequence counters."""
+        if reset or process_id not in self.log_buffers:
+            self.log_buffers[process_id] = collections.deque(maxlen=200)
+            self.log_generations[process_id] = self.log_generations.get(process_id, 0) + 1
+            self.log_seqs[process_id] = 0
+
+    def _append_log_entry(self, process_id: int, level: str, message: str):
+        """Append a structured log entry with a monotonically increasing sequence number."""
+        if process_id not in self.log_buffers:
+            return
+        seq = self.log_seqs.get(process_id, 0) + 1
+        self.log_seqs[process_id] = seq
+        self.log_buffers[process_id].append({
+            "seq": seq,
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "level": level,
+            "message": message,
+        })
+
+    def _init_sidecar_log_buffer(self, key: str, reset: bool = True):
+        """Initialize or rotate an auxiliary sidecar log buffer with monotonic generation/seq tracking."""
+        if reset or key not in self.sidecar_log_buffers:
+            self.sidecar_log_buffers[key] = collections.deque(maxlen=200)
+            self.sidecar_log_generations[key] = self.sidecar_log_generations.get(key, 0) + 1
+            self.sidecar_log_seqs[key] = 0
+
+    def _append_sidecar_log_entry(self, key: str, level: str, message: str):
+        """Append a structured sidecar log entry with a monotonically increasing sequence number."""
+        if key not in self.sidecar_log_buffers:
+            self._init_sidecar_log_buffer(key, reset=True)
+        seq = self.sidecar_log_seqs.get(key, 0) + 1
+        self.sidecar_log_seqs[key] = seq
+        self.sidecar_log_buffers[key].append({
+            "seq": seq,
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "level": level,
+            "message": message,
+        })
+
     def get_process_log_storage_path(self, process_id: Optional[int] = None, log_storage_id: Optional[int] = None, session: Optional[Any] = None) -> str:
         log_storage_path = None
         def _lookup(s):
@@ -220,10 +264,7 @@ class ProcessManager:
                 logs_dir = self.get_process_log_storage_path(process_id=process_id, log_storage_id=log_storage_id, session=session)
                 log_path = os.path.join(logs_dir, f"process_{process_id}.log")
 
-        if not is_restart:
-            self.log_buffers[process_id] = collections.deque(maxlen=100)
-        elif process_id not in self.log_buffers:
-            self.log_buffers[process_id] = collections.deque(maxlen=100)
+        self._init_log_buffer(process_id, reset=(not is_restart))
 
         def _record_startup_error(error_msg: str):
             self.logger.error(f"Cannot start service {process_id} ({svc_name}): {error_msg}")
@@ -2438,12 +2479,7 @@ class ProcessManager:
             session.commit()
 
         self.logger.info(f"[Reload #{process_id}] {reload_detail}")
-        if process_id in self.log_buffers:
-            self.log_buffers[process_id].append({
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "level": "INFO",
-                "message": f"[Panel] {reload_detail}",
-            })
+        self._append_log_entry(process_id, "INFO", f"[Panel] {reload_detail}")
         return {"status": "reloaded", "process_id": process_id, "service_type": svc_type, "detail": reload_detail}
 
     def _reap_orphan_pipewire_for_service(self, service_id: int):
@@ -2674,7 +2710,7 @@ class ProcessManager:
                 self.auxiliary_pids[process_id].append(ptp_proc.pid)
 
             ptp_key = f"{process_id}:ptp4l"
-            self.sidecar_log_buffers[ptp_key] = collections.deque(maxlen=100)
+            self._init_sidecar_log_buffer(ptp_key, reset=True)
             asyncio.create_task(
                 self._file_log_tailer(process_id, ptp_log_path, proc=ptp_proc, sidecar_name="ptp4l")
             )
@@ -2755,14 +2791,14 @@ class ProcessManager:
                         ptp_alive = True
                         ptp_key = f"{process_id}:ptp4l"
                         if ptp_key not in self.sidecar_log_buffers:
-                            self.sidecar_log_buffers[ptp_key] = collections.deque(maxlen=100)
+                            self._init_sidecar_log_buffer(ptp_key, reset=True)
                             ptp_log = os.path.join(logs_dir, f"ptp4l_{process_id}.log")
                             asyncio.create_task(self._file_log_tailer(process_id, ptp_log, pid=apid, sidecar_name="ptp4l"))
                     elif "phc2sys" in cmdline and (not iface or f"-s {iface}" in cmdline):
                         phc_alive = True
                         phc_key = f"{process_id}:phc2sys"
                         if phc_key not in self.sidecar_log_buffers:
-                            self.sidecar_log_buffers[phc_key] = collections.deque(maxlen=100)
+                            self._init_sidecar_log_buffer(phc_key, reset=True)
                             phc_log = os.path.join(logs_dir, f"phc2sys_{process_id}.log")
                             asyncio.create_task(self._file_log_tailer(process_id, phc_log, pid=apid, sidecar_name="phc2sys"))
             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -4242,12 +4278,7 @@ class ProcessManager:
             level = "INFO"
         
         # Append to in-memory deque
-        if process_id in self.log_buffers:
-            self.log_buffers[process_id].append({
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "level": level,
-                "message": msg
-            })
+        self._append_log_entry(process_id, level, msg)
         
         # Update real-time stats if it's a status line
         if status_re:
@@ -4293,14 +4324,7 @@ class ProcessManager:
         else:
             level = "INFO"
 
-        if key not in self.sidecar_log_buffers:
-            self.sidecar_log_buffers[key] = collections.deque(maxlen=100)
-
-        self.sidecar_log_buffers[key].append({
-            "timestamp": datetime.utcnow().isoformat() + "Z",
-            "level": level,
-            "message": msg
-        })
+        self._append_sidecar_log_entry(key, level, msg)
         self.logger.debug(f"[{process_id}:{sidecar_name}] {msg}")
 
     def _get_max_log_file_bytes(self) -> int:
@@ -5318,7 +5342,7 @@ class ProcessManager:
             self.auxiliary_pids[process_id] = []
 
         if svc_type in ("mediamtx_hub", "icecast_server", "desktop", "pipewire_hub"):
-            self.log_buffers[process_id] = collections.deque(maxlen=100)
+            self._init_log_buffer(process_id, reset=True)
             asyncio.create_task(self._file_log_tailer(process_id, log_path, pid=pid))
 
         if svc_type == "pipewire_hub":

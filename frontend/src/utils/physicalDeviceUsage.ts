@@ -108,7 +108,7 @@ export function resolveDecklinkOptionValue(
   availableDevices: string[],
   details: Record<string, DecklinkDeviceCapability>
 ): string {
-  const raw = String(savedDevice ?? '').trim();
+    const raw = String(savedDevice ?? '').trim();
   if (!raw || availableDevices.length === 0) return '';
   if (availableDevices.includes(raw)) return raw;
 
@@ -119,6 +119,43 @@ export function resolveDecklinkOptionValue(
     if (alias && alias === rawLower) return opt;
   }
   return '';
+}
+
+export interface DecklinkSdkCompatibility {
+  mismatch: boolean;
+  buildSdkVersion: string;
+  hostDriverVersion: string;
+  buildMajor: number;
+  hostMajor: number;
+}
+
+/**
+ * Compares the DeckLink SDK version used to compile the selected FFmpeg build
+ * against the host Desktop Video driver version using leading major version numbers.
+ */
+export function evaluateDecklinkSdkCompatibility(
+  buildSdkVersion: string | undefined | null,
+  hostDriverVersion: string | undefined | null
+): DecklinkSdkCompatibility | null {
+  const cleanBuild = String(buildSdkVersion ?? '').trim();
+  const cleanHost = String(hostDriverVersion ?? '').trim();
+  if (!cleanBuild || !cleanHost) return null;
+
+  const buildMatch = cleanBuild.match(/^v?(\d+)/i);
+  const hostMatch = cleanHost.match(/^v?(\d+)/i);
+  if (!buildMatch || !hostMatch) return null;
+
+  const buildMajor = parseInt(buildMatch[1], 10);
+  const hostMajor = parseInt(hostMatch[1], 10);
+  if (Number.isNaN(buildMajor) || Number.isNaN(hostMajor)) return null;
+
+  return {
+    mismatch: buildMajor !== hostMajor,
+    buildSdkVersion: cleanBuild,
+    hostDriverVersion: cleanHost,
+    buildMajor,
+    hostMajor,
+  };
 }
 
 function collectInputConfigs(item: ProcessOrTaskLike): IoConfigLike[] {

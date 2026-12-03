@@ -2721,6 +2721,8 @@
     "assignedStoppedDesc": "\"{{device}}\" està configurat en entrades aturades o programades: {{owners}}. Assegureu-vos de no executar-los al mateix temps.",
     "cardTag": "Targeta #{{index}}",
     "legacyNameHint": "Usant nom heretat (apunta a {{label}}). Fixa'l per evitar ambigüitat entre targetes idèntiques.",
-    "pinCardBtn": "Fixar a {{label}}"
+    "pinCardBtn": "Fixar a {{label}}",
+    "decklinkSdkMismatchTitle": "Desfasament entre l'SDK DeckLink i el driver del host",
+    "decklinkSdkMismatchDesc": "El build d'FFmpeg seleccionat es va compilar amb DeckLink SDK {{buildSdk}}, mentre que el driver Desktop Video del host és {{hostDriver}}. Les diferències de versió major poden provocar bloquejos o errors en captura/sortida."
   }
 }

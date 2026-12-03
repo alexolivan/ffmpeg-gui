@@ -5,6 +5,7 @@ import { SearchableSelect, type SelectOption } from '../common/SearchableSelect'
 import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
 import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
 import {
+  evaluateDecklinkSdkCompatibility,
   evaluatePhysicalDeviceUsage,
   formatDecklinkDeviceLabel,
   formatPhysicalDeviceOptionSuffix,
@@ -111,6 +112,7 @@ interface InputSourcePanelProps {
   systemCapabilities?: SystemCapabilities;
   onSyncAlsaAudio?: (alsaDevice: string) => void;
   ffmpegBuildId?: number | null;
+  selectedDecklinkSdkVersion?: string | null;
   idPrefix?: string;
   storages?: any[];
   currentProcessId?: number | string | null;
@@ -172,6 +174,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   systemCapabilities,
   onSyncAlsaAudio,
   ffmpegBuildId,
+  selectedDecklinkSdkVersion = null,
   idPrefix = 'input',
   storages = [],
   currentProcessId = null,
@@ -246,6 +249,14 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
           )
         : null,
     [physicalBindings, config.type, effectiveDecklinkKey, currentProcessId, isTask, selectedDecklinkCapability]
+  );
+
+  const decklinkSdkCompat = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? evaluateDecklinkSdkCompatibility(selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version)
+        : null,
+    [config.type, selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version]
   );
 
   const selectedV4l2Evaluation = React.useMemo(
@@ -3773,6 +3784,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   deviceLabel={formatDecklinkDeviceLabel(effectiveDecklinkKey, selectedDecklinkCapability, t)}
                   currentDirection="input"
                   capability={selectedDecklinkCapability}
+                  sdkCompatibility={decklinkSdkCompat}
                 />
               </div>
             )}

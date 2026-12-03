@@ -3327,9 +3327,11 @@ def get_system_capabilities():
     # DeckLink
     import glob
     decklink_cards = []
+    decklink_driver_ver = None
     decklink_nodes = glob.glob("/dev/blackmagic/io*") + glob.glob("/dev/blackmagic/dv*") + glob.glob("/dev/bm*")
     try:
         from core.decklink_manager import decklink_manager, DecklinkManager
+        decklink_driver_ver = decklink_manager.get_desktopvideo_version()
         with SessionLocal() as db_session:
             devices = decklink_manager.list_devices_sync(db_session)
         if devices:
@@ -3479,7 +3481,12 @@ def get_system_capabilities():
             "cards": alsa_cards,
             "advisor": alsa_manager.get_alsa_advisor_diagnostics().get("summary", {})
         },
-        "decklink": {"available": decklink_available, "details": decklink_details, "cards": decklink_cards},
+        "decklink": {
+            "available": decklink_available,
+            "details": decklink_details,
+            "cards": decklink_cards,
+            "driver_version": decklink_driver_ver,
+        },
         "magewell": {
             "available": magewell_available,
             "status": magewell_status,

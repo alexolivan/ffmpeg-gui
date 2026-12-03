@@ -2721,6 +2721,8 @@
     "assignedStoppedDesc": "\"{{device}}\" is configured in stopped or scheduled entry: {{owners}}. Make sure they do not run at the same time.",
     "cardTag": "Card #{{index}}",
     "legacyNameHint": "Using legacy device name (maps to {{label}}). Pin it to prevent ambiguity across identical cards.",
-    "pinCardBtn": "Pin to {{label}}"
+    "pinCardBtn": "Pin to {{label}}",
+    "decklinkSdkMismatchTitle": "DeckLink SDK / host driver version mismatch",
+    "decklinkSdkMismatchDesc": "Selected FFmpeg build was compiled against DeckLink SDK {{buildSdk}}, while the host Desktop Video driver is {{hostDriver}}. Major version differences can cause capture/playout stalls or failures."
   }
 }

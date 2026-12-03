@@ -98,6 +98,7 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
 
   const [progressData, setProgressData] = useState<any>(null);
   const [daemonLogs, setDaemonLogs] = useState<any[]>([]);
+  const [hasWsLogs, setHasWsLogs] = useState<boolean>(false);
   const [copySuccess, setCopySuccess] = useState(false);
   const [copyHlsSuccess, setCopyHlsSuccess] = useState(false);
   const [showDiagnosticLogs, setShowDiagnosticLogs] = useState<boolean>(false);
@@ -193,21 +194,25 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
   useEffect(() => {
     if (!currentProcess.debug_mode && !showDiagnosticLogs) {
       setDaemonLogs([]);
+      setHasWsLogs(false);
       return;
     }
 
+    setHasWsLogs(false);
     const unsub = subscribe('process_logs', currentProcess.id, (msg: any) => {
       if (msg.reset) {
-        setDaemonLogs(msg.lines || []);
+        setHasWsLogs(true);
+        setDaemonLogs((msg.lines || []).slice(-500));
       } else if (Array.isArray(msg.lines) && msg.lines.length > 0) {
-        setDaemonLogs((prev) => [...prev, ...msg.lines]);
+        setHasWsLogs(true);
+        setDaemonLogs((prev) => [...prev, ...msg.lines].slice(-500));
       }
     });
 
     return () => unsub();
   }, [currentProcess.id, currentProcess.debug_mode, showDiagnosticLogs, subscribe]);
 
-  const activeLogs = daemonLogs.length > 0 ? daemonLogs : externalLogs;
+  const activeLogs = hasWsLogs ? daemonLogs : externalLogs;
 
   // Auto-scroll logs when container is available and active
   useEffect(() => {
