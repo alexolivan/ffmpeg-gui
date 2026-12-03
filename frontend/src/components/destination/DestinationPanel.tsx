@@ -4901,7 +4901,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                     const curDev = (config.device || '').trim();
                     if (!curDev || curDev === 'default') {
                       setSelectedCardId('__default__');
-                      update({ device: 'default' });
+                      update({ device: 'default', device_label: undefined });
                     } else {
                       const matchCap = findAlsaDeviceCapability(curDev, alsaCards);
                       const matchCard =
@@ -4913,19 +4913,19 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                         setSelectedCardId(matchCard.card_id);
                       } else if (alsaCards.length > 0 && alsaCards[0].devices?.length > 0) {
                         setSelectedCardId(alsaCards[0].card_id);
-                        update({
-                          device: pickFirstAvailableAlsaDevice(
-                            alsaCards[0].devices,
-                            physicalBindings,
-                            'output',
-                            currentProcessId,
-                            isTask,
-                            alsaCards[0]
-                          ),
-                        });
+                        const firstDev = pickFirstAvailableAlsaDevice(
+                          alsaCards[0].devices,
+                          physicalBindings,
+                          'output',
+                          currentProcessId,
+                          isTask,
+                          alsaCards[0]
+                        );
+                        const matched = (alsaCards[0].devices || []).find((d: any) => d.device === firstDev);
+                        update({ device: firstDev, device_label: matched?.name || undefined });
                       } else {
                         setSelectedCardId('__default__');
-                        update({ device: 'default' });
+                        update({ device: 'default', device_label: undefined });
                       }
                     }
                   }}
@@ -4985,7 +4985,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   validationErrors?.device ? 'border-red-500/50 bg-red-500/5' : 'border-glass-border'
                 }`}
                 value={config.device || ''}
-                onChange={e => update({ device: e.target.value })}
+                onChange={e => update({ device: e.target.value, device_label: undefined })}
               />
               <span className="text-[10px] text-text-secondary block">
                 {t('sources.alsaDeviceManualHelp', 'Specify custom ALSA device string (e.g. hw:0,0, hw:2,0,1, plughw:1,0 or default).')}
@@ -5007,7 +5007,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   validationErrors?.device ? 'border-red-500/50 bg-red-500/5' : 'border-glass-border'
                 }`}
                 value={config.device || ''}
-                onChange={e => update({ device: e.target.value })}
+                onChange={e => update({ device: e.target.value, device_label: undefined })}
               />
             </div>
           ) : (
@@ -5027,28 +5027,28 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   onChange={newCardId => {
                     if (newCardId === '__default__') {
                       setSelectedCardId('__default__');
-                      update({ device: 'default' });
+                      update({ device: 'default', device_label: undefined });
                       return;
                     }
                     setSelectedCardId(newCardId);
                     if (newCardId === '') {
-                      update({ device: '' });
+                      update({ device: '', device_label: undefined });
                       return;
                     }
                     const card = alsaCards.find(c => String(c.card_id) === String(newCardId));
                     if (card && card.devices && card.devices.length > 0) {
-                      update({
-                        device: pickFirstAvailableAlsaDevice(
-                          card.devices,
-                          physicalBindings,
-                          'output',
-                          currentProcessId,
-                          isTask,
-                          card
-                        ),
-                      });
+                      const nextDev = pickFirstAvailableAlsaDevice(
+                        card.devices,
+                        physicalBindings,
+                        'output',
+                        currentProcessId,
+                        isTask,
+                        card
+                      );
+                      const matched = card.devices.find((d: any) => d.device === nextDev);
+                      update({ device: nextDev, device_label: matched?.name || undefined });
                     } else {
-                      update({ device: '' });
+                      update({ device: '', device_label: undefined });
                     }
                   }}
                   options={[
@@ -5094,7 +5094,10 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                         buttonClassName={validationErrors?.device ? '!border-red-500/50 !bg-red-500/5' : ''}
                         disabled={subdevices.length === 0}
                         value={resolvedValue}
-                        onChange={val => update({ device: val })}
+                        onChange={val => {
+                          const matched = subdevices.find((d: any) => d.device === val);
+                          update({ device: val, device_label: matched?.name || undefined });
+                        }}
                         options={[
                           { value: '', label: t('destinations.alsaSelectSubdevice') },
                           ...subdevices.map((d: any) => {

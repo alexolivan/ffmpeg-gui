@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatInputDesc, formatOutputDesc } from '../../utils/formatters';
+import { useIoDisplayContext } from '../../hooks/useIoDisplayContext';
 import { 
   PlayIcon, 
   StopIcon, 
@@ -174,6 +175,7 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
   API = ''
 }) => {
   const { t } = useTranslation();
+  const ioDisplayCtx = useIoDisplayContext();
   const [isRrdExpanded, setIsRrdExpanded] = useState(false);
   const canOperate = hasMinLevel(serviceLevel, 'operate');
   const canManage = hasMinLevel(serviceLevel, 'manage');
@@ -426,16 +428,22 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
             </p>
           ) : (
             <>
-              {inputCfg && (
-                <p className="truncate">
-                  In: <code className="text-[var(--text-primary)]">{formatInputDesc(inputCfg)}</code>
-                </p>
-              )}
-              {outputCfg && (
-                <p className="truncate">
-                  Out: <code className="text-[var(--text-primary)]">{formatOutputDesc(outputCfg)}</code>
-                </p>
-              )}
+              {inputCfg && (() => {
+                const inLabel = formatInputDesc(inputCfg, ioDisplayCtx);
+                return (
+                  <p className="truncate" title={inLabel}>
+                    In: <code className="text-[var(--text-primary)]">{inLabel}</code>
+                  </p>
+                );
+              })()}
+              {outputCfg && (() => {
+                const outLabel = formatOutputDesc(outputCfg, ioDisplayCtx);
+                return (
+                  <p className="truncate" title={outLabel}>
+                    Out: <code className="text-[var(--text-primary)]">{outLabel}</code>
+                  </p>
+                );
+              })()}
             </>
           )}
         </div>

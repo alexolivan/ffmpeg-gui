@@ -3762,15 +3762,22 @@ async def get_decklink_devices():
     if dl_devices and not device_details:
         for dev in dl_devices:
             d_name = str(dev.get("display_name") or "").strip()
-            if not d_name or d_name in device_details:
+            if not d_name:
                 continue
-            device_details[d_name] = {
+            pers_id = DecklinkManager._safe_int(dev.get("persistent_id"))
+            topo_id = DecklinkManager._safe_int(dev.get("topological_id")) or 0
+            handle = f"81:{pers_id:08x}:{topo_id:08x}" if pers_id else None
+            is_dup = bool(dev.get("has_duplicate_name"))
+            detail_key = handle if (is_dup and handle) else d_name
+            if detail_key in device_details:
+                continue
+            device_details[detail_key] = {
                 "display_name": d_name,
-                "device_handle": None,
+                "device_handle": handle,
                 "card_index": dev.get("card_index"),
                 "card_label": dev.get("card_label"),
-                "is_duplicate_name": bool(dev.get("has_duplicate_name")),
-                "legacy_alias": None,
+                "is_duplicate_name": is_dup,
+                "legacy_alias": d_name if (detail_key != d_name and dev.get("card_index") == 1) else None,
                 "duplex_mode": dev.get("duplex_mode"),
                 "profile_code": dev.get("profile_code"),
                 "is_inactive": bool(dev.get("is_inactive")),
