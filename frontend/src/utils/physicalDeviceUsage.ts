@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 
-export type PhysicalDeviceKind = 'decklink' | 'v4l2';
+export type PhysicalDeviceKind = 'decklink' | 'v4l2' | 'alsa';
 export type PhysicalDeviceDirection = 'input' | 'output';
 export type PhysicalOwnerType = 'service' | 'task';
 
@@ -22,6 +22,7 @@ export type PhysicalDeviceUsageSeverity =
   | 'unsupported_direction'
   | 'running_same'
   | 'running_opposite'
+  | 'external_busy'
   | 'assigned_stopped';
 
 export interface DecklinkDeviceCapability {
@@ -41,12 +42,27 @@ export interface DecklinkDeviceCapability {
   num_sub_devices?: number;
 }
 
+export interface AlsaDeviceCapability {
+  device?: string;
+  name?: string;
+  card_index?: number | null;
+  card_alsa_id?: string | null;
+  device_index?: number | null;
+  subdevice_index?: number | null;
+  busy?: boolean;
+  owner_pid?: number | null;
+  owner_comm?: string | null;
+}
+
+export type PhysicalDeviceCapability = DecklinkDeviceCapability & AlsaDeviceCapability;
+
 export interface PhysicalDeviceEvaluation {
   severity: PhysicalDeviceUsageSeverity;
   ownMatch: PhysicalDeviceUsageEntry | null;
   activeSame: PhysicalDeviceUsageEntry[];
   activeOpposite: PhysicalDeviceUsageEntry[];
   stoppedMatches: PhysicalDeviceUsageEntry[];
+  externalOwner?: { pid?: number | null; comm?: string | null } | null;
 }
 
 interface IoConfigLike {
@@ -56,14 +72,22 @@ interface IoConfigLike {
   input2?: IoConfigLike;
 }
 
+interface DesktopConfigLike {
+  audio_backend?: string;
+  alsa_subdevice?: number | string | null;
+}
+
 export interface ProcessOrTaskLike {
   id: number | string;
   name?: string | null;
   alias?: string | null;
   status?: string | null;
+  service_type?: string | null;
+  desktop_config?: DesktopConfigLike | null;
   input_config?: IoConfigLike | null;
   output_config?: IoConfigLike | null;
   config?: {
+    desktop_config?: DesktopConfigLike | null;
     input_config?: IoConfigLike | null;
     output_config?: IoConfigLike | null;
     input1?: IoConfigLike | null;
@@ -72,10 +96,56 @@ export interface ProcessOrTaskLike {
   } | null;
 }
 
+export interface AlsaCardLike {
+  card_id: number | string;
+  card_alsa_id?: string | null;
+  card_name?: string;
+  card_label?: string;
+  devices?: AlsaDeviceCapability[];
+}
+
+export function normalizeAlsaDeviceId(
+  device: string | undefined | null,
+  cardAliasMap?: Record<string, number>
+): string {
+  const trimmed = String(device ?? '').trim().toLowerCase();
+  if (!trimmed) return '';
+  if (
+    trimmed === 'default' ||
+    trimmed === 'sysdefault' ||
+    trimmed === 'pipewire' ||
+    trimmed.startsWith('default:') ||
+    trimmed.startsWith('sysdefault:') ||
+    trimmed.startsWith('dmix:') ||
+    trimmed.startsWith('dsnoop:')
+  ) {
+    return '';
+  }
+
+  const match = trimmed.match(/^(?:plug)?hw:(?:card=)?([^,:\s]+)(?:,(?:dev=)?(\d+))?(?:,(\d+))?$/i);
+  if (!match) return '';
+
+  let cardPart = match[1].toLowerCase();
+  if (cardPart === 'default' || cardPart === 'sysdefault') return '';
+  if (cardAliasMap) {
+    if (cardPart in cardAliasMap) {
+      cardPart = String(cardAliasMap[cardPart]);
+    } else {
+      const aliasHit = Object.entries(cardAliasMap).find(([k]) => k.toLowerCase() === cardPart);
+      if (aliasHit) cardPart = String(aliasHit[1]);
+    }
+  }
+  const devPart = match[2] ?? '0';
+  const subPart = match[3] ?? '0';
+  return `hw:${cardPart},${devPart},${subPart}`;
+}
+
 export function normalizePhysicalDeviceId(kind: PhysicalDeviceKind, device: string | undefined | null): string {
   const trimmed = String(device ?? '').trim();
   if (!trimmed) return '';
-  return kind === 'decklink' ? trimmed.toLowerCase() : trimmed;
+  if (kind === 'decklink') return trimmed.toLowerCase();
+  if (kind === 'alsa') return normalizeAlsaDeviceId(trimmed);
+  return trimmed;
 }
 
 /**
@@ -200,7 +270,7 @@ function appendBindingIfSupported(
 ): void {
   if (!ioCfg || typeof ioCfg !== 'object') return;
   const rawType = String(ioCfg.type ?? '').trim().toLowerCase();
-  if (rawType !== 'decklink' && rawType !== 'v4l2') return;
+  if (rawType !== 'decklink' && rawType !== 'v4l2' && rawType !== 'alsa') return;
   if (rawType === 'v4l2' && direction === 'output') return;
 
   const kind: PhysicalDeviceKind = rawType;
@@ -225,9 +295,9 @@ function appendBindingIfSupported(
 }
 
 /**
- * Extracts all configured DeckLink (input/output) and V4L2 (input) bindings
- * from existing services and scheduled tasks so UI selectors can warn operators
- * before reusing an occupied physical connector.
+ * Extracts all configured DeckLink (input/output), V4L2 (input), and ALSA (input/output)
+ * bindings from existing services and scheduled tasks so UI selectors can warn operators
+ * before reusing an occupied physical device.
  */
 export function extractPhysicalDeviceBindings(
   services: ProcessOrTaskLike[],
@@ -247,6 +317,26 @@ export function extractPhysicalDeviceBindings(
     }
     const outCfg = svc.output_config ?? svc.config?.output_config ?? svc.config?.output;
     appendBindingIfSupported(bindings, seenKeys, outCfg, 'output', 'service', svc.id, ownerName, isRunning);
+
+    if (String(svc.service_type ?? '').toLowerCase() === 'desktop') {
+      const deskCfg = svc.desktop_config ?? svc.config?.desktop_config;
+      const audioBackend = String(deskCfg?.audio_backend ?? 'alsa_loopback').toLowerCase();
+      if (audioBackend === 'alsa_loopback') {
+        const subRaw = deskCfg?.alsa_subdevice;
+        const subIdx = subRaw !== undefined && subRaw !== null && String(subRaw) !== '' ? Number(subRaw) : 0;
+        const safeSub = Number.isFinite(subIdx) && subIdx >= 0 ? Math.trunc(subIdx) : 0;
+        appendBindingIfSupported(
+          bindings,
+          seenKeys,
+          { type: 'alsa', device: `hw:Loopback,0,${safeSub}` },
+          'output',
+          'service',
+          svc.id,
+          ownerName,
+          isRunning
+        );
+      }
+    }
   }
 
   for (const task of tasks) {
@@ -265,8 +355,8 @@ export function extractPhysicalDeviceBindings(
 }
 
 /**
- * Evaluates whether selecting a specific DeckLink or V4L2 device collides with
- * active or configured services/tasks.
+ * Evaluates whether selecting a specific DeckLink, V4L2, or ALSA device collides with
+ * active or configured services/tasks (or kernel PCM open state for ALSA).
  */
 export function evaluatePhysicalDeviceUsage(
   bindings: PhysicalDeviceUsageEntry[],
@@ -275,7 +365,7 @@ export function evaluatePhysicalDeviceUsage(
   direction: PhysicalDeviceDirection,
   currentProcessId?: number | string | null,
   isTask: boolean = false,
-  capability?: DecklinkDeviceCapability | null
+  capability?: PhysicalDeviceCapability | null
 ): PhysicalDeviceEvaluation {
   const normalizedTarget = normalizePhysicalDeviceId(kind, device);
   if (!normalizedTarget) {
@@ -285,6 +375,7 @@ export function evaluatePhysicalDeviceUsage(
       activeSame: [],
       activeOpposite: [],
       stoppedMatches: [],
+      externalOwner: null,
     };
   }
 
@@ -294,6 +385,18 @@ export function evaluatePhysicalDeviceUsage(
     if (handleKey) targetKeys.add(handleKey);
     const aliasKey = normalizePhysicalDeviceId('decklink', capability.legacy_alias);
     if (aliasKey) targetKeys.add(aliasKey);
+  } else if (kind === 'alsa' && capability) {
+    const alsaMatch = normalizedTarget.match(/^hw:[^,]+,(\d+),(\d+)$/);
+    const devPart = capability.device_index ?? (alsaMatch ? Number(alsaMatch[1]) : 0);
+    const subPart = capability.subdevice_index ?? (alsaMatch ? Number(alsaMatch[2]) : 0);
+    if (capability.card_index !== undefined && capability.card_index !== null) {
+      targetKeys.add(`hw:${capability.card_index},${devPart},${subPart}`);
+    }
+    if (capability.card_alsa_id) {
+      targetKeys.add(`hw:${String(capability.card_alsa_id).trim().toLowerCase()},${devPart},${subPart}`);
+    }
+    const capDevKey = normalizeAlsaDeviceId(capability.device);
+    if (capDevKey) targetKeys.add(capDevKey);
   }
 
   const expectedOwnerType: PhysicalOwnerType = isTask ? 'task' : 'service';
@@ -308,6 +411,8 @@ export function evaluatePhysicalDeviceUsage(
 
   for (const entry of bindings) {
     if (entry.kind !== kind || !targetKeys.has(entry.normalizedDevice)) continue;
+    // ALSA capture (pcmYc) and playback (pcmYp) streams are independent hardware paths.
+    if (kind === 'alsa' && entry.direction !== direction) continue;
 
     const isOwn =
       hasCurrentId &&
@@ -332,7 +437,9 @@ export function evaluatePhysicalDeviceUsage(
     }
   }
 
-  const isInactive = Boolean(capability?.is_inactive || String(capability?.duplex_mode ?? '').toLowerCase() === 'inactive');
+  const isInactive =
+    kind === 'decklink' &&
+    Boolean(capability?.is_inactive || String(capability?.duplex_mode ?? '').toLowerCase() === 'inactive');
   const unsupportedDirection =
     kind === 'decklink' &&
     Boolean(
@@ -340,7 +447,16 @@ export function evaluatePhysicalDeviceUsage(
       (direction === 'output' && capability?.supports_playback === false)
     );
 
+  const alsaCap = kind === 'alsa' ? (capability as AlsaDeviceCapability | null | undefined) : null;
+  const isExternalBusy =
+    kind === 'alsa' &&
+    Boolean(alsaCap?.busy) &&
+    activeSame.length === 0 &&
+    !(ownMatch && ownMatch.isRunning);
+
   let severity: PhysicalDeviceUsageSeverity = 'available';
+  let externalOwner: { pid?: number | null; comm?: string | null } | null = null;
+
   if (isInactive) {
     severity = 'inactive';
   } else if (unsupportedDirection) {
@@ -349,6 +465,12 @@ export function evaluatePhysicalDeviceUsage(
     severity = 'running_same';
   } else if (activeOpposite.length > 0) {
     severity = 'running_opposite';
+  } else if (isExternalBusy) {
+    severity = 'external_busy';
+    externalOwner = {
+      pid: alsaCap?.owner_pid ?? null,
+      comm: alsaCap?.owner_comm ?? null,
+    };
   } else if (stoppedMatches.length > 0) {
     severity = 'assigned_stopped';
   } else if (ownMatch !== null) {
@@ -361,6 +483,7 @@ export function evaluatePhysicalDeviceUsage(
     activeSame,
     activeOpposite,
     stoppedMatches,
+    externalOwner,
   };
 }
 
@@ -399,6 +522,15 @@ export function formatPhysicalDeviceOptionSuffix(
         owner: first.ownerName,
       })}]`;
     }
+    case 'external_busy': {
+      const comm = evaluation.externalOwner?.comm;
+      const pid = evaluation.externalOwner?.pid;
+      const procLabel = comm && pid ? `${comm} · PID ${pid}` : pid ? `PID ${pid}` : comm || '';
+      const label = procLabel
+        ? t('physicalDeviceUsage.externalBusyProcess', 'In use by system ({{process}})', { process: procLabel })
+        : t('physicalDeviceUsage.externalBusy', 'In use by system');
+      return `${mapHint} · 🔴 [${label}]`;
+    }
     case 'assigned_stopped': {
       const first = evaluation.stoppedMatches[0];
       const extra = evaluation.stoppedMatches.length > 1 ? ` (+${evaluation.stoppedMatches.length - 1})` : '';
@@ -407,4 +539,109 @@ export function formatPhysicalDeviceOptionSuffix(
       })}]`;
     }
   }
+}
+
+/**
+ * Finds the matching ALSA device capability entry from hierarchical cards,
+ * matching exact strings as well as numeric <-> textual card ID aliases (e.g. hw:Loopback,1,0 <-> hw:3,1,0).
+ */
+export function findAlsaDeviceCapability(
+  device: string | undefined | null,
+  alsaCards: AlsaCardLike[]
+): AlsaDeviceCapability | null {
+  const raw = String(device ?? '').trim();
+  if (!raw || !Array.isArray(alsaCards) || alsaCards.length === 0) return null;
+
+  const normalized = normalizeAlsaDeviceId(raw);
+  const aliasMap: Record<string, number> = {};
+  for (const card of alsaCards) {
+    const numId = Number(card.card_id);
+    if (card.card_alsa_id && Number.isFinite(numId)) {
+      aliasMap[String(card.card_alsa_id).toLowerCase()] = numId;
+    }
+  }
+  const resolvedNormalized = normalizeAlsaDeviceId(raw, aliasMap);
+
+  for (const card of alsaCards) {
+    const devs = card.devices || [];
+    for (const d of devs) {
+      if (d.device === raw) {
+        return {
+          card_index: typeof card.card_id === 'number' ? card.card_id : Number(card.card_id),
+          card_alsa_id: card.card_alsa_id ?? null,
+          ...d,
+        };
+      }
+      const dNorm = normalizeAlsaDeviceId(d.device, aliasMap);
+      if (dNorm && (dNorm === normalized || dNorm === resolvedNormalized)) {
+        return {
+          card_index: typeof card.card_id === 'number' ? card.card_id : Number(card.card_id),
+          card_alsa_id: card.card_alsa_id ?? null,
+          ...d,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Summarizes how many subdevices on an ALSA sound card are free vs actively occupied.
+ */
+export function summarizeAlsaCardAvailability(
+  card: AlsaCardLike,
+  bindings: PhysicalDeviceUsageEntry[],
+  direction: PhysicalDeviceDirection,
+  currentProcessId?: number | string | null,
+  isTask: boolean = false
+): { total: number; available: number; busy: number } {
+  const devs = card?.devices || [];
+  let available = 0;
+  let busy = 0;
+  for (const d of devs) {
+    const cap: AlsaDeviceCapability = {
+      card_index: Number.isFinite(Number(card.card_id)) ? Number(card.card_id) : null,
+      card_alsa_id: card.card_alsa_id ?? null,
+      ...d,
+    };
+    const ev = evaluatePhysicalDeviceUsage(bindings, 'alsa', d.device, direction, currentProcessId, isTask, cap);
+    if (ev.severity === 'running_same' || ev.severity === 'external_busy') {
+      busy += 1;
+    } else {
+      available += 1;
+    }
+  }
+  return { total: devs.length, available, busy };
+}
+
+/**
+ * Picks the first free ALSA subdevice on a card (preferring completely available / own,
+ * falling back to stopped-assigned, then finally the first subdevice).
+ */
+export function pickFirstAvailableAlsaDevice(
+  devices: AlsaDeviceCapability[],
+  bindings: PhysicalDeviceUsageEntry[],
+  direction: PhysicalDeviceDirection,
+  currentProcessId?: number | string | null,
+  isTask: boolean = false,
+  cardMeta?: { card_id?: number | string; card_alsa_id?: string | null }
+): string {
+  if (!Array.isArray(devices) || devices.length === 0) return '';
+
+  let firstStopped = '';
+  for (const d of devices) {
+    const cap: AlsaDeviceCapability = {
+      card_index: cardMeta?.card_id !== undefined && Number.isFinite(Number(cardMeta.card_id)) ? Number(cardMeta.card_id) : null,
+      card_alsa_id: cardMeta?.card_alsa_id ?? null,
+      ...d,
+    };
+    const ev = evaluatePhysicalDeviceUsage(bindings, 'alsa', d.device, direction, currentProcessId, isTask, cap);
+    if (ev.severity === 'available' || ev.severity === 'own') {
+      return d.device || '';
+    }
+    if (!firstStopped && ev.severity === 'assigned_stopped') {
+      firstStopped = d.device || '';
+    }
+  }
+  return firstStopped || devices[0]?.device || '';
 }

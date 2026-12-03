@@ -5,6 +5,7 @@ import type {
   DecklinkSdkCompatibility,
   PhysicalDeviceDirection,
   PhysicalDeviceEvaluation,
+  PhysicalDeviceKind,
   PhysicalDeviceUsageEntry,
 } from '../../utils/physicalDeviceUsage';
 
@@ -12,6 +13,7 @@ interface PhysicalDeviceUsageBannerProps {
   evaluation: PhysicalDeviceEvaluation | null;
   deviceLabel: string;
   currentDirection: PhysicalDeviceDirection;
+  deviceKind?: PhysicalDeviceKind;
   capability?: DecklinkDeviceCapability | null;
   sdkCompatibility?: DecklinkSdkCompatibility | null;
 }
@@ -20,6 +22,7 @@ export const PhysicalDeviceUsageBanner: React.FC<PhysicalDeviceUsageBannerProps>
   evaluation,
   deviceLabel,
   currentDirection,
+  deviceKind,
   capability,
   sdkCompatibility,
 }) => {
@@ -149,13 +152,47 @@ export const PhysicalDeviceUsageBanner: React.FC<PhysicalDeviceUsageBannerProps>
               {t('physicalDeviceUsage.runningSameTitle', 'Physical device currently in use')}
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed break-words">
+              {deviceKind === 'alsa'
+                ? t(
+                    'physicalDeviceUsage.alsaRunningSameDesc',
+                    '"{{device}}" is actively locked as {{direction}} by {{owners}}. Direct ALSA hardware subdevices are exclusive; select another subdevice or route shared audio through a PipeWire Audio Hub.',
+                    {
+                      device: deviceLabel,
+                      direction: dirLabel,
+                      owners: formatOwners(evaluation.activeSame),
+                    }
+                  )
+                : t(
+                    'physicalDeviceUsage.runningSameDesc',
+                    '"{{device}}" is actively used as {{direction}} by {{owners}}. You can save this configuration, but running both concurrently will fail at the hardware driver level.',
+                    {
+                      device: deviceLabel,
+                      direction: dirLabel,
+                      owners: formatOwners(evaluation.activeSame),
+                    }
+                  )}
+            </div>
+          </div>
+        </div>
+      );
+    } else if (evaluation.severity === 'external_busy') {
+      const comm = evaluation.externalOwner?.comm;
+      const pid = evaluation.externalOwner?.pid;
+      const procDesc = comm && pid ? `${comm} (PID ${pid})` : pid ? `PID ${pid}` : comm || t('physicalDeviceUsage.externalUnknownProcess', 'an external process');
+      usageBanner = (
+        <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[var(--text-primary)] text-xs mt-1.5">
+          <span className="text-sm shrink-0">⚠️</span>
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold text-red-400">
+              {t('physicalDeviceUsage.externalBusyTitle', 'ALSA subdevice currently held open by host process')}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed break-words">
               {t(
-                'physicalDeviceUsage.runningSameDesc',
-                '"{{device}}" is actively used as {{direction}} by {{owners}}. You can save this configuration, but running both concurrently will fail at the hardware driver level.',
+                'physicalDeviceUsage.externalBusyDesc',
+                '"{{device}}" is currently opened in the Linux ALSA subsystem by {{process}}. Direct hardware capture/playback will fail while locked; choose another subdevice or share audio via PipeWire Audio Hub.',
                 {
                   device: deviceLabel,
-                  direction: dirLabel,
-                  owners: formatOwners(evaluation.activeSame),
+                  process: procDesc,
                 }
               )}
             </div>

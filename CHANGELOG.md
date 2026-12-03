@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.91.0] - 2026-12-03
+
+### Added
+- **ALSA Hardware Collision Assistance & Kernel Occupancy Telemetry (`alsa_v4l2_helper.py`, `physicalDeviceUsage.ts`, `PhysicalDeviceUsageBanner.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `en/es/ca.json`)**:
+  - Extended `/alsa/devices-hierarchical` and `/alsa/playback-devices-hierarchical` with `card_alsa_id`, `card_index`, and real-time kernel lock state (`busy`, `owner_pid`, `owner_comm`) parsed from `/proc/asound/cardX/pcmY{c,p}/subZ/status`.
+  - Extended `physicalDeviceUsage` to normalize ALSA `hw:`/`plughw:` device strings (including textual card aliases such as `hw:Loopback,1,0` ↔ `hw:3,1,0`), keep capture and playback directions independent, track Desktop `alsa_loopback` output assignments, and distinguish external host locks (`external_busy`).
+  - Updated ALSA Input and Destination selectors to display card-level availability summaries (`X/Y available`), subdevice status badges (`🟢 / 🔴 / 🟡`), automatic selection of the first available subdevice when switching cards, and non-blocking collision banners explaining exclusive ALSA access vs PipeWire Audio Hub.
+
 ## [2.90.1] - 2026-12-03
 
 ### Fixed
