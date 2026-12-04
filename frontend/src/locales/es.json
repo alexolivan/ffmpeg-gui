@@ -86,7 +86,9 @@
     "settings": "Ajustes",
     "logout": "Cerrar Sesión",
     "exitCloudHub": "Desconectar y volver a CloudHub",
-    "disconnect": "Desconectar"
+    "disconnect": "Desconectar",
+    "cloudHubSession": "Sesión CloudHub",
+    "impersonatedBy": "vía {{actor}}"
   },
   "auth": {
     "accessRestricted": "Acceso restringido. Introduce la contraseña del nodo.",

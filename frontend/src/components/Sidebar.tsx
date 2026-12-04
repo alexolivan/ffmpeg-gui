@@ -48,6 +48,15 @@ const Sidebar: React.FC<SidebarProps> = ({
   const secondaryNodeId = nodeName && nodeName.trim() && nodeName.trim() !== primaryNodeId ? nodeName.trim() : null;
   const fullNodeTitle = secondaryNodeId ? `${primaryNodeId} — ${secondaryNodeId}` : primaryNodeId;
 
+  const cloudHubRawUsername = permissions?.username?.trim() || '';
+  const showCloudHubUserBadge =
+    Boolean(cloudHubRawUsername) &&
+    (Boolean(isCloudHubSession) || permissions?.channel === 'cloudhub');
+  const impersonationMatch = cloudHubRawUsername.match(/^(.+?)\s+\(as\s+(.+)\)$/);
+  const cloudHubActor = impersonationMatch ? impersonationMatch[1].trim() : null;
+  const cloudHubDisplayUser = impersonationMatch ? impersonationMatch[2].trim() : cloudHubRawUsername;
+  const cloudHubInitials = cloudHubDisplayUser.substring(0, 2).toUpperCase();
+
   const allItems = [
     {
       id: 'dashboard',
@@ -143,24 +152,61 @@ const Sidebar: React.FC<SidebarProps> = ({
         ))}
       </div>
 
-      {onLogout && (
-        <div className="w-full px-4 mt-auto">
-          <div 
-            onClick={onLogout}
-            className={`flex items-center gap-4 p-3 rounded-2xl cursor-pointer transition-all ${
-              isCloudHubSession 
-                ? 'text-amber-400 hover:bg-amber-500/10' 
-                : 'text-red-400 hover:bg-red-500/10'
-            }`}
-            title={isCloudHubSession ? t('nav.exitCloudHub', 'Disconnect and return to CloudHub') : t('nav.logout')}
-          >
-            <span className="flex items-center justify-center w-6 h-6">
-              <LogoutIcon size={20} />
-            </span>
-            <span className="hidden lg:block font-medium">
-              {isCloudHubSession ? t('nav.disconnect', 'Disconnect') : t('nav.logout')}
-            </span>
-          </div>
+      {(onLogout || showCloudHubUserBadge) && (
+        <div className="w-full px-4 mt-auto flex flex-col gap-3">
+          {showCloudHubUserBadge && (
+            <div
+              className={`flex items-center justify-center lg:justify-start gap-3 p-2 lg:p-2.5 rounded-xl border transition-colors ${
+                cloudHubActor
+                  ? 'bg-amber-500/10 border-dashed border-amber-500/40'
+                  : 'bg-[var(--input-bg)] border-[var(--glass-border)]'
+              }`}
+              title={cloudHubRawUsername}
+            >
+              <div
+                className={`w-8 h-8 rounded-lg shrink-0 flex items-center justify-center font-bold text-xs ${
+                  cloudHubActor
+                    ? 'bg-amber-500/20 text-amber-400'
+                    : 'bg-brand-lime/20 text-brand-lime'
+                }`}
+              >
+                {cloudHubInitials}
+              </div>
+              <div className="hidden lg:flex flex-col min-w-0 overflow-hidden">
+                <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                  {cloudHubDisplayUser}
+                </span>
+                <span
+                  className={`text-[10px] font-mono uppercase truncate ${
+                    cloudHubActor ? 'text-amber-400' : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {cloudHubActor
+                    ? t('nav.impersonatedBy', { actor: cloudHubActor, defaultValue: 'via {{actor}}' })
+                    : t('nav.cloudHubSession', 'CloudHub Session')}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {onLogout && (
+            <div 
+              onClick={onLogout}
+              className={`flex items-center gap-4 p-3 rounded-2xl cursor-pointer transition-all ${
+                isCloudHubSession 
+                  ? 'text-amber-400 hover:bg-amber-500/10' 
+                  : 'text-red-400 hover:bg-red-500/10'
+              }`}
+              title={isCloudHubSession ? t('nav.exitCloudHub', 'Disconnect and return to CloudHub') : t('nav.logout')}
+            >
+              <span className="flex items-center justify-center w-6 h-6">
+                <LogoutIcon size={20} />
+              </span>
+              <span className="hidden lg:block font-medium">
+                {isCloudHubSession ? t('nav.disconnect', 'Disconnect') : t('nav.logout')}
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>

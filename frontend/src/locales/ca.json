@@ -86,7 +86,9 @@
     "settings": "Configuració",
     "logout": "Tancar Sessió",
     "exitCloudHub": "Desconnectar i tornar a CloudHub",
-    "disconnect": "Desconnectar"
+    "disconnect": "Desconnectar",
+    "cloudHubSession": "Sessió CloudHub",
+    "impersonatedBy": "via {{actor}}"
   },
   "auth": {
     "accessRestricted": "Accés restringit. Introdueix la contrasenya del node.",

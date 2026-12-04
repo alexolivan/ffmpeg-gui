@@ -86,7 +86,9 @@
     "settings": "Settings",
     "logout": "Logout",
     "exitCloudHub": "Disconnect and return to CloudHub",
-    "disconnect": "Disconnect"
+    "disconnect": "Disconnect",
+    "cloudHubSession": "CloudHub Session",
+    "impersonatedBy": "via {{actor}}"
   },
   "auth": {
     "accessRestricted": "Access restricted. Enter node password.",

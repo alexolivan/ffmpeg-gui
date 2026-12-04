@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.93.0] - 2026-12-04
+
+### Added
+- **CloudHub Operator Identity Badge in Sidebar (`Sidebar.tsx`)**:
+  - Displays the active CloudHub operator identity badge directly above the Disconnect button during CloudHub-authenticated sessions (`isCloudHubSession || permissions.channel === 'cloudhub'`). Direct local GUI logins do not render this badge.
+  - Parses `<actor> (as <target>)` impersonation assertions to highlight the effective impersonated user and display a subtle `via <actor>` indicator with theme-safe dashed amber styling.
+
 ## [2.92.1] - 2026-12-04
 
 ### Fixed
