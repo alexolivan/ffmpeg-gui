@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.93.1] - 2026-12-04
+
+### Fixed
+- **DeckLink Output SDI Mode Negotiation (`ffmpeg_builder.py`, `test_command_generator.py`)**:
+  - Removed non-existent muxer option `-format_code` from DeckLink output generation (FFmpeg `decklink_enc` ignores `-format_code` and selects SDI mode from outgoing video dimensions, framerate, pixel format, and stream field order).
+  - Added `DECKLINK_OUTPUT_FORMAT_SPECS` and `_resolve_decklink_output_spec()` (with case-sensitive FourCC lookup for `Hp50` vs `hp50`, etc.) to derive exact `scale`, `fps`, `-s:v`, `-r:v`, and `-fps_mode cfr` even when only `format_code` is configured.
+  - Appended `setfield=tff,fieldorder=tff` / `setfield=bff,fieldorder=bff` / `setfield=prog` at the end of `-vf` after pixel-format conversion (`uyvy422` or `yuv422p10le` for `v210`), and placed `-field_order` before `-c:v` so interlaced modes like `Hi50`, `Hi59`, `Hi60`, `pal`, and `ntsc` negotiate faithfully in hardware.
+
 ## [2.93.0] - 2026-12-04
 
 ### Added
