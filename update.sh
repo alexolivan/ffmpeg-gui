@@ -266,7 +266,15 @@ if [ "$HAS_NODE" = true ]; then
         fi
 
         echo "--> Compiling frontend production bundle..."
-        npm run build
+        case " ${NODE_OPTIONS:-} " in
+            *"--max-old-space-size="*) ;;
+            *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1536" ;;
+        esac
+        if grep -q '"build:prod"' "$PROJ_DIR/frontend/package.json" 2>/dev/null; then
+            npm run build:prod
+        else
+            npm run build
+        fi
         cd "$PROJ_DIR"
     else
         echo "Error: Frontend directory not found at $PROJ_DIR/frontend."

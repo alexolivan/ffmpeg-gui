@@ -284,7 +284,15 @@ echo ""
 echo "[PHASE 3/5] Building Frontend Assets..."
 cd "$PROJ_DIR/frontend"
 npm install
-npm run build
+case " ${NODE_OPTIONS:-} " in
+    *"--max-old-space-size="*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1536" ;;
+esac
+if grep -q '"build:prod"' "$PROJ_DIR/frontend/package.json" 2>/dev/null; then
+    npm run build:prod
+else
+    npm run build
+fi
 cd "$PROJ_DIR"
 
 # ---------------------------------------------------------

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.92.1] - 2026-12-04
+
+### Fixed
+- **Low-RAM VPS Frontend Build OOM in `update.sh` & `install.sh` (`frontend/package.json`, `update.sh`, `install.sh`)**:
+  - Added `"build:prod": "vite build"` to `frontend/package.json` while keeping `"build": "tsc -b && vite build"` for development and CI typechecking, avoiding running full TypeScript compiler `noEmit` type-checking during runtime deployment updates (~529 MB peak RSS / ~4.7s instead of ~800 MB / ~60s).
+  - Configured `NODE_OPTIONS` with `--max-old-space-size=1536` (when unset) in `update.sh` and `install.sh` and automatically selected `npm run build:prod` when available.
+
 ## [2.92.0] - 2026-12-03
 
 ### Improved
