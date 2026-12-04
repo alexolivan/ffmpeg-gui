@@ -14,6 +14,99 @@ class FFmpegCommandBuilder:
     """
     _THREAD_QUEUE_SIZE_INPUT_CACHE = {}
 
+    # Blackmagic DeckLink FourCC specs for output mode negotiation (case-sensitive keys:
+    # Hp50=1080p50 vs hp50=720p50, etc.). The FFmpeg decklink muxer ignores -format_code
+    # and selects the hardware SDI mode from stream width, height, framerate, and field_order.
+    DECKLINK_OUTPUT_FORMAT_SPECS = {
+        # SD
+        "ntsc": {"video_size": "720x486", "framerate": "30000/1001", "field_order": "bb"},
+        "nt23": {"video_size": "720x486", "framerate": "24000/1001", "field_order": "progressive"},
+        "pal":  {"video_size": "720x576", "framerate": "25000/1000", "field_order": "tt"},
+        "ntsp": {"video_size": "720x486", "framerate": "60000/1001", "field_order": "progressive"},
+        "palp": {"video_size": "720x576", "framerate": "50000/1000", "field_order": "progressive"},
+        # HD 1080
+        "23ps": {"video_size": "1920x1080", "framerate": "24000/1001", "field_order": "progressive"},
+        "24ps": {"video_size": "1920x1080", "framerate": "24000/1000", "field_order": "progressive"},
+        "Hp23": {"video_size": "1920x1080", "framerate": "24000/1001", "field_order": "progressive"},
+        "Hp24": {"video_size": "1920x1080", "framerate": "24000/1000", "field_order": "progressive"},
+        "Hp25": {"video_size": "1920x1080", "framerate": "25000/1000", "field_order": "progressive"},
+        "Hp29": {"video_size": "1920x1080", "framerate": "30000/1001", "field_order": "progressive"},
+        "Hp30": {"video_size": "1920x1080", "framerate": "30000/1000", "field_order": "progressive"},
+        "Hi50": {"video_size": "1920x1080", "framerate": "25000/1000", "field_order": "tt"},
+        "Hi59": {"video_size": "1920x1080", "framerate": "30000/1001", "field_order": "tt"},
+        "Hi60": {"video_size": "1920x1080", "framerate": "30000/1000", "field_order": "tt"},
+        "Hp50": {"video_size": "1920x1080", "framerate": "50000/1000", "field_order": "progressive"},
+        "Hp59": {"video_size": "1920x1080", "framerate": "60000/1001", "field_order": "progressive"},
+        "Hp60": {"video_size": "1920x1080", "framerate": "60000/1000", "field_order": "progressive"},
+        # HD 720
+        "hp50": {"video_size": "1280x720", "framerate": "50000/1000", "field_order": "progressive"},
+        "hp59": {"video_size": "1280x720", "framerate": "60000/1001", "field_order": "progressive"},
+        "hp60": {"video_size": "1280x720", "framerate": "60000/1000", "field_order": "progressive"},
+        # 2K DCI
+        "2k23": {"video_size": "2048x1080", "framerate": "24000/1001", "field_order": "progressive"},
+        "2k24": {"video_size": "2048x1080", "framerate": "24000/1000", "field_order": "progressive"},
+        "2k25": {"video_size": "2048x1080", "framerate": "25000/1000", "field_order": "progressive"},
+        # 4K UHD
+        "4k23": {"video_size": "3840x2160", "framerate": "24000/1001", "field_order": "progressive"},
+        "4k24": {"video_size": "3840x2160", "framerate": "24000/1000", "field_order": "progressive"},
+        "4k25": {"video_size": "3840x2160", "framerate": "25000/1000", "field_order": "progressive"},
+        "4k29": {"video_size": "3840x2160", "framerate": "30000/1001", "field_order": "progressive"},
+        "4k30": {"video_size": "3840x2160", "framerate": "30000/1000", "field_order": "progressive"},
+        "4k50": {"video_size": "3840x2160", "framerate": "50000/1000", "field_order": "progressive"},
+        "4k59": {"video_size": "3840x2160", "framerate": "60000/1001", "field_order": "progressive"},
+        "4k60": {"video_size": "3840x2160", "framerate": "60000/1000", "field_order": "progressive"},
+        # 4K DCI
+        "4d23": {"video_size": "4096x2160", "framerate": "24000/1001", "field_order": "progressive"},
+        "4d24": {"video_size": "4096x2160", "framerate": "24000/1000", "field_order": "progressive"},
+        "4d25": {"video_size": "4096x2160", "framerate": "25000/1000", "field_order": "progressive"},
+        "4d29": {"video_size": "4096x2160", "framerate": "30000/1001", "field_order": "progressive"},
+        "4d30": {"video_size": "4096x2160", "framerate": "30000/1000", "field_order": "progressive"},
+        "4d50": {"video_size": "4096x2160", "framerate": "50000/1000", "field_order": "progressive"},
+        "4d59": {"video_size": "4096x2160", "framerate": "60000/1001", "field_order": "progressive"},
+        "4d60": {"video_size": "4096x2160", "framerate": "60000/1000", "field_order": "progressive"},
+    }
+
+    @classmethod
+    def _resolve_decklink_output_spec(cls, output_cfg: dict) -> dict:
+        """Resolve geometry, framerate, field order, and vf field filters for DeckLink output."""
+        raw_code = str(output_cfg.get("format_code") or "").strip()
+        spec = cls.DECKLINK_OUTPUT_FORMAT_SPECS.get(raw_code)
+        if spec is None and raw_code:
+            code_l = raw_code.lower()
+            ci_matches = [v for k, v in cls.DECKLINK_OUTPUT_FORMAT_SPECS.items() if k.lower() == code_l]
+            if len(ci_matches) == 1:
+                spec = ci_matches[0]
+        spec = spec or {}
+
+        video_size = str(output_cfg.get("video_size") or "").strip() or spec.get("video_size")
+        framerate = str(output_cfg.get("framerate") or "").strip() or spec.get("framerate")
+
+        field_order = spec.get("field_order")
+        if field_order is None and raw_code:
+            code_l = raw_code.lower()
+            if code_l == "ntsc":
+                field_order = "bb"
+            elif code_l == "pal" or code_l.startswith("hi"):
+                field_order = "tt"
+            else:
+                field_order = "progressive"
+
+        if field_order == "tt":
+            vf_field_filters = ["setfield=tff", "fieldorder=tff"]
+        elif field_order == "bb":
+            vf_field_filters = ["setfield=bff", "fieldorder=bff"]
+        elif field_order == "progressive":
+            vf_field_filters = ["setfield=prog"]
+        else:
+            vf_field_filters = []
+
+        return {
+            "video_size": video_size or None,
+            "framerate": framerate or None,
+            "field_order": field_order,
+            "vf_field_filters": vf_field_filters,
+        }
+
     @classmethod
     def supports_input_thread_queue_size(cls, ffmpeg_bin: str) -> bool:
         """Probe whether ffmpeg_bin supports -thread_queue_size as an input option.
@@ -367,7 +460,12 @@ class FFmpegCommandBuilder:
         if fps_mode == 'auto':
             output_type = output_cfg.get('type')
             live_outputs = {'rtmp', 'srt', 'udp', 'hls', 'whip', 'icecast', 'decklink', 'ndi', 'rtsp'}
-            has_target_rate = bool(filter_cfg.get('framerate') or output_cfg.get('framerate'))
+            dl_fps = (
+                cls._resolve_decklink_output_spec(output_cfg).get('framerate')
+                if output_type == 'decklink'
+                else None
+            )
+            has_target_rate = bool(filter_cfg.get('framerate') or output_cfg.get('framerate') or dl_fps)
             if output_type in live_outputs and has_target_rate:
                 resolved_mode = 'cfr'
             else:
@@ -989,18 +1087,12 @@ class FFmpegCommandBuilder:
             cmd += ["-f", "libndi_newtek", name]
         elif output_type == 'decklink':
             device = output_cfg.get('device', 'DeckLink Mini Monitor')
+            dl_spec = cls._resolve_decklink_output_spec(output_cfg)
             cmd += ["-f", "decklink"]
-            format_code = output_cfg.get('format_code')
-            if format_code:
-                cmd += ["-format_code", format_code]
-                code_lower = format_code.lower()
-                if code_lower in ('pal', 'ntsc') or code_lower.startswith('hi'):
-                    if code_lower == 'ntsc':
-                        cmd += ["-field_order", "bb"]
-                    else:
-                        cmd += ["-field_order", "tt"]
-                else:
-                    cmd += ["-field_order", "progressive"]
+            if dl_spec["video_size"]:
+                cmd += ["-s:v", dl_spec["video_size"]]
+            if dl_spec["framerate"]:
+                cmd += ["-r:v", dl_spec["framerate"]]
             cmd += [device]
         elif output_type == 'rtp':
             host = output_cfg.get('host', '127.0.0.1')
@@ -1554,13 +1646,15 @@ class FFmpegCommandBuilder:
                     vf_list.append("format=nv12")
                     remains_vram = False
                     
-                if output_type == 'decklink':
-                    if output_cfg.get('video_size'):
-                        size_arg = output_cfg['video_size'].replace('x', ':')
+                dl_spec = cls._resolve_decklink_output_spec(output_cfg) if output_type == 'decklink' else None
+                if output_type == 'decklink' and dl_spec:
+                    if dl_spec["video_size"]:
+                        size_arg = dl_spec["video_size"].replace('x', ':')
                         vf_list.append(f"scale={size_arg}")
-                    if output_cfg.get('framerate'):
-                        vf_list.append(f"fps={output_cfg['framerate']}")
-                    vf_list.append("format=yuv422p")
+                    if dl_spec["framerate"]:
+                        vf_list.append(f"fps={dl_spec['framerate']}")
+                    vf_list.append("format=yuv422p10le" if vcodec == 'v210' else "format=uyvy422")
+                    vf_list.extend(dl_spec["vf_field_filters"])
                 elif output_type == 'ndi':
                     vf_list.append("format=uyvy422")
                     
@@ -1575,6 +1669,9 @@ class FFmpegCommandBuilder:
                 final_vf = ",".join(vf_list) if vf_list else ""
                 if final_vf:
                     cmd += ["-vf", final_vf]
+
+                if output_type == 'decklink' and dl_spec and dl_spec["field_order"]:
+                    cmd += ["-field_order", dl_spec["field_order"]]
 
                 if output_type == 'decklink' and vcodec == 'rawvideo':
                     cmd += ["-c:v", "wrapped_avframe"]

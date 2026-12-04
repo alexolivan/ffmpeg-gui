@@ -1486,7 +1486,7 @@ class TestCommandGenerator(unittest.TestCase):
                 "has_audio": True,
                 "input1": {"type": "decklink", "device": "81:3d45bb70:00000000", "video_input": "sdi", "format_code": "Hp50"},
             },
-            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "codec_config": {"vcodec": "rawvideo", "acodec": "pcm_s16le"},
             "filter_config": {},
             "output_config": {
                 "type": "decklink",
@@ -1496,8 +1496,93 @@ class TestCommandGenerator(unittest.TestCase):
         }
         cmd = FFmpegCommandBuilder.build_cmd(proc, "ffmpeg")
         cmd_str = " ".join(cmd)
-        self.assertIn("-f decklink -i 81:3d45bb70:00000000", cmd_str)
-        self.assertIn("-f decklink -format_code Hp50 -field_order progressive 81:696bd271:00000000", cmd_str)
+        self.assertIn("-format_code Hp50 -f decklink -i 81:3d45bb70:00000000", cmd_str)
+        self.assertIn("scale=1920:1080,fps=50000/1000,format=uyvy422,setfield=prog", cmd_str)
+        self.assertIn("-field_order progressive -c:v wrapped_avframe", cmd_str)
+        self.assertIn("-fps_mode cfr", cmd_str)
+        self.assertIn("-f decklink -s:v 1920x1080 -r:v 50000/1000 81:696bd271:00000000", cmd_str)
+        self.assertNotIn("-f decklink -format_code", cmd_str)
+
+    def test_decklink_output_interlaced_and_case_sensitive_modes(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+
+        # Hi50 (1080i50 TFF) without explicit video_size/framerate derives geometry & TFF filters
+        proc_hi50 = {
+            "id": 902,
+            "type": "service",
+            "input_config": {
+                "has_video": True,
+                "has_audio": True,
+                "input1": {"type": "file", "path": "/tmp/in.mp4"},
+            },
+            "codec_config": {"vcodec": "rawvideo", "acodec": "pcm_s16le"},
+            "filter_config": {"deinterlace": True},
+            "output_config": {
+                "type": "decklink",
+                "device": "DeckLink Duo (2)",
+                "format_code": "Hi50",
+            },
+        }
+        cmd_hi50 = " ".join(FFmpegCommandBuilder.build_cmd(proc_hi50, "ffmpeg"))
+        self.assertIn("scale=1920:1080,fps=25000/1000,format=uyvy422,setfield=tff,fieldorder=tff", cmd_hi50)
+        self.assertIn("-field_order tt -c:v wrapped_avframe", cmd_hi50)
+        self.assertIn("-fps_mode cfr", cmd_hi50)
+        self.assertIn("-f decklink -s:v 1920x1080 -r:v 25000/1000 DeckLink Duo (2)", cmd_hi50)
+
+        # ntsc (720x486i59.94 BFF)
+        proc_ntsc = {
+            "id": 903,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "rawvideo", "acodec": "pcm_s16le"},
+            "filter_config": {},
+            "output_config": {"type": "decklink", "device": "DeckLink Duo (1)", "format_code": "ntsc"},
+        }
+        cmd_ntsc = " ".join(FFmpegCommandBuilder.build_cmd(proc_ntsc, "ffmpeg"))
+        self.assertIn("scale=720:486,fps=30000/1001,format=uyvy422,setfield=bff,fieldorder=bff", cmd_ntsc)
+        self.assertIn("-field_order bb -c:v wrapped_avframe", cmd_ntsc)
+        self.assertIn("-f decklink -s:v 720x486 -r:v 30000/1001 DeckLink Duo (1)", cmd_ntsc)
+
+        # Case sensitivity: hp50 (720p50) vs Hp50 (1080p50)
+        proc_hp50_lower = {
+            "id": 904,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": False, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "v210"},
+            "filter_config": {},
+            "output_config": {"type": "decklink", "device": "DeckLink Duo (1)", "format_code": "hp50"},
+        }
+        cmd_hp50_lower = " ".join(FFmpegCommandBuilder.build_cmd(proc_hp50_lower, "ffmpeg"))
+        self.assertIn("scale=1280:720,fps=50000/1000,format=yuv422p10le,setfield=prog", cmd_hp50_lower)
+        self.assertIn("-field_order progressive -c:v v210", cmd_hp50_lower)
+        self.assertIn("-f decklink -s:v 1280x720 -r:v 50000/1000 DeckLink Duo (1)", cmd_hp50_lower)
+
+        # v210 + Hi50 uses 10-bit 4:2:2 pixel format
+        proc_v210_hi50 = {
+            "id": 905,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "v210", "acodec": "pcm_s16le"},
+            "filter_config": {},
+            "output_config": {"type": "decklink", "device": "DeckLink Duo (2)", "format_code": "Hi50"},
+        }
+        cmd_v210 = " ".join(FFmpegCommandBuilder.build_cmd(proc_v210_hi50, "ffmpeg"))
+        self.assertIn("scale=1920:1080,fps=25000/1000,format=yuv422p10le,setfield=tff,fieldorder=tff", cmd_v210)
+        self.assertIn("-field_order tt -c:v v210", cmd_v210)
+
+        # Empty format_code does not inject setfield or -field_order
+        proc_auto = {
+            "id": 906,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": False, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "rawvideo"},
+            "filter_config": {},
+            "output_config": {"type": "decklink", "device": "DeckLink Duo (1)", "format_code": ""},
+        }
+        cmd_auto = " ".join(FFmpegCommandBuilder.build_cmd(proc_auto, "ffmpeg"))
+        self.assertNotIn("setfield=", cmd_auto)
+        self.assertNotIn("-field_order", cmd_auto)
+        self.assertIn("format=uyvy422", cmd_auto)
 
 
 if __name__ == '__main__':
