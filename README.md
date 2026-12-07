@@ -25,6 +25,7 @@ Inspired by high-reliability systems and developer utility, it provides an intui
   - **NVIDIA CUDA & NVENC/NVDEC**: Optional hardware-accelerated decoding/encoding integration (compiles cleanly on CPU-only hosts without NVIDIA hardware).
   - **Intel QuickSync (QSV) & VAAPI**: Hardware-accelerated transcoding support for Intel graphics processors.
   - **SRT (Secure Reliable Transport)**: Compiles with `libsrt` support.
+  - **ZeroMQ (`libzmq`)**: Optional filtergraph control binding (`--enable-libzmq`) used for live in-process input switching.
 
 ![FFmpeg Forge Builder](docs/assets/screenshot5.png)
 
@@ -132,7 +133,7 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 - **Automatic Auto-Start & Circuit Breaker**: Recovers crashed or disconnected streams automatically, while a crash-loop circuit breaker aborts retries on unrecoverable fatal errors (missing binary protocol, format, or codec).
 - **Freeze & Speed Protection**: Actively monitors process FPS, bitrate, and encoding speed, force-restarting streams if frames stall or speed drops below thresholds.
 - **Two-Tier RAM Guardrail & Muxing Queue Ceiling**: Enforces per-service soft RAM limits and a global hard RAM limit (`watchdog_hard_memory_limit_mb`), paired with `-max_muxing_queue_size 1024` on live outputs to prevent unbounded memory growth during asymmetric A/V desync.
-- **In-Band Signal Watchdog & Continuity Failover**: Dedicated `Watchdog` configuration tab injecting pass-through FFmpeg detectors (`silencedetect`, real-time `blackdetect` via metadata print, and `freezedetect`), with automatic VRAM bridge (`hwdownload`/`hwupload`) on hardware pipelines, `OR`/`AND` condition evaluation with recovery hold-off hysteresis, per-sensor trip counters inside the card `WATCHDOG` badge, 10-minute sliding-window flapping detection (surfaced on service cards, Dashboard `Flapping` counter, and Preview modal diagnostics), progressive signal self-restart backoff (`15s–120s`), and selectable reactions (`Alert Only`, `Restart Self`, or `Activate Backup` failover leases with 1-hop anti-cascade protection).
+- **In-Band Signal Watchdog & Continuity Failover**: Dedicated `Watchdog` configuration tab injecting pass-through FFmpeg detectors (`silencedetect`, real-time `blackdetect` via metadata print, and `freezedetect`), with automatic VRAM bridge (`hwdownload`/`hwupload`) on hardware pipelines, `OR`/`AND` condition evaluation with recovery hold-off hysteresis, per-sensor trip counters inside the card `WATCHDOG` badge, 10-minute sliding-window flapping detection (surfaced on service cards, Dashboard `Flapping` counter, and Preview modal diagnostics), progressive signal self-restart backoff (`15s–120s`), selectable reactions (`Alert Only`, `Restart Self`, `Activate Backup` failover leases with 1-hop anti-cascade protection, or seamless in-process `Switch to Fallback` via `libzmq`/`streamselect` for continuous local inputs), and live manual/auto input switching controls in the service preview modal.
 - **Jittered Backoff**: Uses exponential backoff delays combined with randomized jitter to break lockstep recovery loops and reduce server resource peaks during network outages.
 
 ![Watchdog & In-Band Signal Failover Configuration](docs/assets/screenshot27.png)

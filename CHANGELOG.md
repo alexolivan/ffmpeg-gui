@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.94.0] - 2026-12-07
+
+### Added
+- **Seamless In-Process Input Fallback via ZMQ (`zmq_controller.py`, `zmq_fallback.py`, `ffmpeg_builder.py`, `ProcessManager`, `ProcessConfigForm.tsx`, `WatchdogFormSection.tsx`, `UnifiedServiceCard.tsx`, `FfmpegServiceCard.tsx`, `FfmpegPreviewModal.tsx`)**:
+  - Added `pyzmq` integration (`ZmqFilterController`) and IPC UNIX sockets (`ipc:///dev/shm/ffmpeg_gui_zmq_<id>.sock` or runtime socket dir fallback) to drive FFmpeg `zmq` / `azmq`, `streamselect@vsw`, and `volume@va0/va1` + `amix` filters live without restarting the encoding process or dropping downstream RTSP/SRT/HLS/DeckLink sessions.
+  - Added Forge compilation support and capability probing for `libzmq` (`--enable-libzmq`, `libzmq3-dev` in `install.sh`, `build_manager.py`, `ffmpeg.py`, `ForgeView.tsx`, and `/system/capabilities`).
+  - Added `fallback_input` configuration on services (`ProcessCreate`/`ProcessUpdate`, `Service.fallback_input`), `switch_to_fallback` Watchdog reaction mode with master pause toggle (`enabled: false` leaves fallback inert with zero FFmpeg overhead), hardware occupancy tracking (`physicalDeviceUsage`, `dependency_manager`, `decklink_manager`, `magewell_manager`, `media_manager`), and self-collision + silent-fallback-under-silence-sensor validation.
+  - Added live Continuity Switcher panel in `FfmpegPreviewModal` (`POST /processes/{id}/switch-input` and `/api/services/{id}/switch-input` with `operate` RBAC, audit logging, and `409 requires_confirmation` guard when manually returning to an alarming primary input) plus differentiated `FALLBACK (AUTO)` vs `FALLBACK (MANUAL)` card badges.
+
+### Changed
+- **Filtergraph & Pipeline Alignment (`filter_graph.py`, `ffmpeg_builder.py`, `ResourcePipelineDiagram.tsx`)**:
+  - Normalized fallback inputs to match resolved primary/output/filter geometry and framerate without `-re`, keeping DeckLink interlaced `uyvy422`/field filters isolated to `[vout_main]` after preview `split`, and omitting video streams for audio-only `azmq` pipelines.
+  - Updated `ResourcePipelineDiagram` with `hasZmqFallback` CPU filter path detection and `2 inputs · ZMQ Switch` badge, plus complete `en/es/ca` translations.
+
 ## [2.93.1] - 2026-12-04
 
 ### Fixed
