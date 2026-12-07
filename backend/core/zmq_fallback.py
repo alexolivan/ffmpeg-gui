@@ -91,19 +91,34 @@ def get_primary_input1(input_cfg: Optional[dict]) -> dict:
     return input_cfg
 
 
+def is_signal_watchdog_active(sw: Any) -> bool:
+    """
+    Return True when Signal Watchdog is active: enabled is not False AND
+    either an in-band sensor is enabled or enabled is explicitly True.
+    """
+    if not isinstance(sw, dict) or not _not_mock(sw):
+        return False
+    enabled = sw.get("enabled")
+    if not _not_mock(enabled) or enabled is False:
+        return False
+    return bool(
+        sw.get("silence_enabled")
+        or sw.get("black_enabled")
+        or sw.get("freeze_enabled")
+        or (enabled is True)
+    )
+
+
 def is_zmq_fallback_enabled(cfg: Any) -> bool:
     """
-    Return True only when signal_watchdog is enabled, reaction_mode is
+    Return True only when signal_watchdog is active, reaction_mode is
     'switch_to_fallback', and fallback_input.input1 defines a valid input type.
-    When signal_watchdog.enabled is False, saved fallback_input stays inert.
+    When signal_watchdog is disabled, saved fallback_input stays inert.
     """
     if not isinstance(cfg, dict) or not _not_mock(cfg):
         return False
     sw = cfg.get("signal_watchdog")
-    if not isinstance(sw, dict) or not _not_mock(sw):
-        return False
-    enabled = sw.get("enabled")
-    if not _not_mock(enabled) or not bool(enabled):
+    if not is_signal_watchdog_active(sw):
         return False
     if sw.get("reaction_mode") != "switch_to_fallback":
         return False
@@ -362,7 +377,7 @@ def validate_zmq_fallback_config(
         return errors
 
     sw = cfg.get("signal_watchdog") or {}
-    if not isinstance(sw, dict) or not sw.get("enabled") or sw.get("reaction_mode") != "switch_to_fallback":
+    if not is_signal_watchdog_active(sw) or sw.get("reaction_mode") != "switch_to_fallback":
         return errors
 
     input_cfg = cfg.get("input_config") or {}

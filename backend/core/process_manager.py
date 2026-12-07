@@ -21,6 +21,16 @@ from utils.datetime_utils import format_utc_iso
 from core.alsa_manager import alsa_manager
 from core.watchdog_telemetry import SIGNAL_HEALTHY_RESET_SECONDS, WatchdogTelemetryTracker
 
+
+class ConfirmSwitchRequiredError(Exception):
+    """Raised when manual return to primary is requested while primary is in alarm."""
+
+    def __init__(self, tripped_sensors: Optional[List[str]] = None):
+        self.tripped_sensors = list(tripped_sensors or [])
+        super().__init__(
+            f"Primary input currently has active alarm(s): {', '.join(self.tripped_sensors) or 'anomaly'}"
+        )
+
 class ProcessManager:
     def __init__(self, db_session_factory):
         self.processes: Dict[int, asyncio.subprocess.Process] = {}
@@ -1119,6 +1129,11 @@ class ProcessManager:
         try:
             await self._release_failover_lease_if_active(process_id)
             self.signal_watchdog_states.pop(process_id, None)
+            try:
+                from core.zmq_controller import cleanup_zmq_socket
+            except ImportError:
+                from backend.core.zmq_controller import cleanup_zmq_socket
+            cleanup_zmq_socket(process_id)
             watchdog_task = self.watchdog_tasks.pop(process_id, None)
             if watchdog_task:
                 try:
@@ -4054,6 +4069,10 @@ class ProcessManager:
                 "alarm_since": None,
                 "tripped_sensors": [],
                 "active_backup_id": None,
+                "active_input_slot": "primary",
+                "switch_reason": "normal",
+                "last_switch_at": None,
+                "manual_primary_ack": False,
             }
         return self.signal_watchdog_states[process_id]
 
@@ -4070,17 +4089,113 @@ class ProcessManager:
                 "alarm_since": None,
                 "tripped_sensors": [],
                 "active_backup_id": None,
+                "active_input_slot": "primary",
+                "switch_reason": "normal",
+                "last_switch_at": None,
+                "manual_primary_ack": False,
             }
         return dict(st)
 
     def get_signal_watchdog_state_json(self, process_id: int) -> Dict[str, Any]:
         """Return a JSON-safe snapshot of live signal watchdog state with ISO UTC timestamps."""
         st = self.get_signal_watchdog_state(process_id)
-        for key in ("black_since", "recovering_since", "alarm_since"):
+        for key in ("black_since", "recovering_since", "alarm_since", "last_switch_at"):
             val = st.get(key)
             if isinstance(val, datetime):
                 st[key] = format_utc_iso(val)
         return st
+
+    async def switch_service_input(
+        self,
+        process_id: int,
+        target: str,
+        reason: str = "manual_override",
+        confirm_while_alarm: bool = False,
+        db_session=None,
+    ) -> Dict[str, Any]:
+        """
+        Atomically switch active FFmpeg input slot ('primary' | 'fallback') via ZMQ IPC.
+        State is mutated ONLY after FFmpeg confirms ZMQ command success.
+        """
+        if target not in ("primary", "fallback"):
+            raise ValueError(f"Invalid switch target '{target}'")
+
+        is_running = (process_id in self.processes) or (process_id in self.reattached_pids)
+        if not is_running:
+            raise RuntimeError(f"Service #{process_id} is not running")
+
+        def _load_service(sess):
+            from database.models import Service
+            svc_obj = sess.query(Service).get(process_id)
+            if not svc_obj:
+                raise ValueError(f"Service #{process_id} not found")
+            if getattr(svc_obj, "service_type", None) not in (None, "", "ffmpeg_stream"):
+                raise ValueError("Live input switching is only supported for ffmpeg_stream services")
+            cfg = copy.deepcopy(getattr(svc_obj, "config", None) or {})
+            if getattr(svc_obj, "input_config", None) and "input_config" not in cfg:
+                cfg["input_config"] = svc_obj.input_config
+            if getattr(svc_obj, "output_config", None) and "output_config" not in cfg:
+                cfg["output_config"] = svc_obj.output_config
+            return svc_obj, cfg
+
+        if db_session is not None:
+            svc_obj, cfg = _load_service(db_session)
+        else:
+            with self.db_session_factory() as temp_sess:
+                svc_obj, cfg = _load_service(temp_sess)
+
+        try:
+            from core.zmq_fallback import compute_effective_av_flags, is_zmq_fallback_enabled
+            from core.zmq_controller import ZmqFilterController
+        except ImportError:
+            from backend.core.zmq_fallback import compute_effective_av_flags, is_zmq_fallback_enabled
+            from backend.core.zmq_controller import ZmqFilterController
+
+        if not is_zmq_fallback_enabled(cfg):
+            raise ValueError("Service does not have seamless ZMQ input fallback active")
+
+        has_video, has_audio = compute_effective_av_flags(
+            cfg.get("input_config") or {},
+            cfg.get("output_config") or {},
+        )
+        st = self._get_or_init_signal_state(process_id)
+        in_alarm = st.get("state") in ("alarm", "recovering") or bool(st.get("tripped_sensors"))
+
+        if reason == "manual_override" and target == "primary" and in_alarm and not confirm_while_alarm:
+            raise ConfirmSwitchRequiredError(st.get("tripped_sensors") or [])
+
+        res = await asyncio.to_thread(
+            ZmqFilterController.switch_input,
+            process_id,
+            target,
+            has_video,
+            has_audio,
+        )
+
+        st["active_input_slot"] = target
+        st["last_switch_at"] = datetime.utcnow()
+        if reason == "manual_override":
+            if target == "fallback":
+                st["switch_reason"] = "manual_override"
+                st["manual_primary_ack"] = False
+            else:
+                st["switch_reason"] = "normal"
+                st["manual_primary_ack"] = bool(in_alarm)
+        elif reason == "watchdog_alarm":
+            st["switch_reason"] = "watchdog_alarm"
+            st["manual_primary_ack"] = False
+        else:
+            st["switch_reason"] = "normal"
+            st["manual_primary_ack"] = False
+
+        return {
+            "status": "switched",
+            "service_id": process_id,
+            "active_input_slot": st["active_input_slot"],
+            "switch_reason": st["switch_reason"],
+            "latency_ms": res.get("latency_ms"),
+            "signal_watchdog_state": self.get_signal_watchdog_state_json(process_id),
+        }
 
     def get_watchdog_telemetry(self, process_id: int) -> Dict[str, Any]:
         """Return persistent-across-restarts watchdog counters, flapping flag, and last trip metadata."""
@@ -4235,6 +4350,44 @@ class ProcessManager:
                                 lease_holder=f"failover:{process_id}",
                             )
                             st["active_backup_id"] = int(backup_id)
+                    elif (
+                        reaction_mode == "switch_to_fallback"
+                        and not st.get("manual_primary_ack")
+                        and st.get("active_input_slot", "primary") == "primary"
+                        and st.get("switch_reason", "normal") == "normal"
+                    ):
+                        try:
+                            from core.zmq_fallback import is_zmq_fallback_enabled
+                        except ImportError:
+                            from backend.core.zmq_fallback import is_zmq_fallback_enabled
+                        if is_zmq_fallback_enabled(cfg):
+                            try:
+                                await self.switch_service_input(
+                                    process_id,
+                                    "fallback",
+                                    reason="watchdog_alarm",
+                                    db_session=session,
+                                )
+                                try:
+                                    session.add(ServiceLog(
+                                        service_id=process_id,
+                                        level="INFO",
+                                        message=f"Signal Watchdog switched service {media_proc.name} to FALLBACK via ZMQ",
+                                    ))
+                                    session.commit()
+                                except Exception:
+                                    pass
+                            except Exception as sw_err:
+                                self.logger.error(f"ZMQ auto-failover failed for service {process_id}: {sw_err}")
+                                try:
+                                    session.add(ServiceLog(
+                                        service_id=process_id,
+                                        level="ERROR",
+                                        message=f"ZMQ auto-failover failed for service {media_proc.name}: {sw_err}",
+                                    ))
+                                    session.commit()
+                                except Exception:
+                                    pass
             elif reaction_mode == "restart_self":
                 allowed, _ = self.watchdog_telemetry.can_trigger_signal_restart(process_id)
                 if allowed:
@@ -4253,8 +4406,33 @@ class ProcessManager:
                     st["state"] = "normal"
                     st["recovering_since"] = None
                     st["alarm_since"] = None
+                    st["manual_primary_ack"] = False
                     self.watchdog_telemetry.mark_signal_healthy(process_id)
                     await self._release_failover_lease_if_active(process_id)
+                    if reaction_mode == "switch_to_fallback" and st.get("active_input_slot") == "fallback":
+                        if st.get("switch_reason") == "watchdog_alarm":
+                            try:
+                                await self.switch_service_input(
+                                    process_id,
+                                    "primary",
+                                    reason="normal",
+                                    db_session=session,
+                                )
+                                try:
+                                    session.add(ServiceLog(
+                                        service_id=process_id,
+                                        level="INFO",
+                                        message=f"Signal Watchdog failback returned service {media_proc.name} to PRIMARY via ZMQ",
+                                    ))
+                                    session.commit()
+                                except Exception:
+                                    pass
+                            except Exception as fb_err:
+                                self.logger.error(f"ZMQ auto-failback failed for service {process_id}: {fb_err}")
+                        elif st.get("switch_reason") == "manual_override":
+                            self.logger.info(
+                                f"Signal Watchdog recovered for service {process_id}, keeping FALLBACK because manual_override is active."
+                            )
                     try:
                         session.add(ServiceLog(
                             service_id=process_id,
@@ -4267,8 +4445,10 @@ class ProcessManager:
                     NotificationManager().notify_signal_recovery(
                         process_id, media_proc.name, reaction_mode, backup_name
                     )
-            elif prev_state == "normal" and start_time and (now - start_time).total_seconds() >= SIGNAL_HEALTHY_RESET_SECONDS:
-                self.watchdog_telemetry.mark_signal_healthy(process_id)
+            elif prev_state == "normal":
+                st["manual_primary_ack"] = False
+                if start_time and (now - start_time).total_seconds() >= SIGNAL_HEALTHY_RESET_SECONDS:
+                    self.watchdog_telemetry.mark_signal_healthy(process_id)
 
     def _handle_log_msg(self, process_id: int, msg: str, status_re):
         lower_msg = msg.lower()

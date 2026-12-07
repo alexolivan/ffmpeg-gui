@@ -20,13 +20,13 @@ from PIL import Image
 from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, Response
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, validator
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Tuple, Literal
 from database.db import init_db, get_db, SessionLocal
 from database.models import FfmpegBuild, SoftwareBuild, Service as MediaProcess, ServiceLog as ProcessLog, ScheduledTask, TaskExecution, TaskExecutionLog, Storage, PeerInboundKey, PeerRemoteNode, SystemSettings, AuditLog
 from core.audit_logger import audit_logger, calculate_dict_delta
 from core.peer_manager import peer_manager
 from core.peer_crypto import PeerCrypto
-from core.process_manager import ProcessManager
+from core.process_manager import ProcessManager, ConfirmSwitchRequiredError
 from core.preview_manager import PreviewManager
 from core.build_manager import BuildManager
 from core.sdk_manager import SdkManager
@@ -6175,14 +6175,15 @@ def _validate_signal_watchdog_config(
     if not isinstance(sw, dict):
         return
     reaction = sw.get("reaction_mode")
-    if reaction == "switch_to_fallback" and isinstance(full_cfg, dict) and sw.get("enabled"):
+    if reaction == "switch_to_fallback" and isinstance(full_cfg, dict):
         try:
-            from core.zmq_fallback import validate_zmq_fallback_config
+            from core.zmq_fallback import is_signal_watchdog_active, validate_zmq_fallback_config
         except ImportError:
-            from backend.core.zmq_fallback import validate_zmq_fallback_config
-        zmq_errors = validate_zmq_fallback_config(db, full_cfg, ffmpeg_bin=ffmpeg_bin)
-        if zmq_errors:
-            raise HTTPException(status_code=400, detail=zmq_errors[0])
+            from backend.core.zmq_fallback import is_signal_watchdog_active, validate_zmq_fallback_config
+        if is_signal_watchdog_active(sw):
+            zmq_errors = validate_zmq_fallback_config(db, full_cfg, ffmpeg_bin=ffmpeg_bin)
+            if zmq_errors:
+                raise HTTPException(status_code=400, detail=zmq_errors[0])
         return
     if reaction != "activate_backup":
         return
@@ -7336,6 +7337,11 @@ async def reload_process_endpoint(process_id: int, request: Request, db: Session
     return res
 
 
+class SwitchInputRequest(BaseModel):
+    target: Literal["primary", "fallback"]
+    confirm_while_alarm: bool = False
+
+
 @app.post("/processes/{process_id}/watchdog-reset")
 async def reset_process_watchdog_endpoint(process_id: int, request: Request, db: Session = Depends(get_db)):
     svc = db.query(MediaProcess).get(process_id)
@@ -7344,6 +7350,62 @@ async def reset_process_watchdog_endpoint(process_id: int, request: Request, db:
     telemetry = process_manager.reset_watchdog_telemetry(process_id)
     audit_service_action("SERVICE_WATCHDOG_RESET", process_id, request, db, details="Watchdog counters reset")
     return {"status": "reset", "process_id": process_id, "watchdog_telemetry": telemetry}
+
+
+async def _handle_switch_input(
+    service_id: int,
+    payload: SwitchInputRequest,
+    request: Request,
+    db: Session,
+):
+    svc = db.query(MediaProcess).get(service_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    try:
+        res = await process_manager.switch_service_input(
+            service_id,
+            payload.target,
+            reason="manual_override",
+            confirm_while_alarm=payload.confirm_while_alarm,
+            db_session=db,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except ConfirmSwitchRequiredError as err:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": str(err),
+                "requires_confirmation": True,
+                "tripped_sensors": err.tripped_sensors,
+            },
+        )
+    except FileNotFoundError as err:
+        raise HTTPException(status_code=502, detail=str(err))
+    except RuntimeError as err:
+        msg = str(err)
+        if "not running" in msg.lower():
+            raise HTTPException(status_code=409, detail=msg)
+        raise HTTPException(status_code=502, detail=msg)
+
+    audit_service_action(
+        "SERVICE_SWITCH_INPUT",
+        service_id,
+        request,
+        db,
+        details=f"Manual switch to {payload.target} (latency {res.get('latency_ms')} ms)",
+    )
+    return res
+
+
+@app.post("/processes/{process_id}/switch-input")
+async def switch_process_input_endpoint(
+    process_id: int,
+    payload: SwitchInputRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    return await _handle_switch_input(process_id, payload, request, db)
 
 
 def migrate_and_validate_profile(payload: dict, db: Session) -> dict:
@@ -8210,6 +8272,16 @@ async def reset_service_watchdog_endpoint(service_id: int, request: Request, db:
     telemetry = process_manager.reset_watchdog_telemetry(service_id)
     audit_service_action("SERVICE_WATCHDOG_RESET", service_id, request, db, details="Watchdog counters reset")
     return {"status": "reset", "watchdog_telemetry": telemetry}
+
+
+@app.post("/api/services/{service_id}/switch-input")
+async def switch_service_input_endpoint(
+    service_id: int,
+    payload: SwitchInputRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    return await _handle_switch_input(service_id, payload, request, db)
 
 
 @app.get("/api/services/{service_id}/logs")
