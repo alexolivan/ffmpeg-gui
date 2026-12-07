@@ -13,6 +13,7 @@ export interface PhysicalDeviceUsageEntry {
   ownerId: number | string;
   ownerName: string;
   isRunning: boolean;
+  isFallback?: boolean;
 }
 
 export type PhysicalDeviceUsageSeverity =
@@ -85,10 +86,14 @@ export interface ProcessOrTaskLike {
   service_type?: string | null;
   desktop_config?: DesktopConfigLike | null;
   input_config?: IoConfigLike | null;
+  fallback_input?: IoConfigLike | null;
+  signal_watchdog?: { enabled?: boolean; reaction_mode?: string; silence_enabled?: boolean; black_enabled?: boolean; freeze_enabled?: boolean } | null;
   output_config?: IoConfigLike | null;
   config?: {
     desktop_config?: DesktopConfigLike | null;
     input_config?: IoConfigLike | null;
+    fallback_input?: IoConfigLike | null;
+    signal_watchdog?: { enabled?: boolean; reaction_mode?: string; silence_enabled?: boolean; black_enabled?: boolean; freeze_enabled?: boolean } | null;
     output_config?: IoConfigLike | null;
     input1?: IoConfigLike | null;
     input2?: IoConfigLike | null;
@@ -245,16 +250,34 @@ export function evaluateDecklinkSdkCompatibility(
   };
 }
 
-function collectInputConfigs(item: ProcessOrTaskLike): IoConfigLike[] {
-  const results: IoConfigLike[] = [];
+function isZmqFallbackEnabledForUsage(item: ProcessOrTaskLike): boolean {
+  const sw = item.signal_watchdog ?? item.config?.signal_watchdog;
+  if (!sw || typeof sw !== 'object') return false;
+  if (sw.enabled === false) return false;
+  const swActive = Boolean(sw.silence_enabled || sw.black_enabled || sw.freeze_enabled || sw.enabled === true);
+  if (!swActive || sw.reaction_mode !== 'switch_to_fallback') return false;
+  const fb = item.fallback_input ?? item.config?.fallback_input;
+  return Boolean(fb && typeof fb === 'object' && fb.input1?.type);
+}
+
+function collectInputConfigs(item: ProcessOrTaskLike): Array<{ ioCfg: IoConfigLike; isFallback: boolean }> {
+  const results: Array<{ ioCfg: IoConfigLike; isFallback: boolean }> = [];
   const rootInput = item.input_config ?? item.config?.input_config;
   if (rootInput) {
-    results.push(rootInput);
-    if (rootInput.input1) results.push(rootInput.input1);
-    if (rootInput.input2) results.push(rootInput.input2);
+    results.push({ ioCfg: rootInput, isFallback: false });
+    if (rootInput.input1) results.push({ ioCfg: rootInput.input1, isFallback: false });
+    if (rootInput.input2) results.push({ ioCfg: rootInput.input2, isFallback: false });
   }
-  if (item.config?.input1) results.push(item.config.input1);
-  if (item.config?.input2) results.push(item.config.input2);
+  if (item.config?.input1) results.push({ ioCfg: item.config.input1, isFallback: false });
+  if (item.config?.input2) results.push({ ioCfg: item.config.input2, isFallback: false });
+
+  if (isZmqFallbackEnabledForUsage(item)) {
+    const fbInput = item.fallback_input ?? item.config?.fallback_input;
+    if (fbInput) {
+      if (fbInput.input1) results.push({ ioCfg: fbInput.input1, isFallback: true });
+      if (fbInput.input2) results.push({ ioCfg: fbInput.input2, isFallback: true });
+    }
+  }
   return results;
 }
 
@@ -266,7 +289,8 @@ function appendBindingIfSupported(
   ownerType: PhysicalOwnerType,
   ownerId: number | string,
   ownerName: string,
-  isRunning: boolean
+  isRunning: boolean,
+  isFallback: boolean = false
 ): void {
   if (!ioCfg || typeof ioCfg !== 'object') return;
   const rawType = String(ioCfg.type ?? '').trim().toLowerCase();
@@ -291,6 +315,7 @@ function appendBindingIfSupported(
     ownerId,
     ownerName,
     isRunning,
+    isFallback,
   });
 }
 
@@ -312,8 +337,8 @@ export function extractPhysicalDeviceBindings(
     const ownerName = String(svc.alias || svc.name || `Service #${svc.id}`);
     const isRunning = String(svc.status ?? '').toLowerCase() === 'running';
 
-    for (const inCfg of collectInputConfigs(svc)) {
-      appendBindingIfSupported(bindings, seenKeys, inCfg, 'input', 'service', svc.id, ownerName, isRunning);
+    for (const { ioCfg, isFallback } of collectInputConfigs(svc)) {
+      appendBindingIfSupported(bindings, seenKeys, ioCfg, 'input', 'service', svc.id, ownerName, isRunning, isFallback);
     }
     const outCfg = svc.output_config ?? svc.config?.output_config ?? svc.config?.output;
     appendBindingIfSupported(bindings, seenKeys, outCfg, 'output', 'service', svc.id, ownerName, isRunning);
@@ -344,8 +369,8 @@ export function extractPhysicalDeviceBindings(
     const ownerName = String(task.alias || task.name || `Task #${task.id}`);
     const isRunning = runningTaskIds.has(task.id) || runningTaskIds.has(String(task.id));
 
-    for (const inCfg of collectInputConfigs(task)) {
-      appendBindingIfSupported(bindings, seenKeys, inCfg, 'input', 'task', task.id, ownerName, isRunning);
+    for (const { ioCfg, isFallback } of collectInputConfigs(task)) {
+      appendBindingIfSupported(bindings, seenKeys, ioCfg, 'input', 'task', task.id, ownerName, isRunning, isFallback);
     }
     const outCfg = task.output_config ?? task.config?.output_config ?? task.config?.output;
     appendBindingIfSupported(bindings, seenKeys, outCfg, 'output', 'task', task.id, ownerName, isRunning);
@@ -509,7 +534,8 @@ export function formatPhysicalDeviceOptionSuffix(
     case 'running_same': {
       const first = evaluation.activeSame[0];
       const extra = evaluation.activeSame.length > 1 ? ` (+${evaluation.activeSame.length - 1})` : '';
-      return `${mapHint} · 🔴 [${t('physicalDeviceUsage.inUseBy', 'In use by {{owner}}', { owner: `${first.ownerName}${extra}` })}]`;
+      const ownerTag = first.isFallback ? `${first.ownerName} (Fallback)` : first.ownerName;
+      return `${mapHint} · 🔴 [${t('physicalDeviceUsage.inUseBy', 'In use by {{owner}}', { owner: `${ownerTag}${extra}` })}]`;
     }
     case 'running_opposite': {
       const first = evaluation.activeOpposite[0];
@@ -517,9 +543,10 @@ export function formatPhysicalDeviceOptionSuffix(
         first.direction === 'input'
           ? t('physicalDeviceUsage.directionInput', 'Input')
           : t('physicalDeviceUsage.directionOutput', 'Output');
+      const ownerTag = first.isFallback ? `${first.ownerName} (Fallback)` : first.ownerName;
       return `${mapHint} · 🟠 [${t('physicalDeviceUsage.activeOppositeBy', 'Active ({{direction}}) by {{owner}}', {
         direction: dirLabel,
-        owner: first.ownerName,
+        owner: ownerTag,
       })}]`;
     }
     case 'external_busy': {
@@ -534,8 +561,9 @@ export function formatPhysicalDeviceOptionSuffix(
     case 'assigned_stopped': {
       const first = evaluation.stoppedMatches[0];
       const extra = evaluation.stoppedMatches.length > 1 ? ` (+${evaluation.stoppedMatches.length - 1})` : '';
+      const ownerTag = first.isFallback ? `${first.ownerName} (Fallback)` : first.ownerName;
       return `${mapHint} · 🟡 [${t('physicalDeviceUsage.assignedStoppedBy', 'Assigned (stopped): {{owner}}', {
-        owner: `${first.ownerName}${extra}`,
+        owner: `${ownerTag}${extra}`,
       })}]`;
     }
   }

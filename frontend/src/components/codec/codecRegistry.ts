@@ -1007,6 +1007,11 @@ export interface SystemCapabilities {
     decoders: string[];
     encoders: string[];
   };
+  zmq?: {
+    pyzmq_available?: boolean;
+    system_ffmpeg_supported?: boolean;
+    effective_ffmpeg_supported?: boolean;
+  };
 }
 
 /**

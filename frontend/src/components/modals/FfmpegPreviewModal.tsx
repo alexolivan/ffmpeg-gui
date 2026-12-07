@@ -9,7 +9,10 @@ import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { canCreateTask, getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { formatDateTime24h } from '../../utils/dateTimeFormat';
-import { getWatchdogCounterSummary, type WatchdogTelemetry } from '../../types/watchdogTelemetry';
+import { getWatchdogCounterSummary, type SignalWatchdogState, type WatchdogTelemetry } from '../../types/watchdogTelemetry';
+import { formatInputDesc } from '../../utils/formatters';
+import { useIoDisplayContext } from '../../hooks/useIoDisplayContext';
+import { isZmqFallbackActive } from '../../utils/zmqFallback';
 
 interface FfmpegPreviewModalProps {
   selectedProcess: any;
@@ -45,9 +48,14 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
   permissions,
 }) => {
   const { t } = useTranslation();
+  const ioDisplayCtx = useIoDisplayContext();
   const processLogsContainerRef = useRef<HTMLDivElement | null>(null);
 
   const currentProcess = telemetry.find((p) => p.id === selectedProcess.id) || selectedProcess;
+  const inputCfg = currentProcess.config?.input_config || currentProcess.input_config || {};
+  const fbCfg = currentProcess.config?.fallback_input || currentProcess.fallback_input;
+  const swCfg = currentProcess.config?.signal_watchdog || currentProcess.signal_watchdog;
+  const zmqFallbackActive = isZmqFallbackActive(swCfg, fbCfg);
   const svcLevel = getServiceLevel(permissions, currentProcess);
   const canOperate = hasMinLevel(svcLevel, 'operate');
   const canManage = hasMinLevel(svcLevel, 'manage');
@@ -103,6 +111,12 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
   const [copyHlsSuccess, setCopyHlsSuccess] = useState(false);
   const [showDiagnosticLogs, setShowDiagnosticLogs] = useState<boolean>(false);
   const [resettingWatchdog, setResettingWatchdog] = useState<boolean>(false);
+  const [switchingInput, setSwitchingInput] = useState<boolean>(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [switchStateOverride, setSwitchStateOverride] = useState<{
+    processId: number;
+    state: SignalWatchdogState;
+  } | null>(null);
   const [wdResetOverride, setWdResetOverride] = useState<{
     processId: number;
     snapshotTotal: number;
@@ -126,6 +140,61 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
     wdSummary.totalTrips > 0 ||
     (currentProcess.signal_watchdog_state?.state &&
       currentProcess.signal_watchdog_state.state !== 'normal');
+
+  const rawSignalState: SignalWatchdogState | undefined = currentProcess.signal_watchdog_state;
+  const effectiveSignalState: SignalWatchdogState | undefined =
+    switchStateOverride &&
+    switchStateOverride.processId === currentProcess.id &&
+    (!rawSignalState?.last_switch_at || rawSignalState.last_switch_at === switchStateOverride.state.last_switch_at ||
+      new Date(switchStateOverride.state.last_switch_at || 0).getTime() >= new Date(rawSignalState.last_switch_at || 0).getTime())
+      ? switchStateOverride.state
+      : rawSignalState;
+
+  const activeInputSlot = isRunning ? (effectiveSignalState?.active_input_slot || 'primary') : 'primary';
+  const switchReason = effectiveSignalState?.switch_reason || 'normal';
+
+  const handleSwitchInput = async (target: 'primary' | 'fallback', confirmWhileAlarm = false) => {
+    if (!canOperate || !isRunning || switchingInput) return;
+    setSwitchingInput(true);
+    setSwitchError(null);
+    try {
+      const res = await fetch(`${API}/processes/${currentProcess.id}/switch-input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, confirm_while_alarm: confirmWhileAlarm }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && (data?.requires_confirmation || data?.detail?.requires_confirmation)) {
+        const msg = t(
+          'watchdog.confirmReturnDuringAlarm',
+          'Primary input sensors are still in alarm. Return to primary anyway?'
+        );
+        if (window.confirm(msg)) {
+          setSwitchingInput(false);
+          await handleSwitchInput(target, true);
+        }
+        return;
+      }
+      if (!res.ok) {
+        const errDetail =
+          (typeof data?.detail === 'string' ? data.detail : data?.detail?.message) ||
+          data?.message ||
+          `HTTP ${res.status}`;
+        setSwitchError(errDetail);
+        return;
+      }
+      if (data?.signal_watchdog_state) {
+        setSwitchStateOverride({
+          processId: currentProcess.id,
+          state: data.signal_watchdog_state,
+        });
+      }
+    } catch (err: any) {
+      setSwitchError(err?.message || t('common.networkError', 'Network error'));
+    } finally {
+      setSwitchingInput(false);
+    }
+  };
 
   const handleResetWatchdog = async () => {
     if (!canOperate || resettingWatchdog) return;
@@ -427,6 +496,118 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
               )}
             </div>
           )}
+
+          {zmqFallbackActive && fbCfg && (() => {
+            const onFallback = activeInputSlot === 'fallback';
+            const isManualOverride = onFallback && switchReason === 'manual_override';
+            const primarySensorAlarm = Boolean(effectiveSignalState?.state && effectiveSignalState.state !== 'normal');
+            const priLabel = formatInputDesc(inputCfg, ioDisplayCtx);
+            const fbLabel = formatInputDesc(fbCfg, ioDisplayCtx);
+
+            return (
+              <div className="mb-5 p-3.5 rounded-xl border border-[var(--glass-border)] bg-[var(--input-bg)] space-y-2.5">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[var(--text-primary)]">
+                      ⇄ {t('watchdog.liveSwitcherTitle', 'Continuity · Live Input Switch')}
+                    </span>
+                    {onFallback && isManualOverride && (
+                      <span className="text-[9px] font-bold px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-500 border border-cyan-500/30">
+                        {t('watchdog.fallbackManualBadge', 'FALLBACK (MANUAL)')}
+                      </span>
+                    )}
+                    {onFallback && !isManualOverride && (
+                      <span className="text-[9px] font-black px-2 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                        {t('watchdog.fallbackAutoBadge', 'FALLBACK (AUTO)')}
+                      </span>
+                    )}
+                  </div>
+
+                  {canOperate && (
+                    <button
+                      type="button"
+                      disabled={!isRunning || switchingInput}
+                      onClick={() => handleSwitchInput(onFallback ? 'primary' : 'fallback')}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wider border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                        onFallback
+                          ? 'bg-brand-lime/15 text-brand-lime border-brand-lime/35 hover:bg-brand-lime/25'
+                          : 'bg-cyan-500/15 text-cyan-500 border-cyan-500/35 hover:bg-cyan-500/25'
+                      }`}
+                    >
+                      {switchingInput
+                        ? t('watchdog.switchingInput', 'Switching...')
+                        : onFallback
+                        ? `↩ ${t('watchdog.returnToPrimary', 'Return to Primary')}`
+                        : `⇄ ${t('watchdog.forceFallback', 'Force Fallback')}`}
+                    </button>
+                  )}
+                </div>
+
+                {switchError && (
+                  <div className="p-2 rounded-lg bg-red-500/15 border border-red-500/30 text-[11px] text-red-400">
+                    {switchError}
+                  </div>
+                )}
+
+                {isManualOverride && (
+                  <div className="text-[11px] text-cyan-500">
+                    {t('watchdog.manualOverrideReminder', 'Manual fallback override active — automatic return to primary stays paused until you switch back manually.')}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs font-mono">
+                  <div className={`p-2.5 rounded-lg border transition-colors ${
+                    !onFallback
+                      ? 'bg-brand-lime/10 border-brand-lime/30'
+                      : 'bg-[var(--input-bg)] border-[var(--glass-border)] opacity-75'
+                  }`}>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                        {t('watchdog.primarySlotLabel', 'Primary')}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {primarySensorAlarm && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
+                            🚨 {(effectiveSignalState?.tripped_sensors || []).map(s => s.toUpperCase()).join('+') || 'ALARM'}
+                          </span>
+                        )}
+                        {!onFallback && isRunning && (
+                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-brand-lime/20 text-brand-lime">
+                            {t('watchdog.onAirPill', 'ON AIR')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="truncate text-[var(--text-primary)]" title={priLabel}>{priLabel}</div>
+                  </div>
+
+                  <div className={`p-2.5 rounded-lg border transition-colors ${
+                    onFallback
+                      ? isManualOverride
+                        ? 'bg-cyan-500/10 border-cyan-500/35'
+                        : 'bg-amber-500/10 border-amber-500/35'
+                      : 'bg-[var(--input-bg)] border-[var(--glass-border)] opacity-75'
+                  }`}>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                        {t('watchdog.fallbackSlotLabel', 'Fallback')}
+                      </span>
+                      {onFallback && isRunning && (
+                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded ${
+                          isManualOverride
+                            ? 'bg-cyan-500/20 text-cyan-500'
+                            : 'bg-amber-500/20 text-amber-500'
+                        }`}>
+                          {t('watchdog.onAirPill', 'ON AIR')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-[var(--text-primary)]" title={fbLabel}>{fbLabel}</div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {showPreview ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">

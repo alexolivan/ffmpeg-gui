@@ -26,6 +26,13 @@ import {
   resolveEffectiveFileContainer,
 } from '../utils/codecRecipeEvaluator';
 import { isValidWallclockSegmentDuration } from '../utils/mediaHelpers';
+import {
+  evaluateZmqFallbackEligibility,
+  getAllowedFallbackTypes,
+  getAllowedFallbackSecondaryAudioTypes,
+  isSignalWatchdogEnabled,
+  isZmqFallbackActive,
+} from '../utils/zmqFallback';
 
 const VIDEO_ALLOWED_TYPES = ['file', 'desktop', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'v4l2', 'lavfi_video', 'rtmp', 'hls'];
 const AUDIO_ALLOWED_TYPES = ['file', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'alsa', 'lavfi_audio', 'http_audio', 'rtmp', 'hls', 'pipewire'];
@@ -40,6 +47,11 @@ interface ProcessConfig {
 
   input1: InputSourceConfig;
   input2: InputSourceConfig;
+  fallback_input?: {
+    use_secondary_input: boolean;
+    input1: InputSourceConfig;
+    input2?: InputSourceConfig;
+  } | null;
 
   video_codec_id: string;
   video_codec_params: Record<string, string | number | boolean>;
@@ -367,6 +379,24 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
       errors.duration_end_time = t('tasks.invalidScheduleDateTime', 'Enter a valid target date (year 2024–2099) and 24-hour time.');
     }
 
+    if (!isTask && isSignalWatchdogEnabled(config.signal_watchdog) && config.signal_watchdog?.reaction_mode === 'switch_to_fallback') {
+      if (!zmqEligibility.eligible) {
+        errors.fallback = zmqEligibility.reason || t('watchdog.fallbackIneligible', 'Seamless ZMQ fallback is not compatible with the current configuration.');
+      } else if (!config.fallback_input?.input1?.type) {
+        errors.fallback = t('watchdog.fallbackRequired', 'Please configure a fallback input source.');
+      } else if (config.fallback_input.input1.type === 'file' && !String(config.fallback_input.input1.path || '').trim()) {
+        errors.fallback = t('watchdog.fallbackFilePathRequired', 'Fallback file path is required.');
+      } else if (config.fallback_input.use_secondary_input && config.fallback_input.input2?.type === 'file' && !String(config.fallback_input.input2.path || '').trim()) {
+        errors.fallback2 = t('watchdog.fallbackFilePathRequired', 'Fallback file path is required.');
+      } else if (zmqEligibility.silentStatus === 'blocked_by_silence') {
+        errors.fallback = t('watchdog.fallbackBlockedBySilence', 'Cannot save a silent fallback while the Silence Detection sensor is enabled.');
+      } else if (zmqEligibility.selfCollision) {
+        errors.fallback = t('watchdog.fallbackSelfCollision', 'Fallback cannot reuse the same physical input device as the primary source ({{device}}).', {
+          device: zmqEligibility.selfCollision,
+        });
+      }
+    }
+
     setLocalValidationErrors(errors);
     setLocalValidationWarnings(warnings);
     return Object.keys(errors).length === 0;
@@ -378,6 +408,7 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
   const getInitialState = (): ProcessConfig => {
     if (initialConfig) {
       const inputCfg = initialConfig.input_config || {};
+      const fbCfg = initialConfig.fallback_input ?? initialConfig.config?.fallback_input ?? null;
       const codecCfg = initialConfig.codec_config || {};
       const filterCfg = initialConfig.filter_config || {};
       const outputCfg = initialConfig.output_config || {};
@@ -394,6 +425,15 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
         use_secondary_input: !!inputCfg.use_secondary_input,
         input1: inputCfg.input1 || { type: 'srt', host: '', port: getNextAvailablePort(9000), mode: 'listener' },
         input2: inputCfg.input2 || { type: 'file', path: '' },
+        fallback_input: fbCfg && fbCfg.input1 ? {
+          use_secondary_input: !!fbCfg.use_secondary_input,
+          input1: fbCfg.input1,
+          input2: fbCfg.input2 || { type: 'pipewire' },
+        } : {
+          use_secondary_input: false,
+          input1: { type: 'file', path: '' },
+          input2: { type: 'pipewire' },
+        },
         video_codec_id: vCodecDef.id,
         video_codec_params: { ...getDefaultParams(vCodecDef), ...(codecCfg.video_params || {}) },
         audio_codec_id: aCodecDef.id,
@@ -519,6 +559,11 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
       use_secondary_input: false,
       input1: { type: 'srt', host: '', port: getNextAvailablePort(9000), mode: 'listener' },
       input2: { type: 'file', path: '' },
+      fallback_input: {
+        use_secondary_input: false,
+        input1: { type: 'file', path: '' },
+        input2: { type: 'pipewire' },
+      },
       video_codec_id: defaultVideoCodec.id,
       video_codec_params: getDefaultParams(defaultVideoCodec),
       audio_codec_id: defaultAudioCodec.id,
@@ -785,6 +830,18 @@ const hasNDICodecIncompatibility = isNDIOutput && (
         input1: config.input1,
         ...(config.use_secondary_input ? { input2: config.input2 } : {}),
       },
+      ...(!isTask ? {
+        fallback_input: (
+          config.fallback_input?.input1?.type &&
+          (config.fallback_input.input1.type !== 'file' || String(config.fallback_input.input1.path || '').trim() !== '')
+        ) ? {
+          use_secondary_input: Boolean(config.fallback_input.use_secondary_input && config.has_video && config.has_audio),
+          input1: config.fallback_input.input1,
+          ...(config.fallback_input.use_secondary_input && config.has_video && config.has_audio && config.fallback_input.input2
+            ? { input2: config.fallback_input.input2 }
+            : {}),
+        } : null,
+      } : {}),
       codec_config: {
         ...(config.has_video ? {
           vcodec: config.video_codec_id,
@@ -1368,10 +1425,58 @@ const hasNDICodecIncompatibility = isNDIOutput && (
     });
   }, []);
 
+  const zmqEligibility = useMemo(() => evaluateZmqFallbackEligibility({
+    input1: config.input1,
+    input2: config.input2,
+    useSecondaryInput: config.use_secondary_input,
+    output: config.output,
+    filters: config.filters,
+    hasVideo: config.has_video,
+    hasAudio: config.has_audio,
+    videoCodecId: config.video_codec_id,
+    audioCodecId: config.audio_codec_id,
+    signalWatchdog: config.signal_watchdog,
+    fallbackInput: config.fallback_input,
+    selectedBuild: activeBuild,
+    systemCapabilities,
+    isTask,
+    t,
+  }), [
+    config.input1,
+    config.input2,
+    config.use_secondary_input,
+    config.output,
+    config.filters,
+    config.has_video,
+    config.has_audio,
+    config.video_codec_id,
+    config.audio_codec_id,
+    config.signal_watchdog,
+    config.fallback_input,
+    activeBuild,
+    systemCapabilities,
+    isTask,
+    t,
+  ]);
+
+  const hasConfiguredFallback = Boolean(
+    config.fallback_input?.input1?.type &&
+    (config.fallback_input.input1.type !== 'file' || String(config.fallback_input.input1.path || '').trim() !== '')
+  );
+
+  const showFallbackTab = !isTask && config.signal_watchdog?.reaction_mode === 'switch_to_fallback';
+
+  useEffect(() => {
+    if (!showFallbackTab && activeSection === 'fallback') {
+      setActiveSection('inputs');
+    }
+  }, [showFallbackTab, activeSection]);
+
   const sections = [
     { id: 'system', label: t('form.sections.general', 'General'), icon: <ShieldIcon size={14} /> },
     ...(!isTask ? [{ id: 'watchdog', label: t('form.sections.watchdog', 'Watchdog'), icon: <ShieldIcon size={14} /> }] : []),
     { id: 'inputs', label: t('form.sections.input', 'Input'), icon: <SourceIcon size={14} /> },
+    ...(showFallbackTab ? [{ id: 'fallback', label: t('form.sections.fallback', 'Fallback'), icon: <SourceIcon size={14} /> }] : []),
     { id: 'output', label: t('form.sections.output', 'Output'), icon: <DestinationIcon size={14} /> },
     { id: 'encoding', label: t('form.sections.codecs', 'Codecs'), icon: <GearIcon size={14} /> },
     { id: 'filters', label: t('form.sections.filters', 'Filters'), icon: <KnobsIcon size={14} /> },
@@ -1896,6 +2001,134 @@ const hasNDICodecIncompatibility = isNDIOutput && (
           </div>
         )}
 
+        {/* ═══ FALLBACK INPUT SECTION ═══ */}
+        {showFallbackTab && activeSection === 'fallback' && (
+          <div className="space-y-4 animate-in fade-in duration-300">
+            {zmqEligibility.targetFormatLabel && config.has_video && (
+              <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-[var(--text-primary)] flex items-center justify-between gap-2">
+                <span>
+                  {t('watchdog.fallbackFormatAlignment', 'Fallback stream will be automatically aligned to the primary pipeline geometry:')}
+                </span>
+                <span className="font-mono font-bold text-cyan-400 shrink-0">
+                  {zmqEligibility.targetFormatLabel}
+                </span>
+              </div>
+            )}
+
+            {config.signal_watchdog?.enabled === false && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-[var(--text-primary)]">
+                {t('watchdog.signalPausedNotice', 'Signal Watchdog is temporarily paused. Sensor settings and any configured fallback input remain preserved in JSON, while FFmpeg runs without detection or fallback resource overhead.')}
+              </div>
+            )}
+
+            {zmqEligibility.silentStatus === 'blocked_by_silence' && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-400">
+                {t('watchdog.fallbackBlockedBySilence', 'Cannot save a silent fallback while the Silence Detection sensor is enabled.')}
+              </div>
+            )}
+
+            {zmqEligibility.silentStatus === 'info_muted' && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-[var(--text-primary)]">
+                {t('watchdog.fallbackInfoMuted', 'Selected fallback provides no audio track. Since Silence Detection is off, FFmpeg will inject a silent track (anullsrc) automatically to maintain A+V continuity.')}
+              </div>
+            )}
+
+            {zmqEligibility.selfCollision && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-400">
+                {t('watchdog.fallbackSelfCollision', 'Fallback cannot reuse the same physical input device as the primary source ({{device}}).', {
+                  device: zmqEligibility.selfCollision,
+                })}
+              </div>
+            )}
+
+            <div className="glass-card p-4 !rounded-2xl">
+              <InputSourcePanel
+                label={t('watchdog.fallbackInput1Label', 'Fallback Source (Emergency Continuity)')}
+                accentColor="#22d3ee"
+                config={config.fallback_input?.input1 || { type: 'file', path: '' }}
+                allowedTypes={getAllowedFallbackTypes(config.has_video, config.has_audio)}
+                onChange={(nextIn1) =>
+                  setConfig(prev => ({
+                    ...prev,
+                    fallback_input: {
+                      use_secondary_input: prev.fallback_input?.use_secondary_input ?? false,
+                      input1: nextIn1,
+                      input2: prev.fallback_input?.input2 || { type: 'pipewire' },
+                    },
+                  }))
+                }
+                systemCapabilities={systemCapabilities}
+                ffmpegBuildId={config.ffmpeg_build_id}
+                selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                selectedBuildHasDecklink={selectedBuildHasDecklink}
+                idPrefix="fallback_input1"
+                storages={storages}
+                currentProcessId={initialConfig?.id}
+                isTask={isTask}
+                scheduleType={config.schedule_type}
+                scheduleCron={config.schedule_cron}
+              />
+            </div>
+
+            {config.has_video && config.has_audio && (
+              <div className="flex items-center gap-3 px-2">
+                <label htmlFor="process-fallback-use-secondary" className="flex items-center gap-3 cursor-pointer group">
+                  <input
+                    type="checkbox"
+                    id="process-fallback-use-secondary"
+                    checked={Boolean(config.fallback_input?.use_secondary_input)}
+                    onChange={e =>
+                      setConfig(prev => ({
+                        ...prev,
+                        fallback_input: {
+                          use_secondary_input: e.target.checked,
+                          input1: prev.fallback_input?.input1 || { type: 'file', path: '' },
+                          input2: prev.fallback_input?.input2 || { type: 'pipewire' },
+                        },
+                      }))
+                    }
+                    className="w-4 h-4 accent-cyan-400"
+                  />
+                  <span className="text-xs font-bold uppercase tracking-wider text-text-secondary group-hover:text-[var(--text-primary)] transition-colors">
+                    {t('watchdog.fallbackUseSecondaryAudio', 'Use separate audio source for Fallback (e.g. still image + PipeWire audio)')}
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {config.has_video && config.has_audio && config.fallback_input?.use_secondary_input && (
+              <div className="glass-card p-4 !rounded-2xl animate-in fade-in slide-in-from-top-2 duration-300">
+                <InputSourcePanel
+                  label={t('watchdog.fallbackInput2Label', 'Fallback Secondary Audio Source')}
+                  accentColor="#60a5fa"
+                  config={config.fallback_input?.input2 || { type: 'pipewire' }}
+                  allowedTypes={getAllowedFallbackSecondaryAudioTypes()}
+                  onChange={(nextIn2) =>
+                    setConfig(prev => ({
+                      ...prev,
+                      fallback_input: {
+                        use_secondary_input: true,
+                        input1: prev.fallback_input?.input1 || { type: 'file', path: '' },
+                        input2: nextIn2,
+                      },
+                    }))
+                  }
+                  systemCapabilities={systemCapabilities}
+                  ffmpegBuildId={config.ffmpeg_build_id}
+                  selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                  selectedBuildHasDecklink={selectedBuildHasDecklink}
+                  idPrefix="fallback_input2"
+                  storages={storages}
+                  currentProcessId={initialConfig?.id}
+                  isTask={isTask}
+                  scheduleType={config.schedule_type}
+                  scheduleCron={config.schedule_cron}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
         {/* ═══ ENCODING SECTION ═══ */}
         {activeSection === 'encoding' && (
           <div className="space-y-4 animate-in fade-in duration-300">
@@ -2016,6 +2249,15 @@ const hasNDICodecIncompatibility = isNDIOutput && (
               isHardwareVideoCodec={['h264_vaapi', 'hevc_vaapi', 'h264_nvenc', 'hevc_nvenc', 'h264_qsv', 'hevc_qsv'].includes(config.video_codec_id)}
               availableServices={existingConfigs.filter((x: any) => !x.is_task)}
               currentProcessId={initialConfig?.id ?? null}
+              zmqEligibility={zmqEligibility}
+              hasConfiguredFallback={hasConfiguredFallback}
+              onOpenFallbackTab={() => setActiveSection('fallback')}
+              onClearFallback={() =>
+                setConfig(prev => ({
+                  ...prev,
+                  fallback_input: { use_secondary_input: false, input1: { type: 'file', path: '' }, input2: { type: 'pipewire' } },
+                }))
+              }
             />
           </div>
         )}
@@ -2040,6 +2282,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 filters={config.filters}
                 hasVideo={config.has_video}
                 hasAudio={config.has_audio}
+                hasZmqFallback={!isTask && isZmqFallbackActive(config.signal_watchdog, config.fallback_input)}
               />
             )}
 

@@ -25,6 +25,7 @@ import {
   type SignalWatchdogState,
   type WatchdogTelemetry,
 } from '../../types/watchdogTelemetry';
+import { isZmqFallbackActive } from '../../utils/zmqFallback';
 
 export interface ServiceItem {
   id: number;
@@ -201,6 +202,12 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
   const hasFps = Boolean(isVideo && fps && fps !== '0' && fps !== 'N/A');
 
   const inputCfg = service.input_config || service.config?.input_config;
+  const fallbackCfg = (service as any).fallback_input || service.config?.fallback_input;
+  const signalWatchdogCfg = (service as any).signal_watchdog || service.config?.signal_watchdog;
+  const zmqFallbackActive = isZmqFallbackActive(signalWatchdogCfg, fallbackCfg);
+  const activeInputSlot = isRunning ? (effectiveSignalState?.active_input_slot || 'primary') : 'primary';
+  const isManualFallback = zmqFallbackActive && activeInputSlot === 'fallback' && effectiveSignalState?.switch_reason === 'manual_override';
+  const isAutoFallback = zmqFallbackActive && activeInputSlot === 'fallback' && effectiveSignalState?.switch_reason !== 'manual_override';
   const outputCfg = service.output_config || service.config?.output_config;
 
   return (
@@ -393,15 +400,46 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
                 : ''}
             </span>
           )}
+
+          {isAutoFallback && (
+            <span
+              className="text-[9px] bg-amber-500/15 text-amber-500 border border-amber-500/30 px-2 py-0.5 rounded font-black flex items-center gap-1"
+              title={t('watchdog.fallbackAutoTooltip', 'Automatic ZMQ failover active due to primary signal alarm')}
+            >
+              ⇄ {t('watchdog.fallbackAutoBadge', 'FALLBACK (AUTO)')}
+            </span>
+          )}
+
+          {isManualFallback && (
+            <span
+              className="text-[9px] bg-cyan-500/15 text-cyan-500 border border-cyan-500/30 px-2 py-0.5 rounded font-bold flex items-center gap-1"
+              title={t('watchdog.fallbackManualTooltip', 'Manual fallback override active — auto-recovery to primary is paused until returned manually')}
+            >
+              ⇄ {t('watchdog.fallbackManualBadge', 'FALLBACK (MANUAL)')}
+            </span>
+          )}
         </div>
 
         {/* I/O Description Details */}
         <div className="text-xs text-[var(--text-secondary)] space-y-0.5 font-mono truncate">
           {inputCfg && (() => {
             const inLabel = formatInputDesc(inputCfg, ioDisplayCtx);
+            const dimmed = zmqFallbackActive && activeInputSlot === 'fallback';
             return (
-              <p className="truncate" title={inLabel}>
+              <p className={`truncate ${dimmed ? 'opacity-55' : ''}`} title={inLabel}>
                 In: <code className="text-[var(--text-primary)]">{inLabel}</code>
+              </p>
+            );
+          })()}
+          {zmqFallbackActive && fallbackCfg && (() => {
+            const fbLabel = formatInputDesc(fallbackCfg, ioDisplayCtx);
+            const onFb = activeInputSlot === 'fallback';
+            return (
+              <p className={`truncate ${onFb ? 'font-semibold' : 'opacity-75'}`} title={fbLabel}>
+                Fb:{' '}
+                <code className={isManualFallback ? 'text-cyan-500' : isAutoFallback ? 'text-amber-500' : 'text-[var(--text-primary)]'}>
+                  {fbLabel}
+                </code>
               </p>
             );
           })()}

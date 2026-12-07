@@ -16,6 +16,11 @@ import {
   type DecklinkDeviceCapability,
   type ProcessOrTaskLike,
 } from '../physicalDeviceUsage';
+import {
+  detectFallbackSelfCollision,
+  evaluateZmqFallbackEligibility,
+  isZmqFallbackActive,
+} from '../zmqFallback';
 
 const mockT = ((key: string, defaultOrOpts?: string | Record<string, unknown>, opts?: Record<string, unknown>) => {
   const defaultVal = typeof defaultOrOpts === 'string' ? defaultOrOpts : key;
@@ -439,5 +444,89 @@ describe('physicalDeviceUsage helpers', () => {
     const cap = findAlsaDeviceCapability('hw:ASI5810,0,1', cards);
     expect(cap?.device).toBe('hw:2,0,1');
     expect(cap?.card_index).toBe(2);
+  });
+
+  it('tracks active ZMQ fallback devices as occupied with (Fallback) suffix and leaves disabled watchdog fallback inert', () => {
+    const activeService: ProcessOrTaskLike = {
+      id: 10,
+      name: 'Live Studio 1',
+      status: 'running',
+      input_config: { input1: { type: 'decklink', device: 'DeckLink SDI 4K (1)' } },
+      signal_watchdog: { enabled: true, black_enabled: true, reaction_mode: 'switch_to_fallback' },
+      fallback_input: { input1: { type: 'v4l2', device: '/dev/video4' } },
+    };
+    const disabledService: ProcessOrTaskLike = {
+      id: 11,
+      name: 'Live Studio 2',
+      status: 'running',
+      input_config: { input1: { type: 'decklink', device: 'DeckLink SDI 4K (2)' } },
+      signal_watchdog: { enabled: false, black_enabled: true, reaction_mode: 'switch_to_fallback' },
+      fallback_input: { input1: { type: 'v4l2', device: '/dev/video6' } },
+    };
+
+    const bindings = extractPhysicalDeviceBindings([activeService, disabledService], [], new Set());
+    const activeFbBinding = bindings.find(b => b.kind === 'v4l2' && b.normalizedDevice === '/dev/video4');
+    expect(activeFbBinding).toBeDefined();
+    expect(activeFbBinding?.isFallback).toBe(true);
+    expect(bindings.some(b => b.normalizedDevice === '/dev/video6')).toBe(false);
+    expect(isZmqFallbackActive(disabledService.signal_watchdog, disabledService.fallback_input)).toBe(false);
+
+    const evaluation = evaluatePhysicalDeviceUsage(bindings, 'v4l2', '/dev/video4', 'input', 99, false);
+    const suffix = formatPhysicalDeviceOptionSuffix(evaluation, mockT);
+    expect(suffix).toContain('Fallback');
+  });
+
+  it('evaluates ZMQ fallback eligibility rules (Caso 1 silent blocking/info, Caso 2 auto format, and self-collision)', () => {
+    expect(
+      detectFallbackSelfCollision(
+        { input1: { type: 'decklink', device: 'DeckLink Quad (1)' } },
+        { input1: { type: 'decklink', device: 'DeckLink Quad (1)' } }
+      )
+    ).toBe('decklink:decklink quad (1)');
+
+    const autoFormatRes = evaluateZmqFallbackEligibility({
+      input1: { type: 'decklink', device: 'DeckLink Quad (1)', format_code: 'unset' },
+      output: { type: 'srt', url: 'srt://127.0.0.1:9000' },
+      filters: {},
+      hasVideo: true,
+      hasAudio: true,
+      videoCodecId: 'libx264',
+      audioCodecId: 'aac',
+      signalWatchdog: { enabled: true, black_enabled: true },
+      fallbackInput: { input1: { type: 'file', path: '/media/loop.mp4' } },
+      t: mockT,
+    });
+    expect(autoFormatRes.eligible).toBe(false);
+    expect(autoFormatRes.reason).toContain('automatic detection');
+
+    const silenceBlockedRes = evaluateZmqFallbackEligibility({
+      input1: { type: 'decklink', device: 'DeckLink Quad (1)', format_code: 'Hp25' },
+      output: { type: 'srt', url: 'srt://127.0.0.1:9000' },
+      filters: {},
+      hasVideo: true,
+      hasAudio: true,
+      videoCodecId: 'libx264',
+      audioCodecId: 'aac',
+      signalWatchdog: { enabled: true, silence_enabled: true, black_enabled: true },
+      fallbackInput: { input1: { type: 'file', path: '/media/still.png' } },
+      t: mockT,
+    });
+    expect(silenceBlockedRes.eligible).toBe(true);
+    expect(silenceBlockedRes.silentStatus).toBe('blocked_by_silence');
+
+    const infoMutedRes = evaluateZmqFallbackEligibility({
+      input1: { type: 'decklink', device: 'DeckLink Quad (1)', format_code: 'Hp25' },
+      output: { type: 'srt', url: 'srt://127.0.0.1:9000' },
+      filters: {},
+      hasVideo: true,
+      hasAudio: true,
+      videoCodecId: 'libx264',
+      audioCodecId: 'aac',
+      signalWatchdog: { enabled: true, silence_enabled: false, black_enabled: true },
+      fallbackInput: { input1: { type: 'file', path: '/media/still.png' } },
+      t: mockT,
+    });
+    expect(infoMutedRes.eligible).toBe(true);
+    expect(infoMutedRes.silentStatus).toBe('info_muted');
   });
 });

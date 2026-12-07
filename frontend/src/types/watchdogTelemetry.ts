@@ -26,7 +26,14 @@ export interface WatchdogTelemetry {
 
 export interface SignalWatchdogState {
   state?: string;
+  silence?: boolean;
+  black?: boolean;
+  freeze?: boolean;
   tripped_sensors?: string[];
+  active_input_slot?: 'primary' | 'fallback';
+  switch_reason?: 'normal' | 'watchdog_alarm' | 'manual_override';
+  last_switch_at?: string | null;
+  manual_primary_ack?: boolean;
   [key: string]: unknown;
 }
 

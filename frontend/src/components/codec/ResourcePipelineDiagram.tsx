@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 
 export interface FiltersConfig {
   scale?: string;
@@ -47,9 +48,11 @@ interface ResourcePipelineDiagramProps {
   filters?: FiltersConfig;
   hasVideo?: boolean;
   hasAudio?: boolean;
+  hasZmqFallback?: boolean;
 }
 
 export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>((props) => {
+  const { t } = useTranslation();
   const {
     hwaccel,
     isVram,
@@ -61,6 +64,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
     filters,
     hasVideo = false,
     hasAudio = false,
+    hasZmqFallback = false,
   } = props;
 
   // 1. Raw/Compressed detection for input/output
@@ -73,7 +77,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
   const isEncodeGPU = !isRawOutput && isHwEncoder;
 
   // 3. Calculate filter locations
-  const hasForcedCpuFilters = Boolean(forcedCpuFilters || (filters?.overlays && filters.overlays.length > 0));
+  const hasForcedCpuFilters = Boolean(forcedCpuFilters || hasZmqFallback || (filters?.overlays && filters.overlays.length > 0));
   const hasGpuFilters = !!(hasVideo && isDecodeGPU && isVram && (filters?.scale || filters?.deinterlace || filters?.framerate) && !hasForcedCpuFilters);
   const hasCpuFilters = !!(hasVideo && (!isVram || hasForcedCpuFilters || !isDecodeGPU));
   
@@ -297,13 +301,20 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
       className={`p-2.5 rounded-xl border bg-[var(--input-bg)] border-[var(--glass-border)] flex flex-col gap-2 transition-all duration-300 ${pathColorClass} mb-2.5`}
       data-gpu-filters={hasGpuFilters}
     >
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-[9px] uppercase font-black tracking-widest text-text-secondary">
-          Active Transcode Pipeline
+          {t('pipeline.activeTranscodePipeline', 'Active Transcode Pipeline')}
         </span>
-        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase tracking-wider ${badgeColorClass}`}>
-          {pathType}
-        </span>
+        <div className="flex items-center gap-1.5">
+          {hasZmqFallback && (
+            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase tracking-wider bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+              {t('pipeline.zmqSwitchBadge', '2 inputs · ZMQ Switch')}
+            </span>
+          )}
+          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase tracking-wider ${badgeColorClass}`}>
+            {pathType}
+          </span>
+        </div>
       </div>
 
       <div className="relative w-full overflow-hidden rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] py-2">
