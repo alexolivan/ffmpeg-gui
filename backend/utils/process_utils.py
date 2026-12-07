@@ -138,6 +138,16 @@ def prepare_process_file_permissions(process_id: int = None, execution_id: int =
             f"/tmp/ffmpeg_progress_{process_id}s.log",
             f"/tmp/ffmpeg-gui-previews/preview_{process_id}.jpg",
         ])
+        for sock_path in (
+            f"/dev/shm/ffmpeg_gui_zmq_{process_id}.sock",
+            f"/tmp/ffmpeg_gui_zmq_{process_id}.sock",
+        ):
+            try:
+                if os.path.lexists(sock_path):
+                    os.remove(sock_path)
+            except Exception as err:
+                if logger:
+                    logger.warning(f"Could not remove stale ZMQ socket {sock_path}: {err}")
     if execution_id is not None:
         target_files.extend([
             f"/dev/shm/ffmpeg_progress_{execution_id}t.log",

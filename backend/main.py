@@ -3451,6 +3451,15 @@ def get_system_capabilities():
         nvenc_caps["encoders"] = nv_encs
         nvenc_caps["decoders"] = nv_decs
 
+    # ZMQ live input fallback capabilities
+    try:
+        from core.zmq_controller import is_pyzmq_available, probe_ffmpeg_zmq_support
+    except ImportError:
+        from backend.core.zmq_controller import is_pyzmq_available, probe_ffmpeg_zmq_support
+    sys_ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    sys_zmq_probe = probe_ffmpeg_zmq_support(sys_ffmpeg_bin)
+    eff_zmq_probe = probe_ffmpeg_zmq_support(ffmpeg_bin) if ffmpeg_exists else sys_zmq_probe
+
     return {
         "vaapi": {
             "available": vaapi_available,
@@ -3500,6 +3509,11 @@ def get_system_capabilities():
             "filters": supported_filters,
             "encoders": supported_encoders,
             "decoders": supported_decoders
+        },
+        "zmq": {
+            "pyzmq_available": is_pyzmq_available(),
+            "system_ffmpeg_supported": bool(sys_zmq_probe.get("supported")),
+            "effective_ffmpeg_supported": bool(eff_zmq_probe.get("supported")),
         }
     }
 
@@ -8568,6 +8582,19 @@ def _serialize_build(build: FfmpegBuild, scheduled_forge_tasks: Optional[dict[in
 
     prev_rev = getattr(build, "previous_revision", None)
     can_rollback = is_revision_path_valid(prev_rev)
+    supports_zmq = False
+    if stype in ("", "ffmpeg") and build.status == "ready":
+        try:
+            from core.zmq_controller import probe_ffmpeg_zmq_support
+        except ImportError:
+            from backend.core.zmq_controller import probe_ffmpeg_zmq_support
+        cand_bin = (
+            getattr(build, "binary_path", None)
+            or getattr(build, "ffmpeg_binary", None)
+            or getattr(build, "system_path", None)
+        )
+        if cand_bin:
+            supports_zmq = bool(probe_ffmpeg_zmq_support(cand_bin).get("supported"))
     rollback_info = None
     if can_rollback:
         prev_snap = prev_rev.get("snapshot") or build_recipe_snapshot(
@@ -8623,6 +8650,7 @@ def _serialize_build(build: FfmpegBuild, scheduled_forge_tasks: Optional[dict[in
         "rollback_info": rollback_info,
         "last_compile_error": getattr(build, "last_compile_error", None),
         "scheduled_build": (scheduled_forge_tasks or {}).get(build.id),
+        "supports_zmq": supports_zmq,
     }
 
 
