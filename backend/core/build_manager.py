@@ -161,7 +161,8 @@ class BuildManager:
             "libharfbuzz": {"pkg": "harfbuzz", "type": "optional", "description": "Motor de formateo y modelado de texto (libharfbuzz-dev, requerido por drawtext en FFmpeg 6.1+)", "engines": ["ffmpeg"]},
             "libfontconfig": {"pkg": "fontconfig", "type": "optional", "description": "Gestión y selección de fuentes del sistema (libfontconfig1-dev)", "engines": ["ffmpeg"]},
             "libfribidi": {"pkg": "fribidi", "type": "optional", "description": "Biblioteca para algoritmos bidireccionales de texto (libfribidi-dev)", "engines": ["ffmpeg"]},
-            "libfdk_aac": {"pkg": "fdk-aac", "type": "optional", "description": "Biblioteca Fraunhofer FDK AAC para HE-AAC v1/v2 (libfdk-aac-dev)", "engines": ["ffmpeg"]}
+            "libfdk_aac": {"pkg": "fdk-aac", "type": "optional", "description": "Biblioteca Fraunhofer FDK AAC para HE-AAC v1/v2 (libfdk-aac-dev)", "engines": ["ffmpeg"]},
+            "libzmq": {"pkg": "libzmq", "type": "optional", "description": "Biblioteca ZeroMQ para conmutación dinámica de filtros en vivo (libzmq3-dev)", "engines": ["ffmpeg"]}
         }
 
         has_pkg_config = results.get("pkg-config", {}).get("installed", False) or (shutil.which("pkg-config") is not None)
@@ -218,6 +219,11 @@ class BuildManager:
                         break
             elif not installed and name == "librhash":
                 for h_path in ["/usr/include/rhash.h", "/usr/local/include/rhash.h"]:
+                    if os.path.exists(h_path):
+                        installed = True
+                        break
+            elif not installed and name == "libzmq":
+                for h_path in ["/usr/include/zmq.h", "/usr/local/include/zmq.h"]:
                     if os.path.exists(h_path):
                         installed = True
                         break
