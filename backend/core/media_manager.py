@@ -329,7 +329,8 @@ def find_asset_references(
     refs: List[Dict[str, Any]] = []
     for svc in db.query(Service).all():
         cfg = svc.config or {}
-        matched = any(_matches_node(n) for n in _extract_input_nodes(cfg.get("input_config")))
+        nodes_to_check = _extract_input_nodes(cfg.get("input_config")) + _extract_input_nodes(cfg.get("fallback_input"))
+        matched = any(_matches_node(n) for n in nodes_to_check)
         if not matched:
             overlays = (cfg.get("filter_config") or {}).get("overlays") or []
             matched = any(_matches_node(ov) for ov in overlays if isinstance(ov, dict) and ov.get("type") == "image")
@@ -1010,10 +1011,11 @@ def validate_and_sync_media_io_config(
     input_cfg: Optional[dict],
     output_cfg: Optional[dict],
     filter_cfg: Optional[dict],
+    fallback_cfg: Optional[dict] = None,
 ) -> None:
     """Sync managed media_asset_id / media_folder_id references and enforce CloudHub path confinement."""
-    # 1. Input nodes
-    for node in _extract_input_nodes(input_cfg):
+    # 1. Input nodes (primary + optional fallback)
+    for node in _extract_input_nodes(input_cfg) + _extract_input_nodes(fallback_cfg):
         if not isinstance(node, dict) or node.get("type") != "file":
             continue
         asset_id = node.get("media_asset_id")

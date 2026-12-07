@@ -542,6 +542,22 @@ class DecklinkManager:
                 if c_type == "decklink" or c_fmt == "decklink":
                     _add("input", candidate.get("device") or candidate.get("path") or candidate.get("url"))
 
+        try:
+            from core.zmq_fallback import is_zmq_fallback_enabled
+        except ImportError:
+            from backend.core.zmq_fallback import is_zmq_fallback_enabled
+
+        if is_zmq_fallback_enabled(cfg):
+            fb_cfg = cfg.get("fallback_input") or {}
+            if isinstance(fb_cfg, dict):
+                for candidate in (fb_cfg, fb_cfg.get("input1"), fb_cfg.get("input2")):
+                    if not isinstance(candidate, dict):
+                        continue
+                    c_type = str(candidate.get("type") or "").strip().lower()
+                    c_fmt = str(candidate.get("format") or "").strip().lower()
+                    if c_type == "decklink" or c_fmt == "decklink":
+                        _add("input", candidate.get("device") or candidate.get("path") or candidate.get("url"))
+
         in_url = str(cfg.get("input_url") or "").strip()
         if in_url.lower().startswith("decklink:"):
             _add("input", in_url.split(":", 1)[1])

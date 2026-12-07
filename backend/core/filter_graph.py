@@ -8,6 +8,100 @@ class FilterGraphBuilder:
         return val.replace('\\', '\\\\').replace(':', '\\:').replace("'", "'\\\\''")
 
     @classmethod
+    def build_video_detectors(cls, signal_watchdog: dict = None, vcodec: str = None) -> list[str]:
+        """Build pre-switch in-band video anomaly detectors (blackdetect with metadata print + freezedetect)."""
+        sw = signal_watchdog if isinstance(signal_watchdog, dict) else {}
+        if vcodec == 'copy':
+            return []
+        detector_filters = []
+        if bool(sw.get('black_enabled')):
+            b_dur = sw.get('black_duration', 5)
+            b_pic = sw.get('black_picture_ratio')
+            if b_pic is None:
+                b_pic = sw.get('black_pic_th', 0.98)
+            b_pix = sw.get('black_threshold')
+            if b_pix is None:
+                b_pix = sw.get('black_pix_th', 0.10)
+            detector_filters.append(
+                f"blackdetect=d={b_dur}:pic_th={b_pic}:pix_th={b_pix},metadata=mode=print:key=lavfi.black_start,metadata=mode=print:key=lavfi.black_end"
+            )
+        if bool(sw.get('freeze_enabled')):
+            f_dur = sw.get('freeze_duration', 5)
+            f_noise = sw.get('freeze_noise_db', -60)
+            detector_filters.append(f"freezedetect=n={f_noise}dB:d={f_dur}")
+        return detector_filters
+
+    @classmethod
+    def split_overlays(cls, filter_cfg: dict) -> tuple[list[str], list[dict]]:
+        """Compile text drawtext filters and extract ordered image overlay specs from filter_cfg."""
+        overlays = (filter_cfg or {}).get('overlays', []) or []
+        sorted_overlays = sorted(overlays, key=lambda x: x.get('order', 0))
+        text_filters = []
+        image_overlays = []
+        for overlay in sorted_overlays:
+            o_type = overlay.get('type')
+            if o_type == 'text':
+                text = cls.escape_filter_arg(overlay.get('text', ''))
+                x = str(overlay.get('x', '0'))
+                y = str(overlay.get('y', '0'))
+                x_dt = x.replace('main_w-w', 'w-text_w').replace('main_w', 'w')
+                y_dt = y.replace('main_h-h', 'h-text_h').replace('main_h', 'h')
+                fontsize = overlay.get('fontsize', '24')
+                fontcolor = overlay.get('fontcolor', 'white')
+                dt_parts = [
+                    f"drawtext=text='{text}'",
+                    f"x={x_dt}",
+                    f"y={y_dt}",
+                    f"fontsize={fontsize}",
+                    f"fontcolor={fontcolor}",
+                ]
+                if overlay.get('box'):
+                    dt_parts.append("box=1")
+                    if overlay.get('boxcolor'):
+                        dt_parts.append(f"boxcolor={overlay.get('boxcolor')}")
+                    if overlay.get('boxborderw'):
+                        dt_parts.append(f"boxborderw={overlay.get('boxborderw')}")
+                text_filters.append(":".join(dt_parts))
+            elif o_type == 'image':
+                image_overlays.append(overlay)
+        return text_filters, image_overlays
+
+    @classmethod
+    def append_overlay_graph_steps(
+        cls,
+        graph_parts: list[str],
+        in_label: str,
+        text_filters: list[str],
+        image_overlays: list[dict],
+        out_label: str,
+        tag_prefix: str = "ov",
+    ) -> str:
+        """
+        Append text/image overlay filter segments to graph_parts, consuming in_label
+        and producing out_label (or returning in_label unchanged if there are no overlays).
+        """
+        if not text_filters and not image_overlays:
+            return in_label
+
+        cur_label = in_label
+        if text_filters:
+            txt_out = out_label if not image_overlays else f"[{tag_prefix}_txt]"
+            graph_parts.append(f"{cur_label}{','.join(text_filters)}{txt_out}")
+            cur_label = txt_out
+
+        for idx, img in enumerate(image_overlays):
+            path = cls.escape_filter_arg(img.get('path', ''))
+            x = img.get('x', '0')
+            y = img.get('y', '0')
+            logo_label = f"[{tag_prefix}_logo{idx}]"
+            next_label = out_label if idx == len(image_overlays) - 1 else f"[{tag_prefix}_img{idx}]"
+            graph_parts.append(f"movie='{path}'{logo_label}")
+            graph_parts.append(f"{cur_label}{logo_label}overlay=x={x}:y={y}{next_label}")
+            cur_label = next_label
+
+        return cur_label
+
+    @classmethod
     def build_video_filters(
         cls,
         input_cfg: dict,
@@ -67,79 +161,17 @@ class FilterGraphBuilder:
             else:
                 linear_filters.append(f"scale={scale_val}")
 
-        # Extract text overlays and image overlays
-        overlays = filter_cfg.get('overlays', [])
-        # Sort overlays by their configured order/z-index
-        sorted_overlays = sorted(overlays, key=lambda x: x.get('order', 0))
-        
-        has_overlays = len(sorted_overlays) > 0
+        text_and_simple, image_overlays = cls.split_overlays(filter_cfg)
+        has_overlays = len(text_and_simple) > 0 or len(image_overlays) > 0
 
-        sw = signal_watchdog if isinstance(signal_watchdog, dict) else {}
-        allow_video_detectors = (vcodec != 'copy')
-        has_black = allow_video_detectors and bool(sw.get('black_enabled'))
-        has_freeze = allow_video_detectors and bool(sw.get('freeze_enabled'))
-        has_video_detectors = has_black or has_freeze
-
-        detector_filters = []
-        if has_black:
-            b_dur = sw.get('black_duration', 5)
-            b_pic = sw.get('black_picture_ratio')
-            if b_pic is None:
-                b_pic = sw.get('black_pic_th', 0.98)
-            b_pix = sw.get('black_threshold')
-            if b_pix is None:
-                b_pix = sw.get('black_pix_th', 0.10)
-            detector_filters.append(
-                f"blackdetect=d={b_dur}:pic_th={b_pic}:pix_th={b_pix},metadata=mode=print:key=lavfi.black_start,metadata=mode=print:key=lavfi.black_end"
-            )
-        if has_freeze:
-            f_dur = sw.get('freeze_duration', 5)
-            f_noise = sw.get('freeze_noise_db', -60)
-            detector_filters.append(f"freezedetect=n={f_noise}dB:d={f_dur}")
+        detector_filters = cls.build_video_detectors(signal_watchdog=signal_watchdog, vcodec=vcodec)
+        has_video_detectors = len(detector_filters) > 0
         
         # If overlays or CPU-bound signal detectors are present, download from VRAM if active
         if (has_overlays or has_video_detectors) and is_vram:
             linear_filters.append("hwdownload")
             linear_filters.append("format=nv12")
             is_vram = False
-
-        # Build the filter graph string
-        # We start with the linear filters (deinterlace, scale, text overlays)
-        text_and_simple = []
-        image_overlays = []
-        
-        for overlay in sorted_overlays:
-            o_type = overlay.get('type')
-            if o_type == 'text':
-                text = cls.escape_filter_arg(overlay.get('text', ''))
-                x = str(overlay.get('x', '0'))
-                y = str(overlay.get('y', '0'))
-                
-                # Translate overlay filter expression variables (main_w, main_h) to drawtext variables (w, h, text_w, text_h)
-                x_dt = x.replace('main_w-w', 'w-text_w').replace('main_w', 'w')
-                y_dt = y.replace('main_h-h', 'h-text_h').replace('main_h', 'h')
-                
-                fontsize = overlay.get('fontsize', '24')
-                fontcolor = overlay.get('fontcolor', 'white')
-                
-                dt_parts = [
-                    f"drawtext=text='{text}'",
-                    f"x={x_dt}",
-                    f"y={y_dt}",
-                    f"fontsize={fontsize}",
-                    f"fontcolor={fontcolor}"
-                ]
-                
-                if overlay.get('box'):
-                    dt_parts.append("box=1")
-                    if overlay.get('boxcolor'):
-                        dt_parts.append(f"boxcolor={overlay.get('boxcolor')}")
-                    if overlay.get('boxborderw'):
-                        dt_parts.append(f"boxborderw={overlay.get('boxborderw')}")
-                        
-                text_and_simple.append(":".join(dt_parts))
-            elif o_type == 'image':
-                image_overlays.append(overlay)
                 
         # Merge deinterlace, scale and text overlays
         all_linear = linear_filters + text_and_simple
@@ -185,7 +217,13 @@ class FilterGraphBuilder:
         return ";".join(graph), is_vram
 
     @staticmethod
-    def build_audio_filters(filter_cfg: dict, signal_watchdog: dict = None, acodec: str = None) -> str:
+    def build_audio_filters(
+        filter_cfg: dict,
+        signal_watchdog: dict = None,
+        acodec: str = None,
+        include_silence_detect: bool = True,
+        include_aresample: bool = True,
+    ) -> str:
         """
         Compiles the audio filters into a single FFmpeg filter chain string,
         following the professional audio signal chain order.
@@ -262,7 +300,7 @@ class FilterGraphBuilder:
             af.append(f"alimiter=limit={ceiling}dB:release={rel_ms}")
             
         # 6. Audio Resampling / Sync
-        aresample = filter_cfg.get('aresample')
+        aresample = filter_cfg.get('aresample') if include_aresample else None
         if aresample:
             if isinstance(aresample, dict) and aresample.get('enabled'):
                 mode = aresample.get('mode', 'basic')
@@ -290,7 +328,7 @@ class FilterGraphBuilder:
                 af.append("aresample=async=1")
 
         # 7. In-Band Signal Watchdog (silencedetect pass-through)
-        if acodec != 'copy' and isinstance(signal_watchdog, dict) and signal_watchdog.get('silence_enabled'):
+        if include_silence_detect and acodec != 'copy' and isinstance(signal_watchdog, dict) and signal_watchdog.get('silence_enabled'):
             s_thr = signal_watchdog.get('silence_threshold_db', -50)
             s_dur = signal_watchdog.get('silence_duration', 15)
             af.append(f"silencedetect=n={s_thr}dB:d={s_dur}")

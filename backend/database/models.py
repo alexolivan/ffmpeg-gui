@@ -1,4 +1,5 @@
 import datetime
+import json
 from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, JSON, ForeignKey, Boolean, Float, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, relationship
 
@@ -348,6 +349,14 @@ class Service(Base):
         self._set_config_key('signal_watchdog', val or {})
 
     @property
+    def fallback_input(self):
+        return self.config.get('fallback_input', {}) if self.config else {}
+
+    @fallback_input.setter
+    def fallback_input(self, val):
+        self._set_config_key('fallback_input', val or {})
+
+    @property
     def mediamtx_config(self):
         return self.config.get('mediamtx_config', {}) if self.config else {}
 
@@ -547,7 +556,20 @@ class Service(Base):
                 cls._coerce_float(sw.get('freeze_noise_db'), -60),
             )
 
-        return (silence_sig, black_sig, freeze_sig)
+        try:
+            from core.zmq_fallback import is_zmq_fallback_enabled
+        except ImportError:
+            from backend.core.zmq_fallback import is_zmq_fallback_enabled
+
+        fallback_sig = None
+        if isinstance(cfg, dict) and is_zmq_fallback_enabled(cfg):
+            fallback_sig = (
+                "switch_to_fallback",
+                bool(sw.get("apply_overlays_to_fallback", False)),
+                json.dumps(cfg.get("fallback_input") or {}, sort_keys=True),
+            )
+
+        return (silence_sig, black_sig, freeze_sig, fallback_sig)
 
     @property
     def pending_change_mode(self) -> str:

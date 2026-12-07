@@ -3,6 +3,7 @@ import copy
 import logging
 import shutil
 import subprocess
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -486,12 +487,21 @@ class FFmpegCommandBuilder:
                 cmd += ["-vsync", vsync_map[resolved_mode]]
 
     @classmethod
-    def _append_input(cls, cmd: list, input_cfg: dict, ffmpeg_bin: str = "ffmpeg", media_proc=None, is_service: bool = True):
+    def _append_input(
+        cls,
+        cmd: list,
+        input_cfg: dict,
+        ffmpeg_bin: str = "ffmpeg",
+        media_proc=None,
+        is_service: bool = True,
+        is_fallback: bool = False,
+        fallback_fps: str = None,
+    ):
         input_type = input_cfg.get('type')
         
         _HWACCEL_UNSUPPORTED_INPUT_TYPES = {'lavfi_video', 'lavfi_audio', 'alsa', 'desktop', 'x11grab', 'pipewire'}
         hwaccel = 'none'
-        if input_type not in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
+        if not is_fallback and input_type not in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
             hwaccel = input_cfg.get('hwaccel', 'none')
             
         if hwaccel and hwaccel != 'none':
@@ -528,10 +538,20 @@ class FFmpegCommandBuilder:
                 cmd += ["-timeout", str(timeout_us)]
 
         if input_type == 'file':
-            # Services 24/7 always loop file sources continuously; Tasks play once.
-            if is_service:
+            file_path = input_cfg.get('path', '')
+            if is_fallback:
+                try:
+                    from core.zmq_fallback import is_still_image_path
+                except ImportError:
+                    from backend.core.zmq_fallback import is_still_image_path
+                if is_still_image_path(file_path):
+                    cmd += ["-loop", "1", "-framerate", str(fallback_fps or "25")]
+                else:
+                    cmd += ["-stream_loop", "-1"]
+            elif is_service:
+                # Services 24/7 always loop file sources continuously; Tasks play once.
                 cmd += ["-stream_loop", "-1"]
-            cmd += ["-i", input_cfg.get('path', '')]
+            cmd += ["-i", file_path]
         elif input_type == 'srt':
             url = cls._build_srt_url(input_cfg, direction="input", ffmpeg_bin=ffmpeg_bin, network_timeout=network_timeout)
             cmd += ["-i", url]
@@ -586,6 +606,8 @@ class FFmpegCommandBuilder:
                         t_str = 'service'
                     client_name = f"ffmpeg_{t_str}_{p_id}"
             if client_name and cls._is_real_value(client_name):
+                if is_fallback and not str(client_name).endswith("_fallback"):
+                    client_name = f"{client_name}_fallback"
                 cmd += ["-name", str(client_name)]
             stream_name = input_cfg.get('stream_name')
             if not stream_name and media_proc:
@@ -593,6 +615,8 @@ class FFmpegCommandBuilder:
                 if cls._is_real_value(name_val):
                     stream_name = str(name_val)
             if stream_name and cls._is_real_value(stream_name):
+                if is_fallback and "(Fallback)" not in str(stream_name):
+                    stream_name = f"{stream_name} (Fallback)"
                 cmd += ["-stream_name", str(stream_name)]
             cmd += ["-i", monitor_dev]
         elif input_type == 'v4l2':
@@ -1237,6 +1261,229 @@ class FFmpegCommandBuilder:
             cmd += ["-f", "rtsp", url]
 
     @classmethod
+    def _resolve_audio_output_codec(
+        cls,
+        acodec: str,
+        output_type: str,
+        primary_input_type: str,
+        af_str: str,
+    ) -> str:
+        """Enforce uncompressed PCM requirements on ALSA and PipeWire outputs."""
+        is_raw_audio_input = primary_input_type in ('alsa', 'pipewire', 'decklink', 'lavfi_audio')
+        if output_type == 'alsa':
+            if acodec == 'copy':
+                logger.warning(
+                    "ALSA output requires explicit PCM encoding to guarantee sample rate stability. Forcing 'pcm_s16le' instead of 'copy'."
+                )
+                return 'pcm_s16le'
+            if not (acodec and acodec.startswith('pcm_')):
+                logger.warning(
+                    f"ALSA output requires uncompressed PCM audio. Forcing 'pcm_s16le' instead of '{acodec}'."
+                )
+                return 'pcm_s16le'
+        elif output_type == 'pipewire':
+            if acodec == 'copy':
+                if af_str:
+                    logger.warning(
+                        f"{output_type.upper()} output with audio filters cannot use streamcopy. Forcing 'pcm_s16le'."
+                    )
+                    return 'pcm_s16le'
+                if not is_raw_audio_input:
+                    logger.warning(
+                        f"{output_type.upper()} output requires uncompressed PCM audio from compressed input '{primary_input_type}'. Forcing 'pcm_s16le' instead of 'copy'."
+                    )
+                    return 'pcm_s16le'
+            elif not (acodec and acodec.startswith('pcm_')):
+                logger.warning(
+                    f"{output_type.upper()} output requires uncompressed PCM audio. Forcing 'pcm_s16le' instead of '{acodec}'."
+                )
+                return 'pcm_s16le'
+        return acodec
+
+    @classmethod
+    def _build_zmq_fallback_graph(
+        cls,
+        service_id: int,
+        has_video: bool,
+        has_audio: bool,
+        has_video_stream: bool,
+        need_preview: bool,
+        pri_v_idx: int,
+        pri_a_idx: int,
+        fb_v_idx: Optional[int],
+        fb_a_idx: Optional[int],
+        target_w: Optional[int],
+        target_h: Optional[int],
+        target_fps: Optional[str],
+        input_cfg: dict,
+        fallback_input: dict,
+        output_cfg: dict,
+        codec_cfg: dict,
+        filter_cfg: dict,
+        signal_watchdog: dict,
+        is_vram: bool,
+        hwaccel: str,
+    ) -> tuple[str, list[str], Optional[dict]]:
+        """
+        Build the empirically validated (-filter_complex, dl_spec) graph for
+        seamless ZMQ input switching (video streamselect@vsw + audio volume@va0/va1+amix).
+        """
+        try:
+            from core.filter_graph import FilterGraphBuilder
+            from core.zmq_controller import get_zmq_filter_bind_address
+            from core.zmq_fallback import _normalize_fps
+        except ImportError:
+            from backend.core.filter_graph import FilterGraphBuilder
+            from backend.core.zmq_controller import get_zmq_filter_bind_address
+            from backend.core.zmq_fallback import _normalize_fps
+
+        sock_bind = get_zmq_filter_bind_address(service_id)
+        vcodec = codec_cfg.get('vcodec', 'libx264')
+        acodec = codec_cfg.get('acodec', 'aac')
+        output_type = output_cfg.get('type')
+        dl_spec = cls._resolve_decklink_output_spec(output_cfg) if output_type == 'decklink' else None
+        apply_overlays_to_fb = bool(signal_watchdog.get('apply_overlays_to_fallback', False))
+
+        graph_parts: list[str] = []
+
+        if has_video:
+            pri_v_filters: list[str] = []
+            if filter_cfg.get('deinterlace'):
+                if is_vram:
+                    if hwaccel == 'vaapi':
+                        pri_v_filters.append("deinterlace_vaapi")
+                    elif hwaccel == 'qsv':
+                        pri_v_filters.append("vpp_qsv=deinterlace=2")
+                    elif hwaccel == 'cuda':
+                        pri_v_filters.append("yadif_cuda")
+                    else:
+                        pri_v_filters.append("yadif")
+                else:
+                    pri_v_filters.append("yadif")
+
+            if is_vram:
+                pri_v_filters.extend(["hwdownload", "format=nv12"])
+
+            # Never emit independent setpts=PTS-STARTPTS on primary hardware inputs (DeckLink crystal parity)
+            w = target_w or 1920
+            h = target_h or 1080
+            fps = target_fps or "25"
+            pri_v_filters.extend([
+                f"scale={w}:{h}:force_original_aspect_ratio=decrease",
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+                "setsar=1",
+                f"fps={fps}",
+                "format=yuv420p",
+            ])
+            pri_v_filters.extend(FilterGraphBuilder.build_video_detectors(signal_watchdog=signal_watchdog, vcodec=vcodec))
+
+            text_filters, image_overlays = FilterGraphBuilder.split_overlays(filter_cfg)
+            has_overlays = bool(text_filters or image_overlays)
+
+            if has_overlays and not apply_overlays_to_fb:
+                graph_parts.append(f"[{pri_v_idx}:v]{','.join(pri_v_filters)}[v0_det]")
+                FilterGraphBuilder.append_overlay_graph_steps(
+                    graph_parts, "[v0_det]", text_filters, image_overlays, "[v0]", tag_prefix="ovpre"
+                )
+            else:
+                graph_parts.append(f"[{pri_v_idx}:v]{','.join(pri_v_filters)}[v0]")
+
+            fb_in1 = (fallback_input or {}).get('input1') or {}
+            fb_v_filters = ["setpts=PTS-STARTPTS"]
+            if fb_in1.get('deinterlace') or (fallback_input or {}).get('deinterlace'):
+                fb_v_filters.append("yadif")
+            fb_v_filters.extend([
+                f"scale={w}:{h}:force_original_aspect_ratio=decrease",
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+                "setsar=1",
+                f"fps={fps}",
+                "format=yuv420p",
+            ])
+            graph_parts.append(f"[{fb_v_idx}:v]{','.join(fb_v_filters)}[v1]")
+
+            if has_overlays and apply_overlays_to_fb:
+                graph_parts.append("[v0][v1]streamselect@vsw=inputs=2:map=0[vsw_raw]")
+                FilterGraphBuilder.append_overlay_graph_steps(
+                    graph_parts, "[vsw_raw]", text_filters, image_overlays, "[vsw_ov]", tag_prefix="ovpost"
+                )
+                pre_split_input = "[vsw_ov]"
+                zmq_filter = f"zmq=b={sock_bind}"
+            else:
+                graph_parts.append(f"[v0][v1]streamselect@vsw=inputs=2:map=0,zmq=b={sock_bind}[v_zmq]")
+                pre_split_input = "[v_zmq]"
+                zmq_filter = None
+
+            post_out_filters: list[str] = []
+            if output_type == 'decklink' and dl_spec:
+                if dl_spec.get("video_size"):
+                    size_arg = dl_spec["video_size"].replace('x', ':')
+                    if size_arg != f"{w}:{h}":
+                        post_out_filters.append(f"scale={size_arg}")
+                if dl_spec.get("framerate") and _normalize_fps(dl_spec["framerate"]) != str(fps):
+                    post_out_filters.append(f"fps={dl_spec['framerate']}")
+                post_out_filters.append("format=yuv422p10le" if vcodec == 'v210' else "format=uyvy422")
+                post_out_filters.extend(dl_spec["vf_field_filters"])
+            elif output_type == 'ndi':
+                post_out_filters.append("format=uyvy422")
+
+            is_hw_encoder = vcodec in ('h264_vaapi', 'hevc_vaapi', 'vp8_vaapi', 'vp9_vaapi', 'h264_qsv', 'hevc_qsv')
+            if is_hw_encoder:
+                post_out_filters.extend(["format=nv12", "hwupload"])
+            elif vcodec in ('h264_nvenc', 'hevc_nvenc'):
+                post_out_filters.append("format=nv12")
+
+            if zmq_filter is not None:
+                graph_parts.append(f"{pre_split_input}{zmq_filter}[v_zmq]")
+                pre_split_input = "[v_zmq]"
+
+            if need_preview:
+                if post_out_filters:
+                    graph_parts.append(f"{pre_split_input}split=2[vout_main_pre][vout_prev]")
+                    graph_parts.append(f"[vout_main_pre]{','.join(post_out_filters)}[vout_main]")
+                else:
+                    graph_parts.append(f"{pre_split_input}split=2[vout_main][vout_prev]")
+                graph_parts.append("[vout_prev]fps=1,scale=480:-1[vprev]")
+            else:
+                if post_out_filters:
+                    graph_parts.append(f"{pre_split_input}{','.join(post_out_filters)}[vout_main]")
+                else:
+                    # Rename final [v_zmq] directly to [vout_main]
+                    graph_parts[-1] = graph_parts[-1][:-len("[v_zmq]")] + "[vout_main]"
+
+        if has_audio:
+            a0_filters = ["aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"]
+            if acodec != 'copy' and bool(signal_watchdog.get('silence_enabled')):
+                s_thr = signal_watchdog.get('silence_threshold_db', -50)
+                s_dur = signal_watchdog.get('silence_duration', 15)
+                a0_filters.append(f"silencedetect=n={s_thr}dB:d={s_dur}")
+            a0_filters.append("volume@va0=volume=1")
+            graph_parts.append(f"[{pri_a_idx}:a]{','.join(a0_filters)}[a0]")
+
+            a1_filters = [
+                "asetpts=PTS-STARTPTS",
+                "aresample=48000:async=1",
+                "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
+                "volume@va1=volume=0",
+            ]
+            graph_parts.append(f"[{fb_a_idx}:a]{','.join(a1_filters)}[a1]")
+
+            mix_chain = ["amix=inputs=2:duration=first:dropout_transition=0:normalize=0"]
+            post_af = FilterGraphBuilder.build_audio_filters(
+                filter_cfg,
+                signal_watchdog=None,
+                acodec=acodec,
+                include_silence_detect=False,
+                include_aresample=False,
+            )
+            if post_af:
+                mix_chain.append(post_af)
+            if not has_video:
+                mix_chain.append(f"azmq=b={sock_bind}")
+            graph_parts.append(f"[a0][a1]{','.join(mix_chain)}[aout]")
+
+        return ";".join(graph_parts), [], dl_spec
+
+    @classmethod
     def build_cmd(cls, media_proc, ffmpeg_bin: str, limit_sec=None, execution_id=None, db_session_factory=None) -> list:
         """Build the FFmpeg command line from a process or task model instance."""
         if hasattr(media_proc, 'config') and isinstance(media_proc.config, dict):
@@ -1246,6 +1493,7 @@ class FFmpegCommandBuilder:
             filter_cfg = copy.deepcopy(cfg.get('filter_config', {}) or {})
             output_cfg = copy.deepcopy(cfg.get('output_config', {}))
             signal_watchdog = copy.deepcopy(cfg.get('signal_watchdog', {}) or {})
+            fallback_input = copy.deepcopy(cfg.get('fallback_input', {}) or {})
             is_debug = cfg.get('debug_mode', False)
             net_timeout = cfg.get('network_timeout', 15)
         elif isinstance(media_proc, dict):
@@ -1254,6 +1502,7 @@ class FFmpegCommandBuilder:
             filter_cfg = copy.deepcopy(media_proc.get('filter_config', {}) or {})
             output_cfg = copy.deepcopy(media_proc.get('output_config', {}))
             signal_watchdog = copy.deepcopy(media_proc.get('signal_watchdog', {}) or {})
+            fallback_input = copy.deepcopy(media_proc.get('fallback_input', {}) or {})
             is_debug = media_proc.get('debug_mode', False)
             net_timeout = media_proc.get('network_timeout', 15)
         else:
@@ -1263,11 +1512,15 @@ class FFmpegCommandBuilder:
             output_cfg = copy.deepcopy(getattr(media_proc, 'output_config', {}))
             raw_sw = getattr(media_proc, 'signal_watchdog', {})
             signal_watchdog = copy.deepcopy(raw_sw) if isinstance(raw_sw, dict) else {}
+            raw_fb = getattr(media_proc, 'fallback_input', {})
+            fallback_input = copy.deepcopy(raw_fb) if isinstance(raw_fb, dict) else {}
             is_debug = getattr(media_proc, 'debug_mode', False)
             net_timeout = getattr(media_proc, 'network_timeout', 15)
 
         if not isinstance(signal_watchdog, dict):
             signal_watchdog = {}
+        if not isinstance(fallback_input, dict):
+            fallback_input = {}
 
         if type(is_debug).__name__ in ('MagicMock', 'Mock'):
             is_debug = False
@@ -1355,11 +1608,39 @@ class FFmpegCommandBuilder:
         raw_sched = media_proc.get('schedule_type') if isinstance(media_proc, dict) else getattr(media_proc, 'schedule_type', None)
         schedule_type = str(raw_sched) if raw_sched and 'Mock' not in type(raw_sched).__name__ else 'manual'
 
+        try:
+            from core.zmq_fallback import (
+                fallback_has_real_audio,
+                is_zmq_fallback_enabled,
+                resolve_common_video_format,
+            )
+        except ImportError:
+            from backend.core.zmq_fallback import (
+                fallback_has_real_audio,
+                is_zmq_fallback_enabled,
+                resolve_common_video_format,
+            )
+
+        variants = output_cfg.get('variants', [])
+        is_abr = output_cfg.get('type') == 'hls' and len(variants) > 0
+        zmq_fallback_active = is_service and not is_abr and is_zmq_fallback_enabled({
+            'signal_watchdog': signal_watchdog,
+            'fallback_input': fallback_input,
+        })
+        if zmq_fallback_active:
+            cls._resolve_config_paths(fallback_input, {}, {}, db_session_factory)
+
         realtime = advanced.get('realtime')
         if realtime is None:
             realtime = (is_service or output_cfg.get('type') in _LIVE_OUTPUT_TYPES) and primary_input_type in _SELF_PACED_INPUTS
         if realtime:
             cmd += ["-re"]
+
+        pri_v_idx = 0
+        pri_a_idx = 0
+        fb_v_idx = None
+        fb_a_idx = None
+        target_w, target_h, target_fps = (None, None, None)
 
         if is_new_format:
             has_video = input_cfg.get('has_video', True)
@@ -1367,15 +1648,19 @@ class FFmpegCommandBuilder:
             use_secondary = input_cfg.get('use_secondary_input', False)
             
             cls._append_input(cmd, input_cfg['input1'], ffmpeg_bin, media_proc=media_proc, is_service=is_service)
+            next_idx = 1
             if use_secondary and 'input2' in input_cfg:
                 if allow_input_tqs:
                     cmd += ["-thread_queue_size", str(int(tqs))]
                 cls._append_input(cmd, input_cfg['input2'], ffmpeg_bin, media_proc=media_proc, is_service=is_service)
+                pri_a_idx = next_idx
+                next_idx += 1
         else:
             has_video = input_cfg.get('has_video', True)
             has_audio = input_cfg.get('has_audio', True)
             use_secondary = False
             cls._append_input(cmd, input_cfg, ffmpeg_bin, media_proc=media_proc, is_service=is_service)
+            next_idx = 1
 
         # Protect against desktop / x11grab input without secondary audio source
         if primary_input_type in ('desktop', 'x11grab') and not (is_new_format and use_secondary and 'input2' in input_cfg):
@@ -1400,10 +1685,179 @@ class FFmpegCommandBuilder:
         if output_type in ('icecast', 'alsa', 'pipewire') and has_video:
             has_video = False
 
-        variants = output_cfg.get('variants', [])
-        is_abr = output_cfg.get('type') == 'hls' and len(variants) > 0
+        vcodec_check = str(codec_cfg.get('vcodec') or 'libx264').lower()
+        acodec_check = str(codec_cfg.get('acodec') or 'aac').lower()
+        if zmq_fallback_active and ((has_video and vcodec_check == 'copy') or (has_audio and acodec_check == 'copy')):
+            logger.warning("Disabling ZMQ fallback graph generation because stream copy is active.")
+            zmq_fallback_active = False
 
-        if is_abr:
+        if zmq_fallback_active:
+            if has_video:
+                target_w, target_h, target_fps = resolve_common_video_format(input_cfg, output_cfg, filter_cfg)
+            fb_in1 = fallback_input.get('input1') or {}
+            fb_fps = target_fps or "25"
+            if allow_input_tqs:
+                cmd += ["-thread_queue_size", str(int(tqs))]
+            cls._append_input(
+                cmd,
+                fb_in1,
+                ffmpeg_bin,
+                media_proc=media_proc,
+                is_service=is_service,
+                is_fallback=True,
+                fallback_fps=fb_fps,
+            )
+            fb_v_idx = next_idx
+            fb_a_idx = next_idx
+            next_idx += 1
+
+            if fallback_input.get('use_secondary_input') and isinstance(fallback_input.get('input2'), dict):
+                if allow_input_tqs:
+                    cmd += ["-thread_queue_size", str(int(tqs))]
+                cls._append_input(
+                    cmd,
+                    fallback_input['input2'],
+                    ffmpeg_bin,
+                    media_proc=media_proc,
+                    is_service=is_service,
+                    is_fallback=True,
+                    fallback_fps=fb_fps,
+                )
+                fb_a_idx = next_idx
+                next_idx += 1
+            elif has_video and has_audio:
+                real_db = None
+                try:
+                    if db_session_factory and 'Mock' not in type(db_session_factory).__name__:
+                        with db_session_factory() as db_sess:
+                            fb_has_aud = fallback_has_real_audio(fallback_input, db=db_sess)
+                    else:
+                        fb_has_aud = fallback_has_real_audio(fallback_input, db=None)
+                except Exception:
+                    fb_has_aud = fallback_has_real_audio(fallback_input, db=None)
+                if not fb_has_aud:
+                    cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+                    fb_a_idx = next_idx
+                    next_idx += 1
+
+        has_video_stream = has_video and (codec_cfg.get('vcodec') or '').lower() != 'none'
+        enable_preview = advanced.get('enable_preview')
+        if enable_preview is None:
+            enable_preview = output_cfg.get('enable_preview')
+        if enable_preview is None:
+            enable_preview = (output_type != 'hls')
+        need_preview = bool(is_service and has_video_stream and enable_preview)
+
+        if zmq_fallback_active:
+            service_id_val = (
+                (media_proc.get('id') if isinstance(media_proc, dict) else getattr(media_proc, 'id', None))
+                or 0
+            )
+            if 'Mock' in type(service_id_val).__name__:
+                service_id_val = 0
+
+            frames_destination = 'cpu'
+            hwaccel = 'none'
+            if is_hw_supported:
+                if is_new_format:
+                    frames_destination = input_cfg['input1'].get('frames_destination', 'cpu')
+                    hwaccel = input_cfg['input1'].get('hwaccel', 'none')
+                else:
+                    frames_destination = input_cfg.get('frames_destination', 'cpu')
+                    hwaccel = input_cfg.get('hwaccel', 'none')
+                if hwaccel == 'none':
+                    hwaccel = advanced.get('hwaccel', 'none')
+            is_vram = (frames_destination == 'vram') and (hwaccel != 'none') and is_hw_supported
+
+            fc_str, _, dl_spec = cls._build_zmq_fallback_graph(
+                service_id=int(service_id_val),
+                has_video=has_video,
+                has_audio=has_audio,
+                has_video_stream=has_video_stream,
+                need_preview=need_preview,
+                pri_v_idx=pri_v_idx,
+                pri_a_idx=pri_a_idx,
+                fb_v_idx=fb_v_idx,
+                fb_a_idx=fb_a_idx,
+                target_w=target_w,
+                target_h=target_h,
+                target_fps=target_fps,
+                input_cfg=input_cfg,
+                fallback_input=fallback_input,
+                output_cfg=output_cfg,
+                codec_cfg=codec_cfg,
+                filter_cfg=filter_cfg,
+                signal_watchdog=signal_watchdog,
+                is_vram=is_vram,
+                hwaccel=hwaccel,
+            )
+            cmd += ["-filter_complex", fc_str]
+
+            if not has_video:
+                cmd += ["-vn"]
+            else:
+                vcodec = codec_cfg.get('vcodec', 'libx264')
+                cmd += ["-map", "[vout_main]"]
+                if output_type == 'decklink' and dl_spec and dl_spec["field_order"]:
+                    cmd += ["-field_order", dl_spec["field_order"]]
+                if output_type == 'decklink' and vcodec == 'rawvideo':
+                    cmd += ["-c:v", "wrapped_avframe"]
+                else:
+                    cmd += ["-c:v", vcodec]
+                video_params = codec_cfg.get('video_params', {})
+                if video_params:
+                    cls._append_video_codec_params(cmd, vcodec, video_params)
+                else:
+                    if vcodec == 'libx264':
+                        cmd += ["-preset", "veryfast", "-tune", "zerolatency"]
+                    if codec_cfg.get('bitrate'):
+                        cmd += ["-b:v", codec_cfg['bitrate']]
+
+            if not has_audio:
+                cmd += ["-an"]
+            else:
+                acodec = cls._resolve_audio_output_codec(
+                    codec_cfg.get('acodec', 'aac'),
+                    output_type,
+                    primary_input_type,
+                    "amix",
+                )
+                cmd += ["-map", "[aout]", "-c:a", acodec]
+                audio_params = dict(codec_cfg.get('audio_params', {}))
+                if output_type == 'alsa':
+                    if not audio_params.get('ar'):
+                        audio_params['ar'] = '48000'
+                    if not audio_params.get('ac'):
+                        audio_params['ac'] = '2'
+                if audio_params:
+                    cls._append_audio_codec_params(cmd, acodec, audio_params)
+
+            cls._append_fps_mode(cmd, codec_cfg, output_cfg, filter_cfg, ffmpeg_bin)
+            cls._append_output(
+                cmd,
+                output_cfg,
+                codec_cfg,
+                limit_sec=limit_sec,
+                ffmpeg_bin=ffmpeg_bin,
+                media_proc=media_proc,
+                filter_cfg=filter_cfg,
+                is_service=is_service,
+                has_video=has_video,
+                schedule_type=schedule_type,
+            )
+
+            if need_preview:
+                from database.db import PREVIEWS_DIR
+                previews_dir = PREVIEWS_DIR
+                os.makedirs(previews_dir, exist_ok=True)
+                proc_id_str = getattr(media_proc, 'id', None) or "preview"
+                preview_path = os.path.join(previews_dir, f"preview_{proc_id_str}.jpg")
+                cmd += ["-map", "[vprev]", "-c:v", "mjpeg"]
+                if limit_sec is not None and int(limit_sec) > 0:
+                    cmd += ["-t", str(int(limit_sec))]
+                cmd += ["-update", "1", "-y", preview_path]
+
+        elif is_abr:
             from core.filter_graph import FilterGraphBuilder
 
             _HWACCEL_UNSUPPORTED_INPUT_TYPES = {'lavfi_video', 'lavfi_audio', 'alsa', 'desktop', 'x11grab', 'pipewire'}
@@ -1700,37 +2154,12 @@ class FFmpegCommandBuilder:
                 if af_str:
                     cmd += ["-af", af_str]
                     
-                is_raw_audio_input = primary_input_type in ('alsa', 'pipewire', 'decklink', 'lavfi_audio')
-                if output_type == 'alsa':
-                    # ALSA hardware sinks require uncompressed PCM samples with explicit sample rate and channel layout.
-                    # Streamcopy ('copy') is forbidden to prevent bypassing rate/format conversion and crashing DSP clocks.
-                    if acodec == 'copy':
-                        logger.warning(
-                            "ALSA output requires explicit PCM encoding to guarantee sample rate stability. Forcing 'pcm_s16le' instead of 'copy'."
-                        )
-                        acodec = 'pcm_s16le'
-                    elif not (acodec and acodec.startswith('pcm_')):
-                        logger.warning(
-                            f"ALSA output requires uncompressed PCM audio. Forcing 'pcm_s16le' instead of '{acodec}'."
-                        )
-                        acodec = 'pcm_s16le'
-                elif output_type == 'pipewire':
-                    if acodec == 'copy':
-                        if af_str:
-                            logger.warning(
-                                f"{output_type.upper()} output with audio filters cannot use streamcopy. Forcing 'pcm_s16le'."
-                            )
-                            acodec = 'pcm_s16le'
-                        elif not is_raw_audio_input:
-                            logger.warning(
-                                f"{output_type.upper()} output requires uncompressed PCM audio from compressed input '{primary_input_type}'. Forcing 'pcm_s16le' instead of 'copy'."
-                            )
-                            acodec = 'pcm_s16le'
-                    elif not (acodec and acodec.startswith('pcm_')):
-                        logger.warning(
-                            f"{output_type.upper()} output requires uncompressed PCM audio. Forcing 'pcm_s16le' instead of '{acodec}'."
-                        )
-                        acodec = 'pcm_s16le'
+                acodec = cls._resolve_audio_output_codec(
+                    codec_cfg.get('acodec', 'aac'),
+                    output_type,
+                    primary_input_type,
+                    af_str,
+                )
                 cmd += ["-c:a", acodec]
                 
                 audio_params = dict(codec_cfg.get('audio_params', {}))
@@ -1766,7 +2195,7 @@ class FFmpegCommandBuilder:
         if enable_preview is None:
             enable_preview = (output_type != 'hls')
 
-        if is_service and has_video_stream and enable_preview:
+        if not zmq_fallback_active and is_service and has_video_stream and enable_preview:
             from database.db import PREVIEWS_DIR
             previews_dir = PREVIEWS_DIR
             os.makedirs(previews_dir, exist_ok=True)

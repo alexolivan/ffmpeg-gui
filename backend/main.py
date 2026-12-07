@@ -456,6 +456,7 @@ class ProcessCreate(BaseModel):
     is_shared_with_peers: Optional[bool] = False
     allow_peer_lease: Optional[bool] = False
     signal_watchdog: Optional[dict] = None
+    fallback_input: Optional[dict] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -497,6 +498,7 @@ class ProcessUpdate(BaseModel):
     is_shared_with_peers: Optional[bool] = None
     allow_peer_lease: Optional[bool] = None
     signal_watchdog: Optional[dict] = None
+    fallback_input: Optional[dict] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -6163,10 +6165,26 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
 
     return processes_data
 
-def _validate_signal_watchdog_config(db: Session, service_id: Optional[int], sw: Optional[dict]):
+def _validate_signal_watchdog_config(
+    db: Session,
+    service_id: Optional[int],
+    sw: Optional[dict],
+    full_cfg: Optional[dict] = None,
+    ffmpeg_bin: Optional[str] = None,
+):
     if not isinstance(sw, dict):
         return
-    if sw.get("reaction_mode") != "activate_backup":
+    reaction = sw.get("reaction_mode")
+    if reaction == "switch_to_fallback" and isinstance(full_cfg, dict) and sw.get("enabled"):
+        try:
+            from core.zmq_fallback import validate_zmq_fallback_config
+        except ImportError:
+            from backend.core.zmq_fallback import validate_zmq_fallback_config
+        zmq_errors = validate_zmq_fallback_config(db, full_cfg, ffmpeg_bin=ffmpeg_bin)
+        if zmq_errors:
+            raise HTTPException(status_code=400, detail=zmq_errors[0])
+        return
+    if reaction != "activate_backup":
         return
     backup_id = sw.get("backup_service_id")
     if backup_id is None or backup_id == "":
@@ -6259,12 +6277,35 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
         if output_cfg is not None:
             sanitize_output_config_data(output_cfg)
         from core.media_manager import validate_and_sync_media_io_config
-        validate_and_sync_media_io_config(db, ctx, input_cfg, output_cfg, filter_cfg)
+        fb_cfg = (db_proc.config or {}).get("fallback_input")
+        validate_and_sync_media_io_config(
+            db,
+            ctx,
+            input_cfg,
+            output_cfg,
+            filter_cfg,
+            fallback_cfg=fb_cfg if isinstance(fb_cfg, dict) else None,
+        )
 
     proc_cfg = dict(proc_in.config) if proc_in.config is not None else {}
     if proc_in.signal_watchdog is not None:
         proc_cfg["signal_watchdog"] = proc_in.signal_watchdog
-    _validate_signal_watchdog_config(db, None, proc_cfg.get("signal_watchdog"))
+    if proc_in.fallback_input is not None:
+        proc_cfg["fallback_input"] = proc_in.fallback_input
+
+    if svc_type == "ffmpeg_stream" and isinstance(proc_cfg.get("fallback_input"), dict):
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(db, ctx, None, None, None, fallback_cfg=proc_cfg["fallback_input"])
+
+    eff_cfg = {
+        "input_config": input_cfg or {},
+        "output_config": output_cfg or {},
+        "codec_config": codec_cfg or {},
+        "filter_config": filter_cfg or {},
+        "signal_watchdog": proc_cfg.get("signal_watchdog") or {},
+        "fallback_input": proc_cfg.get("fallback_input") or {},
+    }
+    _validate_signal_watchdog_config(db, None, proc_cfg.get("signal_watchdog"), full_cfg=eff_cfg)
 
     db_proc = MediaProcess(
         name=proc_in.name,
@@ -6342,6 +6383,8 @@ def preview_command(proc_in: ProcessCreate, process_id: Optional[int] = Query(No
     preview_cfg = dict(proc_in.config) if proc_in.config is not None else {}
     if proc_in.signal_watchdog is not None:
         preview_cfg["signal_watchdog"] = proc_in.signal_watchdog
+    if proc_in.fallback_input is not None:
+        preview_cfg["fallback_input"] = proc_in.fallback_input
 
     db_proc = MediaProcess(
         id=process_id,
@@ -6426,10 +6469,26 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
             flag_modified(db_proc, "config")
         except Exception:
             pass
+    if proc_in.fallback_input is not None:
+        cfg_copy = dict(db_proc.config or {})
+        cfg_copy["fallback_input"] = proc_in.fallback_input
+        db_proc.config = cfg_copy
+        try:
+            flag_modified(db_proc, "config")
+        except Exception:
+            pass
 
     sw_to_validate = (db_proc.config or {}).get("signal_watchdog")
-    if proc_in.signal_watchdog is not None or proc_in.config is not None:
-        _validate_signal_watchdog_config(db, process_id, sw_to_validate)
+    eff_validate_cfg = {
+        "input_config": proc_in.input_config if proc_in.input_config is not None else (db_proc.input_config or {}),
+        "output_config": proc_in.output_config if proc_in.output_config is not None else (db_proc.output_config or {}),
+        "codec_config": proc_in.codec_config if proc_in.codec_config is not None else (db_proc.codec_config or {}),
+        "filter_config": proc_in.filter_config if proc_in.filter_config is not None else (db_proc.filter_config or {}),
+        "signal_watchdog": sw_to_validate or {},
+        "fallback_input": (db_proc.config or {}).get("fallback_input") or {},
+    }
+    if proc_in.signal_watchdog is not None or proc_in.fallback_input is not None or proc_in.config is not None:
+        _validate_signal_watchdog_config(db, process_id, sw_to_validate, full_cfg=eff_validate_cfg)
 
     # Handle config sanitization on update for ffmpeg streams
     if db_proc.service_type == "ffmpeg_stream":
@@ -6455,7 +6514,15 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
         if output_cfg:
             sanitize_output_config_data(output_cfg)
         from core.media_manager import validate_and_sync_media_io_config
-        validate_and_sync_media_io_config(db, ctx, input_cfg, output_cfg, filter_cfg)
+        fb_cfg = (db_proc.config or {}).get("fallback_input")
+        validate_and_sync_media_io_config(
+            db,
+            ctx,
+            input_cfg,
+            output_cfg,
+            filter_cfg,
+            fallback_cfg=fb_cfg if isinstance(fb_cfg, dict) else None,
+        )
         if input_cfg is not None:
             db_proc.input_config = input_cfg
             try:
@@ -8036,6 +8103,13 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
                 svc_cfg.get("input_config"),
                 svc_cfg.get("output_config"),
                 svc_cfg.get("filter_config"),
+                fallback_cfg=svc_cfg.get("fallback_input") if isinstance(svc_cfg.get("fallback_input"), dict) else None,
+            )
+            _validate_signal_watchdog_config(
+                db,
+                service_id,
+                svc_cfg.get("signal_watchdog"),
+                full_cfg=svc_cfg,
             )
         svc.config = svc_cfg
         from sqlalchemy.orm.attributes import flag_modified
@@ -10199,8 +10273,14 @@ def get_alsa_topology(card_index: int, db: Session = Depends(get_db)):
                 except Exception as build_err:
                     logger.debug(f"Could not build command for service {proc.id}: {build_err}")
 
+                try:
+                    from core.zmq_fallback import is_zmq_fallback_enabled
+                except ImportError:
+                    from backend.core.zmq_fallback import is_zmq_fallback_enabled
+                fb_json = proc.fallback_input if is_zmq_fallback_enabled(proc.config) else None
                 config_json_str = json.dumps({
                     "input": proc.input_config,
+                    "fallback_input": fb_json,
                     "output": proc.output_config,
                     "codec": proc.codec_config,
                     "last_started": proc.last_started_config

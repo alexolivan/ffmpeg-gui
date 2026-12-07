@@ -303,32 +303,46 @@ class MagewellManager:
                     continue
                 cfg = s.config if isinstance(s.config, dict) else json.loads(s.config)
                 
-                inputs_to_check = []
+                try:
+                    from core.zmq_fallback import is_zmq_fallback_enabled
+                except ImportError:
+                    from backend.core.zmq_fallback import is_zmq_fallback_enabled
+
+                def _matches_list(nodes: list) -> bool:
+                    for inp in nodes:
+                        i_type = str(inp.get("type", "") or "").strip().lower()
+                        i_dev = str(inp.get("device", "") or inp.get("path", "") or "").strip()
+                        i_audio = str(inp.get("audio_device", "") or inp.get("alsa_device", "") or "").strip()
+                        if i_type == "v4l2" and i_dev and i_dev == device_path.strip():
+                            return True
+                        if i_type == "alsa" and alsa_dev:
+                            alsa_clean = alsa_dev.strip()
+                            if i_audio == alsa_clean or i_dev == alsa_clean:
+                                return True
+                    return False
+
+                pri_nodes = []
                 in_cfg = cfg.get("input_config", {})
-                if in_cfg:
-                    inputs_to_check.append(in_cfg)
-                    if in_cfg.get("input1"):
-                        inputs_to_check.append(in_cfg.get("input1"))
-                    if in_cfg.get("input2"):
-                        inputs_to_check.append(in_cfg.get("input2"))
-                
-                matched = False
-                for inp in inputs_to_check:
-                    i_type = str(inp.get("type", "") or "").strip().lower()
-                    i_dev = str(inp.get("device", "") or inp.get("path", "") or "").strip()
-                    i_audio = str(inp.get("audio_device", "") or inp.get("alsa_device", "") or "").strip()
+                if isinstance(in_cfg, dict) and in_cfg:
+                    pri_nodes.append(in_cfg)
+                    if isinstance(in_cfg.get("input1"), dict):
+                        pri_nodes.append(in_cfg["input1"])
+                    if isinstance(in_cfg.get("input2"), dict):
+                        pri_nodes.append(in_cfg["input2"])
 
-                    if i_type == "v4l2" and i_dev and i_dev == device_path.strip():
-                        matched = True
-                        break
-                    if i_type == "alsa" and alsa_dev:
-                        alsa_clean = alsa_dev.strip()
-                        if i_audio == alsa_clean or i_dev == alsa_clean:
-                            matched = True
-                            break
+                fb_nodes = []
+                if is_zmq_fallback_enabled(cfg):
+                    fb_cfg = cfg.get("fallback_input") or {}
+                    if isinstance(fb_cfg, dict):
+                        if isinstance(fb_cfg.get("input1"), dict):
+                            fb_nodes.append(fb_cfg["input1"])
+                        if isinstance(fb_cfg.get("input2"), dict):
+                            fb_nodes.append(fb_cfg["input2"])
 
-                if matched:
+                if _matches_list(pri_nodes):
                     active_names.append(f"{s.name} (ID: {s.id}) [INPUT]")
+                elif _matches_list(fb_nodes):
+                    active_names.append(f"{s.name} (ID: {s.id}) [FALLBACK]")
         except Exception as e:
             logger.debug(f"Error querying active services for Magewell device: {e}")
 
