@@ -16,7 +16,7 @@ class FfmpegRecipe(BaseRecipe):
             "cmake", "git", "make", "gcc", "pkg-config", "yasm/nasm",
             "libx264", "libx265", "libssl", "libasound2", "libpulse", "libva", "libdrm",
             "libopus", "libvpx", "libfreetype", "libharfbuzz",
-            "libfontconfig", "libfribidi", "libfdk_aac"
+            "libfontconfig", "libfribidi", "libfdk_aac", "libzmq"
         ]
 
     async def compile(self, build_id: int, version_tag: str, options: dict,
@@ -178,6 +178,9 @@ class FfmpegRecipe(BaseRecipe):
         if dep_check.get("dependencies", {}).get("libpulse", {}).get("installed"):
             config_flags.append("--enable-libpulse")
             options["libpulse"] = True
+        if dep_check.get("dependencies", {}).get("libzmq", {}).get("installed"):
+            config_flags.append("--enable-libzmq")
+            options["libzmq"] = True
 
         if options.get("libsrt"):
             config_flags.append("--enable-libsrt")

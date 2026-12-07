@@ -60,7 +60,8 @@ const packageMapping: Record<'debian' | 'fedora' | 'arch', Record<string, string
     "libasound2": "libasound2-dev",
     "libpulse": "libpulse-dev",
     "libdbus-1": "libdbus-1-dev",
-    "libudev": "libudev-dev"
+    "libudev": "libudev-dev",
+    "libzmq": "libzmq3-dev"
   },
   fedora: {
     "cmake": "cmake",
@@ -100,7 +101,8 @@ const packageMapping: Record<'debian' | 'fedora' | 'arch', Record<string, string
     "libasound2": "alsa-lib-devel",
     "libpulse": "pulseaudio-libs-devel",
     "libdbus-1": "dbus-devel",
-    "libudev": "systemd-devel"
+    "libudev": "systemd-devel",
+    "libzmq": "zeromq-devel"
   },
   arch: {
     "cmake": "cmake",
@@ -140,7 +142,8 @@ const packageMapping: Record<'debian' | 'fedora' | 'arch', Record<string, string
     "libasound2": "alsa-lib",
     "libpulse": "libpulse",
     "libdbus-1": "dbus",
-    "libudev": "systemd-libs"
+    "libudev": "systemd-libs",
+    "libzmq": "zeromq"
   }
 };
 
