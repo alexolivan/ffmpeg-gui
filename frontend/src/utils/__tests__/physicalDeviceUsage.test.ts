@@ -470,6 +470,12 @@ describe('physicalDeviceUsage helpers', () => {
     expect(activeFbBinding?.isFallback).toBe(true);
     expect(bindings.some(b => b.normalizedDevice === '/dev/video6')).toBe(false);
     expect(isZmqFallbackActive(disabledService.signal_watchdog, disabledService.fallback_input)).toBe(false);
+    expect(
+      isZmqFallbackActive(
+        { enabled: true, silence_enabled: false, black_enabled: false, freeze_enabled: false, reaction_mode: 'switch_to_fallback' },
+        activeService.fallback_input
+      )
+    ).toBe(false);
 
     const evaluation = evaluatePhysicalDeviceUsage(bindings, 'v4l2', '/dev/video4', 'input', 99, false);
     const suffix = formatPhysicalDeviceOptionSuffix(evaluation, mockT);

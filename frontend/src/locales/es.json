@@ -2593,6 +2593,7 @@
     "signalMasterSwitchHint": "Pausar la monitorización de señal y el fallback sin borrar su configuración",
     "signalPausedNotice": "El Watchdog de Señal está pausado temporalmente. La configuración de sensores y el fallback se mantienen guardados en JSON, mientras FFmpeg se ejecuta sin carga extra de detección ni de entrada auxiliar.",
     "confirmClearFallback": "Hay un origen de fallback configurado. Pulsa Aceptar para eliminar su configuración, o Cancelar para conservarla guardada sin activarla.",
+    "confirmDisableLastSensorFallback": "Al desactivar el último sensor de señal se deshabilitará el Fallback ZMQ y se limpiará la fuente de fallback configurada. ¿Deseas continuar?",
     "reactionSwitchToFallback": "Cambio Automático a Entrada Fallback (ZMQ en Vivo)",
     "fallbackMissingNotice": "Configura una fuente de continuidad en la pestaña Fallback antes de guardar.",
     "applyOverlaysToFallback": "Mantener overlays/logos del servicio visibles sobre la señal de fallback",

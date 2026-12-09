@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.94.3] - 2026-12-09
+
+### Fixed
+- **Zero-Sensor Signal Watchdog + ZMQ Fallback Deactivation (`zmq_fallback.py`, `zmqFallback.ts`, `WatchdogFormSection.tsx`, `ProcessConfigForm.tsx`, `en/es/ca.json`)**:
+  - Updated `is_signal_watchdog_active()` and `isSignalWatchdogEnabled()` so Signal Watchdog requires at least one enabled sensor (`silence`, `black`, or `freeze`); disabling all sensors leaves any saved `fallback_input` inert and avoids false `"At least one compatible Signal Watchdog detector..."` save blockers.
+  - Added a confirmation prompt when disabling the last active signal sensor while `reaction_mode === 'switch_to_fallback'`, cleanly resetting `reaction_mode` to `alert_only`, clearing `fallback_input`, and hiding the `Fallback` tab upon confirmation.
+
 ## [2.94.2] - 2026-12-09
 
 ### Fixed

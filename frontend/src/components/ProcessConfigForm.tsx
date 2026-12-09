@@ -1464,7 +1464,15 @@ const hasNDICodecIncompatibility = isNDIOutput && (
     (config.fallback_input.input1.type !== 'file' || String(config.fallback_input.input1.path || '').trim() !== '')
   );
 
-  const showFallbackTab = !isTask && config.signal_watchdog?.reaction_mode === 'switch_to_fallback';
+  const hasAnyWatchdogSensor = Boolean(
+    (config.signal_watchdog?.silence_enabled && config.has_audio && config.audio_codec_id !== 'copy') ||
+    ((config.signal_watchdog?.black_enabled || config.signal_watchdog?.freeze_enabled) &&
+      config.has_video &&
+      config.video_codec_id !== 'copy')
+  );
+
+  const showFallbackTab =
+    !isTask && hasAnyWatchdogSensor && config.signal_watchdog?.reaction_mode === 'switch_to_fallback';
 
   useEffect(() => {
     if (!showFallbackTab && activeSection === 'fallback') {

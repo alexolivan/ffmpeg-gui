@@ -2593,6 +2593,7 @@
     "signalMasterSwitchHint": "Pause signal monitoring and fallback without erasing configuration",
     "signalPausedNotice": "Signal Watchdog is temporarily paused. Sensor settings and any configured fallback input remain preserved in JSON, while FFmpeg runs without detection or fallback resource overhead.",
     "confirmClearFallback": "A fallback input is configured. Click OK to remove its configuration, or Cancel to keep it saved without activating it.",
+    "confirmDisableLastSensorFallback": "Disabling the last signal sensor will deactivate Seamless ZMQ Fallback and clear its configured fallback source. Do you want to continue?",
     "reactionSwitchToFallback": "Seamless Input Fallback (ZMQ Live Switch)",
     "fallbackMissingNotice": "Configure a continuity source in the Fallback tab before saving.",
     "applyOverlaysToFallback": "Keep service overlays/logos visible on the fallback signal",

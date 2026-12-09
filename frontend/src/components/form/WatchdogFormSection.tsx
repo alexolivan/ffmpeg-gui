@@ -105,6 +105,35 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
   const anySensorEnabled = enabledSensorCount > 0;
   const singleSensorOnly = enabledSensorCount <= 1;
 
+  const handleSensorToggle = (
+    field: 'silence_enabled' | 'black_enabled' | 'freeze_enabled',
+    checked: boolean
+  ) => {
+    if (checked) {
+      onSignalWatchdogChange({ [field]: true, enabled: true });
+      return;
+    }
+    const remainingSensors =
+      (field !== 'silence_enabled' ? Number(Boolean(sw.silence_enabled && !audioDisabled)) : 0) +
+      (field !== 'black_enabled' ? Number(Boolean(sw.black_enabled && !videoDisabled)) : 0) +
+      (field !== 'freeze_enabled' ? Number(Boolean(sw.freeze_enabled && !videoDisabled)) : 0);
+
+    if (remainingSensors === 0 && sw.reaction_mode === 'switch_to_fallback') {
+      const confirmed = window.confirm(
+        t(
+          'watchdog.confirmDisableLastSensorFallback',
+          'Disabling the last signal sensor will deactivate Seamless ZMQ Fallback and clear its configured fallback source. Do you want to continue?'
+        )
+      );
+      if (!confirmed) return;
+      onClearFallback?.();
+      onSignalWatchdogChange({ [field]: false, reaction_mode: 'alert_only' });
+      return;
+    }
+
+    onSignalWatchdogChange({ [field]: false });
+  };
+
   const backupCandidates = (availableServices || []).filter(
     svc => svc.id !== currentProcessId && (!svc.service_type || svc.service_type === 'ffmpeg_stream')
   );
@@ -324,7 +353,7 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 type="checkbox"
                 disabled={audioDisabled}
                 checked={sw.silence_enabled && !audioDisabled}
-                onChange={e => onSignalWatchdogChange({ silence_enabled: e.target.checked, ...(e.target.checked ? { enabled: true } : {}) })}
+                onChange={e => handleSensorToggle('silence_enabled', e.target.checked)}
                 className="sr-only peer"
               />
               <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
@@ -373,7 +402,7 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 type="checkbox"
                 disabled={videoDisabled}
                 checked={sw.black_enabled && !videoDisabled}
-                onChange={e => onSignalWatchdogChange({ black_enabled: e.target.checked, ...(e.target.checked ? { enabled: true } : {}) })}
+                onChange={e => handleSensorToggle('black_enabled', e.target.checked)}
                 className="sr-only peer"
               />
               <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
@@ -437,7 +466,7 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 type="checkbox"
                 disabled={videoDisabled}
                 checked={sw.freeze_enabled && !videoDisabled}
-                onChange={e => onSignalWatchdogChange({ freeze_enabled: e.target.checked, ...(e.target.checked ? { enabled: true } : {}) })}
+                onChange={e => handleSensorToggle('freeze_enabled', e.target.checked)}
                 className="sr-only peer"
               />
               <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>

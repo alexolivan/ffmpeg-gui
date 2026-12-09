@@ -94,7 +94,7 @@ def get_primary_input1(input_cfg: Optional[dict]) -> dict:
 def is_signal_watchdog_active(sw: Any) -> bool:
     """
     Return True when Signal Watchdog is active: enabled is not False AND
-    either an in-band sensor is enabled or enabled is explicitly True.
+    at least one in-band sensor (silence, black, freeze) is enabled.
     """
     if not isinstance(sw, dict) or not _not_mock(sw):
         return False
@@ -105,7 +105,6 @@ def is_signal_watchdog_active(sw: Any) -> bool:
         sw.get("silence_enabled")
         or sw.get("black_enabled")
         or sw.get("freeze_enabled")
-        or (enabled is True)
     )
 
 

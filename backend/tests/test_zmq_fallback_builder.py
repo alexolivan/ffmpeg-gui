@@ -263,11 +263,26 @@ def test_validation_rules_case1_case2_case3_and_hw_occupancy():
         sw_overrides={"enabled": False},
     )
     assert is_zmq_fallback_enabled(cfg_disabled) is False
+    assert validate_zmq_fallback_config(None, cfg_disabled) == []
     cmd_disabled = ProcessManager(MagicMock())._build_ffmpeg_cmd(_make_service(30, cfg_disabled), "ffmpeg")
     assert "-filter_complex" not in cmd_disabled
     assert "81:99999999:00000000" not in " ".join(cmd_disabled)
     specs_disabled = DecklinkManager.extract_service_decklink_specs({"config": cfg_disabled})
     assert specs_disabled == [("input", "81:696bd273:00000000")]
+
+    # Zero sensors enabled (even with enabled=True) -> inert fallback, no validation error
+    cfg_zero_sensors = _base_decklink_av_config(
+        fb_input=None,
+        sw_overrides={
+            "enabled": True,
+            "silence_enabled": False,
+            "black_enabled": False,
+            "freeze_enabled": False,
+            "reaction_mode": "switch_to_fallback",
+        },
+    )
+    assert is_zmq_fallback_enabled(cfg_zero_sensors) is False
+    assert validate_zmq_fallback_config(None, cfg_zero_sensors) == []
 
     # When enabled, DecklinkManager sees both connectors
     cfg_enabled = dict(cfg_disabled, signal_watchdog=dict(cfg_disabled["signal_watchdog"], enabled=True))
@@ -294,7 +309,7 @@ def test_magewell_active_services_tracks_fallback_only_when_enabled():
     svc.config = {
         "input_config": {"input1": {"type": "decklink", "device": "dl0"}},
         "fallback_input": {"input1": {"type": "v4l2", "device": "/dev/video2"}},
-        "signal_watchdog": {"enabled": True, "reaction_mode": "switch_to_fallback"},
+        "signal_watchdog": {"enabled": True, "black_enabled": True, "reaction_mode": "switch_to_fallback"},
     }
     db = MagicMock()
     db.query.return_value.filter.return_value.all.return_value = [svc]
@@ -303,6 +318,10 @@ def test_magewell_active_services_tracks_fallback_only_when_enabled():
     assert mgr._find_active_services("/dev/video2", "", db) == ["Ingest 1 (ID: 5) [FALLBACK]"]
 
     svc.config["signal_watchdog"]["enabled"] = False
+    assert mgr._find_active_services("/dev/video2", "", db) == []
+
+    svc.config["signal_watchdog"]["enabled"] = True
+    svc.config["signal_watchdog"]["black_enabled"] = False
     assert mgr._find_active_services("/dev/video2", "", db) == []
 
 

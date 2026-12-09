@@ -2593,6 +2593,7 @@
     "signalMasterSwitchHint": "Pausar el monitoratge de senyal i el fallback sense esborrar la configuració",
     "signalPausedNotice": "El Watchdog de Senyal està pausat temporalment. La configuració de sensors i el fallback es mantenen desats en JSON, mentre FFmpeg s'executa sense càrrega addicional de detecció ni d'entrada auxiliar.",
     "confirmClearFallback": "Hi ha un origen de fallback configurat. Prem D'acord per eliminar-ne la configuració, o Cancel·la per conservar-la desada sense activar-la.",
+    "confirmDisableLastSensorFallback": "En desactivar l'últim sensor de senyal es deshabilitarà el Fallback ZMQ i es netejarà la font de fallback configurada. Vols continuar?",
     "reactionSwitchToFallback": "Canvi Automàtic a Entrada Fallback (ZMQ en Viu)",
     "fallbackMissingNotice": "Configura una font de continuïtat a la pestanya Fallback abans de desar.",
     "applyOverlaysToFallback": "Mantenir overlays/logotips del servei visibles sobre el senyal de fallback",

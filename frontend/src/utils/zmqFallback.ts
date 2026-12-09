@@ -45,7 +45,7 @@ const DECKLINK_FORMAT_SPECS: Record<string, { size: string; fps: string }> = {
 export function isSignalWatchdogEnabled(sw: any): boolean {
   if (!sw || typeof sw !== 'object') return false;
   if (sw.enabled === false) return false;
-  return Boolean(sw.silence_enabled || sw.black_enabled || sw.freeze_enabled || sw.enabled === true);
+  return Boolean(sw.silence_enabled || sw.black_enabled || sw.freeze_enabled);
 }
 
 export function isZmqFallbackActive(sw: any, fb?: any): boolean {
