@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.94.1] - 2026-12-09
+
+### Fixed
+- **ZMQ Fallback Persistence on Service Create & Edit (`AuthenticatedDashboard.tsx`, `main.py`, `test_signal_watchdog_zmq.py`)**:
+  - Included `fallback_input` (alongside `watchdog_circuit_breaker`, `allow_auto_start_deps`, and `allow_auto_stop_deps`) in `AuthenticatedDashboard.tsx` `POST /processes` and `PUT /processes/{id}` payloads so configuring a fallback source is persisted and validated instead of failing with `A fallback input source must be configured when reaction mode is 'switch_to_fallback'`.
+  - Fixed `create_process` in `backend/main.py` referencing `db_proc` before ORM instantiation when checking `fallback_input`, supported explicitly clearing `fallback_input` when sent as `null` on `PUT /processes/{id}`, and exposed `fallback_input` in `_serialize_service`.
+
 ## [2.94.0] - 2026-12-07
 
 ### Added

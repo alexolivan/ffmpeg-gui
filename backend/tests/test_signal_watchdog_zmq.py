@@ -8,8 +8,14 @@ from unittest.mock import MagicMock, patch
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
 from core.authz import AuthzContext, authorize_http_request
 from core.process_manager import ConfirmSwitchRequiredError, ProcessManager
+from database.db import Base, get_db
 
 
 def _make_zmq_media_proc(proc_id=501, logic="or", enabled=True):
@@ -248,3 +254,100 @@ class TestSignalWatchdogZmqStateMachine(unittest.TestCase):
                 self.assertEqual(audit_mock.call_args[0][0], "SERVICE_SWITCH_INPUT")
 
         asyncio.run(_run())
+
+    def test_http_create_and_update_alsa_lavfi_fallback_persistence_and_clear(self):
+        import main as app_main
+
+        engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        Base.metadata.create_all(bind=engine)
+
+        def override_get_db():
+            db = TestingSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app_main.app.dependency_overrides[get_db] = override_get_db
+        try:
+            client = TestClient(app_main.app)
+            base_payload = {
+                "name": "ALSA ZMQ Tone Test",
+                "service_type": "ffmpeg_stream",
+                "input_config": {
+                    "has_video": False,
+                    "has_audio": True,
+                    "use_secondary_input": False,
+                    "input1": {"type": "alsa", "device": "hw:1,0,0"},
+                },
+                "output_config": {
+                    "type": "srt",
+                    "host": "127.0.0.1",
+                    "port": "9101",
+                    "mode": "listener",
+                },
+                "codec_config": {"acodec": "libopus", "audio_params": {"bitrate": "128k"}},
+                "filter_config": {},
+                "signal_watchdog": {
+                    "enabled": True,
+                    "silence_enabled": True,
+                    "silence_threshold_db": -50,
+                    "silence_duration": 5,
+                    "condition_logic": "or",
+                    "recovery_delay": 10,
+                    "reaction_mode": "alert_only",
+                },
+            }
+
+            with patch("core.authz.AuthzContext.from_request", return_value=AuthzContext.owner()), \
+                 patch("core.zmq_controller.is_pyzmq_available", return_value=True), \
+                 patch("core.zmq_controller.probe_ffmpeg_zmq_support", return_value={"supported": True, "filters": ["zmq", "azmq", "streamselect"]}):
+                res_create = client.post("/processes", json=base_payload)
+                self.assertEqual(res_create.status_code, 200, res_create.text)
+                created = res_create.json()
+                proc_id = created["id"]
+
+                # Enable switch_to_fallback + 1kHz sine lavfi_audio fallback via PUT /processes/{id}
+                fb_payload = {
+                    **base_payload,
+                    "signal_watchdog": {
+                        **base_payload["signal_watchdog"],
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "use_secondary_input": False,
+                        "input1": {"type": "lavfi_audio", "pattern": "sine=f=1000:r=48000"},
+                    },
+                }
+                res_put = client.put(f"/processes/{proc_id}", json=fb_payload)
+                self.assertEqual(res_put.status_code, 200, res_put.text)
+                updated = res_put.json()
+                self.assertEqual(
+                    updated["config"]["fallback_input"]["input1"]["type"],
+                    "lavfi_audio",
+                )
+                self.assertEqual(
+                    updated["config"]["fallback_input"]["input1"]["pattern"],
+                    "sine=f=1000:r=48000",
+                )
+
+                # Clear fallback_input explicitly when switching away from switch_to_fallback
+                clear_payload = {
+                    **base_payload,
+                    "signal_watchdog": {
+                        **base_payload["signal_watchdog"],
+                        "reaction_mode": "alert_only",
+                    },
+                    "fallback_input": None,
+                }
+                res_clear = client.put(f"/processes/{proc_id}", json=clear_payload)
+                self.assertEqual(res_clear.status_code, 200, res_clear.text)
+                cleared = res_clear.json()
+                self.assertNotIn("fallback_input", cleared.get("config") or {})
+        finally:
+            app_main.app.dependency_overrides.pop(get_db, None)

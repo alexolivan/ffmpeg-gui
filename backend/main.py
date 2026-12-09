@@ -6272,13 +6272,19 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
         output_config=output_cfg
     )
 
+    proc_cfg = dict(proc_in.config) if proc_in.config is not None else {}
+    if proc_in.signal_watchdog is not None:
+        proc_cfg["signal_watchdog"] = proc_in.signal_watchdog
+    if proc_in.fallback_input is not None:
+        proc_cfg["fallback_input"] = proc_in.fallback_input
+
     if svc_type == "ffmpeg_stream":
         if input_cfg is not None:
             sanitize_process_config_data(input_cfg, filter_cfg or {})
         if output_cfg is not None:
             sanitize_output_config_data(output_cfg)
         from core.media_manager import validate_and_sync_media_io_config
-        fb_cfg = (db_proc.config or {}).get("fallback_input")
+        fb_cfg = proc_cfg.get("fallback_input")
         validate_and_sync_media_io_config(
             db,
             ctx,
@@ -6287,16 +6293,6 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
             filter_cfg,
             fallback_cfg=fb_cfg if isinstance(fb_cfg, dict) else None,
         )
-
-    proc_cfg = dict(proc_in.config) if proc_in.config is not None else {}
-    if proc_in.signal_watchdog is not None:
-        proc_cfg["signal_watchdog"] = proc_in.signal_watchdog
-    if proc_in.fallback_input is not None:
-        proc_cfg["fallback_input"] = proc_in.fallback_input
-
-    if svc_type == "ffmpeg_stream" and isinstance(proc_cfg.get("fallback_input"), dict):
-        from core.media_manager import validate_and_sync_media_io_config
-        validate_and_sync_media_io_config(db, ctx, None, None, None, fallback_cfg=proc_cfg["fallback_input"])
 
     eff_cfg = {
         "input_config": input_cfg or {},
@@ -6470,9 +6466,13 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
             flag_modified(db_proc, "config")
         except Exception:
             pass
-    if proc_in.fallback_input is not None:
+    fb_field_set = "fallback_input" in getattr(proc_in, "model_fields_set", set())
+    if proc_in.fallback_input is not None or fb_field_set:
         cfg_copy = dict(db_proc.config or {})
-        cfg_copy["fallback_input"] = proc_in.fallback_input
+        if proc_in.fallback_input is not None:
+            cfg_copy["fallback_input"] = proc_in.fallback_input
+        else:
+            cfg_copy.pop("fallback_input", None)
         db_proc.config = cfg_copy
         try:
             flag_modified(db_proc, "config")
@@ -6488,7 +6488,7 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
         "signal_watchdog": sw_to_validate or {},
         "fallback_input": (db_proc.config or {}).get("fallback_input") or {},
     }
-    if proc_in.signal_watchdog is not None or proc_in.fallback_input is not None or proc_in.config is not None:
+    if proc_in.signal_watchdog is not None or proc_in.fallback_input is not None or fb_field_set or proc_in.config is not None:
         _validate_signal_watchdog_config(db, process_id, sw_to_validate, full_cfg=eff_validate_cfg)
 
     # Handle config sanitization on update for ffmpeg streams
@@ -9227,6 +9227,7 @@ def _serialize_service(p) -> dict:
         "is_shared_with_peers": getattr(p, 'is_shared_with_peers', False),
         "allow_peer_lease": getattr(p, 'allow_peer_lease', False),
         "signal_watchdog": (p.config or {}).get("signal_watchdog") or {},
+        "fallback_input": (p.config or {}).get("fallback_input"),
         **_get_runtime_watchdog_payload(p.id),
         "log_file_path": process_manager.get_process_log_path(p.id),
     }
