@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.94.4] - 2026-12-09
+
+### Fixed
+- **Frozen / Theme-Safe Disabled UI for Master Signal Watchdog Toggle (`WatchdogFormSection.tsx`, `ProcessConfigForm.tsx`, `en/es/ca.json`)**:
+  - Wrapped In-Band Signal Watchdog sensors, evaluation logic, and Fallback tab inputs in a disabled `<fieldset>` when the master toggle is turned off (`enabled === false`), visually graying out active child switches using `--track-bg` / `--text-secondary` tokens across all 5 themes while preserving their saved positions and values.
+  - Replaced misleading `"temporarily paused"` / `"in JSON"` phrasing with clear wording noting that settings remain saved and restarting the service is required for FFmpeg changes to apply.
+
 ## [2.94.3] - 2026-12-09
 
 ### Fixed

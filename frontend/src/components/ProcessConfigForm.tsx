@@ -2025,10 +2025,14 @@ const hasNDICodecIncompatibility = isNDIOutput && (
 
             {config.signal_watchdog?.enabled === false && (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-[var(--text-primary)]">
-                {t('watchdog.signalPausedNotice', 'Signal Watchdog is temporarily paused. Sensor settings and any configured fallback input remain preserved in JSON, while FFmpeg runs without detection or fallback resource overhead.')}
+                {t('watchdog.signalPausedNotice', 'In-Band Signal Watchdog is disabled. Your sensor parameters and fallback source stay saved, while FFmpeg runs without signal detectors or fallback inputs (requires restarting the service to apply).')}
               </div>
             )}
 
+            <fieldset
+              disabled={config.signal_watchdog?.enabled === false}
+              className={`space-y-4 border-0 p-0 m-0 min-w-0 transition-opacity ${config.signal_watchdog?.enabled === false ? 'opacity-50 pointer-events-none select-none' : ''}`}
+            >
             {zmqEligibility.silentStatus === 'blocked_by_silence' && (
               <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-400">
                 {t('watchdog.fallbackBlockedBySilence', 'Cannot save a silent fallback while the Silence Detection sensor is enabled.')}
@@ -2134,6 +2138,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 />
               </div>
             )}
+            </fieldset>
           </div>
         )}
 

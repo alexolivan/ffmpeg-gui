@@ -318,24 +318,28 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
             </p>
           </div>
           {(anySensorEnabled || !swMasterEnabled) && (
-            <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5" title={t('watchdog.signalMasterSwitchHint', 'Pause signal monitoring and fallback without erasing configuration')}>
+            <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5" title={t('watchdog.signalMasterSwitchHint', 'Disable signal monitoring and fallback without erasing saved settings')}>
               <input
                 type="checkbox"
                 checked={swMasterEnabled}
                 onChange={e => onSignalWatchdogChange({ enabled: e.target.checked })}
                 className="sr-only peer"
               />
-              <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
+              <div className="w-9 h-5 bg-[var(--track-bg)] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
             </label>
           )}
         </div>
 
         {!swMasterEnabled && anySensorEnabled && (
           <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)]">
-            {t('watchdog.signalPausedNotice', 'Signal Watchdog is temporarily paused. Sensor settings and any configured fallback input remain preserved in JSON, while FFmpeg runs without detection or fallback resource overhead.')}
+            {t('watchdog.signalPausedNotice', 'In-Band Signal Watchdog is disabled. Your sensor parameters and fallback source stay saved, while FFmpeg runs without signal detectors or fallback inputs (requires restarting the service to apply).')}
           </div>
         )}
 
+        <fieldset
+          disabled={!swMasterEnabled}
+          className={`space-y-3 border-0 p-0 m-0 min-w-0 transition-opacity ${!swMasterEnabled ? 'opacity-50 pointer-events-none select-none' : ''}`}
+        >
         {(isAudioCopy || isVideoCopy) && (
           <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
             {t('watchdog.streamCopyWarning', 'In-band signal sensors are unavailable while the corresponding stream is set to Stream Copy (passthrough).')}
@@ -356,7 +360,7 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 onChange={e => handleSensorToggle('silence_enabled', e.target.checked)}
                 className="sr-only peer"
               />
-              <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
+              <div className={`w-9 h-5 bg-[var(--track-bg)] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all ${swMasterEnabled ? 'peer-checked:bg-brand-lime' : 'peer-checked:bg-[var(--text-secondary)]/40'}`}></div>
             </label>
           </div>
           {sw.silence_enabled && !audioDisabled && (
@@ -405,7 +409,7 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 onChange={e => handleSensorToggle('black_enabled', e.target.checked)}
                 className="sr-only peer"
               />
-              <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
+              <div className={`w-9 h-5 bg-[var(--track-bg)] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all ${swMasterEnabled ? 'peer-checked:bg-brand-lime' : 'peer-checked:bg-[var(--text-secondary)]/40'}`}></div>
             </label>
           </div>
           {sw.black_enabled && !videoDisabled && (
@@ -469,7 +473,7 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 onChange={e => handleSensorToggle('freeze_enabled', e.target.checked)}
                 className="sr-only peer"
               />
-              <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
+              <div className={`w-9 h-5 bg-[var(--track-bg)] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all ${swMasterEnabled ? 'peer-checked:bg-brand-lime' : 'peer-checked:bg-[var(--text-secondary)]/40'}`}></div>
             </label>
           </div>
           {sw.freeze_enabled && !videoDisabled && (
@@ -656,6 +660,7 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
             )}
           </div>
         )}
+        </fieldset>
       </div>
     </div>
   );
