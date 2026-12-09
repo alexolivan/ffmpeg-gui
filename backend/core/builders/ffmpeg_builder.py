@@ -680,10 +680,13 @@ class FFmpegCommandBuilder:
         elif input_type == 'lavfi_audio':
             pattern = input_cfg.get('pattern', 'sine')
             frequency = input_cfg.get('frequency')
-            
+
             lavfi_str = pattern
             if pattern == 'sine' and frequency:
                 lavfi_str = f"sine=frequency={frequency}"
+            if lavfi_str.startswith('sine') and 'sample_rate=' not in lavfi_str and ':r=' not in lavfi_str and '=r=' not in lavfi_str:
+                sep = ':' if '=' in lavfi_str else '='
+                lavfi_str = f"{lavfi_str}{sep}sample_rate=48000"
             cmd += ["-f", "lavfi", "-i", lavfi_str]
 
     @classmethod
@@ -1451,7 +1454,28 @@ class FFmpegCommandBuilder:
                     graph_parts[-1] = graph_parts[-1][:-len("[v_zmq]")] + "[vout_main]"
 
         if has_audio:
-            a0_filters = ["aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"]
+            pri_a_cfg = (
+                input_cfg.get('input2')
+                if input_cfg.get('use_secondary_input') and isinstance(input_cfg.get('input2'), dict)
+                else (input_cfg.get('input1') if isinstance(input_cfg.get('input1'), dict) else input_cfg)
+            )
+            pri_a_type = str((pri_a_cfg or {}).get('type') or '').strip().lower()
+            normalize_pri_audio = (not has_video) or (pri_a_type in ('alsa', 'pipewire'))
+
+            a0_filters = []
+            if normalize_pri_audio:
+                aresample_cfg = filter_cfg.get('aresample')
+                aresample_str = "aresample=48000:async=1:first_pts=0"
+                if isinstance(aresample_cfg, dict) and aresample_cfg.get('enabled') and aresample_cfg.get('mode') == 'advanced':
+                    ar_params = ["async=1"]
+                    if aresample_cfg.get('min_comp') is not None:
+                        ar_params.append(f"min_comp={aresample_cfg['min_comp']}")
+                    if aresample_cfg.get('min_hard_comp') is not None:
+                        ar_params.append(f"min_hard_comp={aresample_cfg['min_hard_comp']}")
+                    ar_params.append("first_pts=0")
+                    aresample_str = f"aresample=48000:{':'.join(ar_params)}"
+                a0_filters.extend(["asetpts=PTS-STARTPTS", aresample_str])
+            a0_filters.append("aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo")
             if acodec != 'copy' and bool(signal_watchdog.get('silence_enabled')):
                 s_thr = signal_watchdog.get('silence_threshold_db', -50)
                 s_dur = signal_watchdog.get('silence_duration', 15)
@@ -1461,13 +1485,15 @@ class FFmpegCommandBuilder:
 
             a1_filters = [
                 "asetpts=PTS-STARTPTS",
-                "aresample=48000:async=1",
+                "aresample=48000:async=1:first_pts=0",
                 "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
                 "volume@va1=volume=0",
             ]
             graph_parts.append(f"[{fb_a_idx}:a]{','.join(a1_filters)}[a1]")
 
             mix_chain = ["amix=inputs=2:duration=first:dropout_transition=0:normalize=0"]
+            if not has_video:
+                mix_chain.append("asetpts=N/SR/TB")
             post_af = FilterGraphBuilder.build_audio_filters(
                 filter_cfg,
                 signal_watchdog=None,

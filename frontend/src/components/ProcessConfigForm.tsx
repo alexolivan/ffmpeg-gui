@@ -2251,7 +2251,6 @@ const hasNDICodecIncompatibility = isNDIOutput && (
               currentProcessId={initialConfig?.id ?? null}
               zmqEligibility={zmqEligibility}
               hasConfiguredFallback={hasConfiguredFallback}
-              onOpenFallbackTab={() => setActiveSection('fallback')}
               onClearFallback={() =>
                 setConfig(prev => ({
                   ...prev,

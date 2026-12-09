@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.94.2] - 2026-12-09
+
+### Fixed
+- **Audio-Only & ALSA ZMQ `amix` Non-Monotonic DTS / Icecast Playback Drops (`ffmpeg_builder.py`, `test_zmq_fallback_builder.py`)**:
+  - Normalized primary ALSA / PipeWire and audio-only branches entering `amix` with `asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0` (eliminating wallclock UNIX-epoch timestamp mismatches against fallback `PTS=0` streams) while keeping A+V DeckLink primary branches untouched.
+  - Appended `asetpts=N/SR/TB` immediately after `amix` on audio-only ZMQ graphs so sample timestamps reaching `libmp3lame` / `libopus` / `aac` and Icecast2/SRT muxers remain strictly monotonic (`Queue input is backward in time` / `non monotonically increasing dts to muxer` resolved).
+  - Defaulted `lavfi_audio` `sine` sample rate to `48000` Hz when unspecified.
+
+### Changed
+- **Watchdog Reaction UI (`WatchdogFormSection.tsx`, `ProcessConfigForm.tsx`, `en/es/ca.json`)**:
+  - Removed the redundant secondary box and `Configure Fallback Input →` button beside the reaction dropdown; replaced with a clean informational banner below the selector when `switch_to_fallback` is active without a configured fallback source.
+
 ## [2.94.1] - 2026-12-09
 
 ### Fixed

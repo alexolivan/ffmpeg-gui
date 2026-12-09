@@ -186,8 +186,8 @@ def test_audio_only_uses_azmq_and_no_preview_stream():
     assert "-vn" in cmd
     assert "streamselect" not in fc
     assert "azmq=b=ipc\\\\:///dev/shm/ffmpeg_gui_zmq_15.sock[aout]" in fc
-    assert "silencedetect=n=-45dB:d=10,volume@va0=volume=1[a0]" in fc
-    assert "amix=inputs=2:duration=first:dropout_transition=0:normalize=0,highpass=f=40,alimiter=limit=-0.1dB:release=50,azmq=" in fc
+    assert "[0:a]asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,silencedetect=n=-45dB:d=10,volume@va0=volume=1[a0]" in fc
+    assert "amix=inputs=2:duration=first:dropout_transition=0:normalize=0,asetpts=N/SR/TB,highpass=f=40,alimiter=limit=-0.1dB:release=50,azmq=" in fc
     # Rule XIII: audio-only never creates -map 0:v or preview jpeg
     assert "-map 0:v" not in cmd_str
     assert "preview_15.jpg" not in cmd_str

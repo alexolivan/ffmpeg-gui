@@ -67,7 +67,6 @@ interface WatchdogFormSectionProps {
   currentProcessId?: number | null;
   zmqEligibility?: ZmqFallbackEligibility | null;
   hasConfiguredFallback?: boolean;
-  onOpenFallbackTab?: () => void;
   onClearFallback?: () => void;
 }
 
@@ -91,7 +90,6 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
   currentProcessId,
   zmqEligibility,
   hasConfiguredFallback = false,
-  onOpenFallbackTab,
   onClearFallback,
 }) => {
   const { t } = useTranslation();
@@ -554,36 +552,6 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 </select>
               </div>
 
-              {sw.reaction_mode === 'switch_to_fallback' && (
-                <div className="flex flex-col justify-between gap-2 p-2.5 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[var(--text-primary)]">
-                      {t('watchdog.fallbackSourceReady', 'Fallback Input Source')}
-                    </span>
-                    {onOpenFallbackTab && (
-                      <button
-                        type="button"
-                        onClick={onOpenFallbackTab}
-                        className="px-2.5 py-1 rounded-md bg-brand-lime/15 text-brand-lime border border-brand-lime/30 hover:bg-brand-lime/25 text-[11px] font-bold transition-colors"
-                      >
-                        {t('watchdog.configureFallbackSource', 'Configure Fallback Input →')}
-                      </button>
-                    )}
-                  </div>
-                  {hasVideo && (
-                    <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(sw.apply_overlays_to_fallback)}
-                        onChange={e => onSignalWatchdogChange({ apply_overlays_to_fallback: e.target.checked })}
-                        className="rounded border-[var(--glass-border)] accent-brand-lime"
-                      />
-                      <span>{t('watchdog.applyOverlaysToFallback', 'Keep service overlays/logos visible on the fallback signal')}</span>
-                    </label>
-                  )}
-                </div>
-              )}
-
               {sw.reaction_mode === 'activate_backup' && (
                 <div>
                   <label className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
@@ -627,6 +595,27 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 </div>
               )}
             </div>
+
+            {sw.reaction_mode === 'switch_to_fallback' && (!hasConfiguredFallback || hasVideo) && (
+              <div className="space-y-2.5">
+                {!hasConfiguredFallback && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)]">
+                    {t('watchdog.fallbackMissingNotice', 'Configure a continuity source in the Fallback tab before saving.')}
+                  </div>
+                )}
+                {hasVideo && (
+                  <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(sw.apply_overlays_to_fallback)}
+                      onChange={e => onSignalWatchdogChange({ apply_overlays_to_fallback: e.target.checked })}
+                      className="rounded border-[var(--glass-border)] accent-brand-lime"
+                    />
+                    <span>{t('watchdog.applyOverlaysToFallback', 'Keep service overlays/logos visible on the fallback signal')}</span>
+                  </label>
+                )}
+              </div>
+            )}
 
             {zmqEligibility && !zmqEligibility.eligible && zmqEligibility.reason && (
               <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)] space-y-1">
