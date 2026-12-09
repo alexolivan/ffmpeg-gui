@@ -608,16 +608,9 @@ class ProcessManager:
                 # Check if this FFmpeg process consumes or produces to a PipeWire Hub
                 pw_provider_id = None
                 if svc_type not in ("mediamtx_hub", "icecast_server", "pipewire_hub", "desktop", "kiosk_browser"):
-                    inp_c = cfg.get("input_config", {})
-                    out_c = cfg.get("output_config", {})
-                    check_targets = [inp_c, out_c]
-                    if isinstance(inp_c, dict):
-                        if "input1" in inp_c:
-                            check_targets.append(inp_c.get("input1"))
-                        if "input2" in inp_c:
-                            check_targets.append(inp_c.get("input2"))
+                    check_targets = self._iter_pipewire_targets(cfg)
                     for c in check_targets:
-                        if c and isinstance(c, dict) and c.get("type") in ("pipewire", "pipewire_hub"):
+                        if c.get("type") in ("pipewire", "pipewire_hub"):
                             cand_id = c.get("provider_service_id") or c.get("pipewire_service_id")
                             if cand_id:
                                 try:
@@ -628,7 +621,7 @@ class ProcessManager:
 
                     if not pw_provider_id:
                         for c in check_targets:
-                            if c and isinstance(c, dict) and c.get("type") in ("pipewire", "pipewire_hub"):
+                            if c.get("type") in ("pipewire", "pipewire_hub"):
                                 pw_hubs = session.query(Service).filter(Service.service_type == "pipewire_hub").all()
                                 if len(pw_hubs) == 1:
                                     pw_provider_id = pw_hubs[0].id
@@ -1647,16 +1640,8 @@ class ProcessManager:
                                                 dependent_pids.append(svc.id)
                         else:
                             cfg = svc.config or {}
-                            inp_c = cfg.get("input_config", {})
-                            out_c = cfg.get("output_config", {})
-                            check_targets = [inp_c, out_c]
-                            if isinstance(inp_c, dict):
-                                if "input1" in inp_c:
-                                    check_targets.append(inp_c.get("input1"))
-                                if "input2" in inp_c:
-                                    check_targets.append(inp_c.get("input2"))
-                            for c in check_targets:
-                                if c and isinstance(c, dict) and c.get("type") in ("pipewire", "pipewire_hub"):
+                            for c in self._iter_pipewire_targets(cfg):
+                                if c.get("type") in ("pipewire", "pipewire_hub"):
                                     cand_id = c.get("provider_service_id") or c.get("pipewire_service_id")
                                     if (cand_id and int(cand_id) == hub_id) or (not cand_id and is_single_hub):
                                         if svc.id not in dependent_pids:
@@ -3275,6 +3260,36 @@ class ProcessManager:
         ]
 
         return xvfb_cmd, xset_cmd, xsetroot_cmd, x11vnc_cmd, display_num, vnc_port
+
+    @staticmethod
+    def _iter_pipewire_targets(cfg: dict) -> List[dict]:
+        """Collect all PipeWire-eligible endpoint dicts across primary I/O and active ZMQ fallback."""
+        if not isinstance(cfg, dict):
+            return []
+        inp_c = cfg.get("input_config", {})
+        out_c = cfg.get("output_config", {})
+        targets: List[Any] = [inp_c, out_c]
+        if isinstance(inp_c, dict):
+            if "input1" in inp_c:
+                targets.append(inp_c.get("input1"))
+            if "input2" in inp_c:
+                targets.append(inp_c.get("input2"))
+
+        try:
+            from core.zmq_fallback import is_zmq_fallback_enabled
+        except ImportError:
+            from backend.core.zmq_fallback import is_zmq_fallback_enabled
+
+        if is_zmq_fallback_enabled(cfg):
+            fb_c = cfg.get("fallback_input")
+            if isinstance(fb_c, dict):
+                targets.append(fb_c)
+                if "input1" in fb_c:
+                    targets.append(fb_c.get("input1"))
+                if fb_c.get("use_secondary_input") and "input2" in fb_c:
+                    targets.append(fb_c.get("input2"))
+
+        return [t for t in targets if isinstance(t, dict)]
 
     @staticmethod
     def _is_sound_server_available() -> bool:

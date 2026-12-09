@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.94.5] - 2026-12-09
+
+### Fixed
+- **PipeWire Runtime Environment & Matrix Link Reconciliation for ZMQ Fallback (`process_manager.py`, `pipewire_matrix_supervisor.py`)**:
+  - Extended `ProcessManager` (`_iter_pipewire_targets`) so FFmpeg services with a PipeWire sink configured inside active ZMQ `fallback_input` (e.g. primary ALSA + fallback `master_bus.monitor`) receive `PULSE_SERVER`, `PIPEWIRE_RUNTIME_DIR`, and `PULSE_RUNTIME_PATH` (including single-hub implicit resolution) and reconnect cleanly on PipeWire Hub cascading restarts.
+  - Updated `PipeWireMatrixSupervisor` (`_resolve_desired_links`, `reconcile`) to emit and reconcile `ffmpeg_service_{id}_fallback` `monitor_capture` links with isolated aliases and missing-node tracking so active fallback PipeWire inputs attach cleanly even alongside primary PipeWire inputs without colliding.
+
 ## [2.94.4] - 2026-12-09
 
 ### Fixed
