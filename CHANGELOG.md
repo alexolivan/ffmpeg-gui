@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.95.0] - 2026-12-10
+
+### Added
+- **Reusable Search & Multi-Facet Filter Bar for Services & Tasks (`listFilters.ts`, `ResourceFilterBar.tsx`, `ServicesView.tsx`, `ScheduledTasks.tsx`)**:
+  - Added a shared theme-safe filter bar above Services and Scheduled Tasks with text search (name, alias, ID, host/port, device, sink, mount, cron), service/task subtype pills with live counts, dynamic FFmpeg input/output type dropdowns (including secondary inputs and synonymous protocol normalization), and schedule-mode filtering for Tasks.
+  - Filter selections persist per view in `sessionStorage` so navigating into edit modals preserves active filters, and zero-match filters show a clear reset state.
+
+### Fixed
+- **Watchdog Failover Reaction Cancel Confirmation (`WatchdogFormSection.tsx`, `en/es/ca.json`)**:
+  - Clicking **Cancel** on the confirmation prompt when switching away from `switch_to_fallback` now aborts the dropdown change completely instead of still switching `reaction_mode` and hiding the Fallback tab.
+- **Service Card Signal Watchdog Badges When Master Toggle Disabled (`FfmpegServiceCard.tsx`, `UnifiedServiceCard.tsx`, `ProcessConfigForm.tsx`)**:
+  - Gated card Watchdog sensor badges (`Silence`, `Black`, `Freeze`), backup reaction indicator, and `hasCpuFilters` VRAM pipeline hint on `signal_watchdog.enabled !== false` so disabling the master Signal Watchdog switch accurately clears stale active-sensor indicators from service cards.
+- **Browser Password-Manager Autofill on SRT & Icecast Credential Fields (`InputSourcePanel.tsx`, `DestinationPanel.tsx`)**:
+  - Added `autoComplete="off"` / `autoComplete="new-password"`, `data-lpignore="true"`, and `data-1p-ignore="true"` to manual direct SRT, MediaMTX external SRT, and Icecast password/passphrase inputs so browsers stop injecting saved GUI login credentials into unauthenticated stream endpoints.
+
 ## [2.94.5] - 2026-12-09
 
 ### Fixed

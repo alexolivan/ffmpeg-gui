@@ -2288,7 +2288,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 }
                 codecId={config.video_codec_id}
                 audioCodecId={config.audio_codec_id}
-                hasCpuFilters={!!((config.filters.overlays && config.filters.overlays.length > 0) || (!isTask && (config.signal_watchdog?.black_enabled || config.signal_watchdog?.freeze_enabled)))}
+                hasCpuFilters={!!((config.filters.overlays && config.filters.overlays.length > 0) || (!isTask && config.signal_watchdog?.enabled !== false && (config.signal_watchdog?.black_enabled || config.signal_watchdog?.freeze_enabled)))}
                 inputType={config.input1.type}
                 outputType={config.output.type}
                 filters={config.filters}

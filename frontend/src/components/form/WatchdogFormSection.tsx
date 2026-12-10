@@ -565,9 +565,14 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                   onChange={e => {
                     const nextMode = e.target.value as 'alert_only' | 'restart_self' | 'activate_backup' | 'switch_to_fallback';
                     if (sw.reaction_mode === 'switch_to_fallback' && nextMode !== 'switch_to_fallback' && hasConfiguredFallback) {
-                      if (window.confirm(t('watchdog.confirmClearFallback', 'A fallback input is configured. Click OK to remove its configuration, or Cancel to keep it saved without activating it.'))) {
-                        onClearFallback?.();
-                      }
+                      const confirmed = window.confirm(
+                        t(
+                          'watchdog.confirmClearFallback',
+                          'Changing the failover reaction mode will remove the configured fallback input. Do you want to continue?'
+                        )
+                      );
+                      if (!confirmed) return;
+                      onClearFallback?.();
                     }
                     onSignalWatchdogChange({ reaction_mode: nextMode });
                   }}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import ProcessConfigForm from './ProcessConfigForm';
 import { ServiceRestartTaskForm } from './modals/ServiceRestartTaskForm';
@@ -8,6 +8,18 @@ import { TaskTypePickerModal, type TaskCategory } from './modals/TaskTypePickerM
 import { formatInputDesc, formatOutputDesc } from '../utils/formatters';
 import { useIoDisplayContext } from '../hooks/useIoDisplayContext';
 import { formatDateTime24h, formatTime24h } from '../utils/dateTimeFormat';
+import { ResourceFilterBar } from './common/ResourceFilterBar';
+import {
+  collectAvailableIoTypes,
+  computeCategoryCounts,
+  DEFAULT_RESOURCE_FILTER_STATE,
+  filterTasks,
+  getTaskCategory,
+  hasActiveResourceFilters,
+  loadFilterState,
+  saveFilterState,
+  type ResourceFilterState,
+} from '../utils/listFilters';
 import {
   getActiveExecutionSignature,
   getOrchestratorAction,
@@ -67,6 +79,14 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
   const [logs, setLogs] = useState<any[]>([]);
   const [taskTriggerPending, setTaskTriggerPending] = useState<Record<number, boolean>>({});
   const [execStopPending, setExecStopPending] = useState<Record<number, boolean>>({});
+  const [filterState, setFilterState] = useState<ResourceFilterState>(() =>
+    loadFilterState('ffmpeg_gui_tasks_filter')
+  );
+
+  const handleFilterChange = (next: ResourceFilterState) => {
+    setFilterState(next);
+    saveFilterState('ffmpeg_gui_tasks_filter', next);
+  };
 
   // Logs autoscroll reference
   const logsContainerRef = useRef<HTMLDivElement>(null);
@@ -429,6 +449,22 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
   const canConvertService = canCreateService(permissions, 'ffmpeg_stream');
   const visibleTasks = tasks.filter(task => hasMinLevel(getTaskLevel(permissions, task), 'monitor'));
 
+  const taskCategoryCounts = useMemo(
+    () => computeCategoryCounts(visibleTasks, getTaskCategory),
+    [visibleTasks]
+  );
+  const { inputTypes: taskInputTypes, outputTypes: taskOutputTypes } = useMemo(
+    () => collectAvailableIoTypes(visibleTasks, (task) => getTaskCategory(task) === 'ffmpeg'),
+    [visibleTasks]
+  );
+  const filteredTasks = useMemo(
+    () => filterTasks(visibleTasks, filterState),
+    [visibleTasks, filterState]
+  );
+  const activeFilteredTasks = filteredTasks.filter(t => t.schedule_type === 'manual' || t.is_active);
+  const pausedFilteredTasks = filteredTasks.filter(t => t.schedule_type !== 'manual' && !t.is_active);
+  const filtersActive = hasActiveResourceFilters(filterState);
+
   // Metrics
   const totalTasks = visibleTasks.length;
   const activeTasks = visibleTasks.filter(t => t.schedule_type === 'manual' || t.is_active).length;
@@ -574,7 +610,54 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
         </div>
       </div>
 
+      {/* FILTER BAR */}
+      {visibleTasks.length > 0 && (
+        <ResourceFilterBar
+          value={filterState}
+          onChange={handleFilterChange}
+          totalCount={visibleTasks.length}
+          filteredCount={filteredTasks.length}
+          ffmpegCategoryValue="ffmpeg"
+          searchPlaceholder={t('filtersBar.searchPlaceholderTasks', 'Search tasks by name, alias, ID, cron, device...')}
+          categories={['ffmpeg', 'service_restart', 'media_cleanup', 'forge_build', 'system'].map((cat) => ({
+            value: cat,
+            label: t(`filtersBar.taskCat_${cat}`, cat),
+            count: taskCategoryCounts[cat] || 0,
+          }))}
+          inputOptions={taskInputTypes.map((io) => ({
+            value: io,
+            label: t(`filtersBar.io_${io}`, io.toUpperCase()),
+          }))}
+          outputOptions={taskOutputTypes.map((io) => ({
+            value: io,
+            label: t(`filtersBar.io_${io}`, io.toUpperCase()),
+          }))}
+          scheduleOptions={[
+            { value: 'recurring', label: t('filtersBar.scheduleRecurring', 'Recurring (Cron)') },
+            { value: 'one_shot', label: t('filtersBar.scheduleOneShot', 'One-Shot') },
+            { value: 'manual', label: t('filtersBar.scheduleManual', 'Manual (On-Demand)') },
+          ]}
+        />
+      )}
+
       {/* TASKS LIST - TWO STACKS (ACTIVE VS DISABLED) */}
+      {!loading && !error && filtersActive && filteredTasks.length === 0 ? (
+        <div className="glass-card p-8 text-center space-y-3">
+          <p className="text-sm font-bold text-[var(--text-primary)]">
+            {t('filtersBar.noResultsTitle', 'No matches for the active filters')}
+          </p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {t('filtersBar.noResultsHint', 'Try relaxing the search query or resetting category/I/O filters.')}
+          </p>
+          <button
+            type="button"
+            onClick={() => handleFilterChange({ ...DEFAULT_RESOURCE_FILTER_STATE })}
+            className="pill-button bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)] hover:border-brand-lime/40 hover:text-brand-lime text-xs py-1.5 px-4 cursor-pointer"
+          >
+            {t('filtersBar.clear', 'Clear filters')}
+          </button>
+        </div>
+      ) : (
       <div className="space-y-6">
         {/* Active & On-Demand Tasks */}
         <div className="glass-card p-4 md:p-5 bg-white/5 border-white/5">
@@ -584,13 +667,13 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
             <div className="py-12 text-center text-text-secondary animate-pulse">{t('common.loading', 'Loading task configurations...')}</div>
           ) : error ? (
             <div className="py-8 text-center text-red-400 font-bold border border-red-500/20 rounded-2xl bg-red-500/5">{error}</div>
-          ) : visibleTasks.filter(t => t.schedule_type === 'manual' || t.is_active).length === 0 ? (
+          ) : activeFilteredTasks.length === 0 ? (
             <div className="py-12 text-center text-white/20 italic border border-dashed border-white/5 rounded-2xl">
               {t('tasks.noActiveTasks', 'No active or on-demand tasks.')}
             </div>
           ) : (
             <div className="divide-y divide-white/5">
-              {visibleTasks.filter(t => t.schedule_type === 'manual' || t.is_active).map(task => {
+              {activeFilteredTasks.map(task => {
                 const cardExecState = resolveCardExecutionState(task, taskExecutions, hasLiveTelemetry);
                 const exec: typeof task.last_execution = cardExecState.exec;
                 const isRunning = cardExecState.isRunning;
@@ -965,13 +1048,13 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
           
           {loading ? (
             <div className="py-12 text-center text-text-secondary animate-pulse">{t('common.loading', 'Loading task configurations...')}</div>
-          ) : visibleTasks.filter(t => t.schedule_type !== 'manual' && !t.is_active).length === 0 ? (
+          ) : pausedFilteredTasks.length === 0 ? (
             <div className="py-12 text-center text-white/20 italic border border-dashed border-white/5 rounded-2xl">
               {t('tasks.noDisabledTasks', 'No paused scheduled tasks.')}
             </div>
           ) : (
             <div className="divide-y divide-white/5">
-              {visibleTasks.filter(t => t.schedule_type !== 'manual' && !t.is_active).map(task => {
+              {pausedFilteredTasks.map(task => {
                 const cardExecState = resolveCardExecutionState(task, taskExecutions, hasLiveTelemetry);
                 const exec: typeof task.last_execution = cardExecState.exec;
                 const isRunning = cardExecState.isRunning;
@@ -1317,6 +1400,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
           )}
         </div>
       </div>
+      )}
 
       {/* TASK DETAIL / HISTORY SIDE/MODAL WINDOW */}
       {selectedTaskDetails && (

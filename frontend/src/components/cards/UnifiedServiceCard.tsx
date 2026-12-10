@@ -318,9 +318,10 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
 
           {(() => {
             const sw = service.signal_watchdog || service.config?.signal_watchdog || {};
-            const hasSilence = Boolean(sw.silence_enabled);
-            const hasBlack = Boolean(sw.black_enabled);
-            const hasFreeze = Boolean(sw.freeze_enabled);
+            const swMasterEnabled = sw.enabled !== false;
+            const hasSilence = swMasterEnabled && Boolean(sw.silence_enabled);
+            const hasBlack = swMasterEnabled && Boolean(sw.black_enabled);
+            const hasFreeze = swMasterEnabled && Boolean(sw.freeze_enabled);
             const showWatchdog = Boolean(service.watchdog_enabled || hasSilence || hasBlack || hasFreeze);
             const activeModes = [
               service.watchdog_enabled ? 'Process' : null,
@@ -328,7 +329,7 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
               hasBlack ? 'Black' : null,
               hasFreeze ? 'Freeze' : null,
             ].filter(Boolean);
-            const hasBackup = sw.reaction_mode === 'activate_backup' && Boolean(sw.backup_service_id);
+            const hasBackup = swMasterEnabled && (hasSilence || hasBlack || hasFreeze) && sw.reaction_mode === 'activate_backup' && Boolean(sw.backup_service_id);
             return (
               <>
                 {showWatchdog && (
