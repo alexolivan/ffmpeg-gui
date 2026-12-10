@@ -721,6 +721,8 @@ class SystemSettings(Base):
     logo_path = Column(String, nullable=True)     # Path to custom uploaded logo
     accent_color = Column(String, default="#FF6B00")  # Default Brand Orange
     auto_reload_ssl_services = Column(Boolean, default=True)
+    broadcast_standard = Column(String, default="50hz")
+    default_decklink_format = Column(String, nullable=True, default="Hi50")
 
     # LCD Settings
     lcd_enabled = Column(Boolean, default=False)

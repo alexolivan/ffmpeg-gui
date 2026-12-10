@@ -2,6 +2,11 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SystemCapabilities } from '../codec/codecRegistry';
 import {
+  type BroadcastStandard,
+  getDecklinkOutputSpecForCode,
+  orderDecklinkFormatOptions,
+} from '../../utils/broadcastStandard';
+import {
   evaluateCodecRecipeStatus,
   getFileContainerAudioPolicy,
   resolveEffectiveFileContainer,
@@ -164,6 +169,8 @@ interface DestinationPanelProps {
   scheduleCron?: string;
   durationType?: string;
   durationSeconds?: number;
+  broadcastStandard?: BroadcastStandard;
+  defaultDecklinkFormat?: string;
 }
 
 const OUTPUT_TYPES = [
@@ -230,6 +237,8 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   scheduleCron = '',
   durationType = 'input_dependent',
   durationSeconds = 60,
+  broadcastStandard = '50hz',
+  defaultDecklinkFormat = '',
 }) => {
   const { t } = useTranslation();
   const decklinkAvailable = systemCapabilities?.decklink?.available ?? true;
@@ -883,6 +892,11 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
             mediamtx_target_type: undefined,
             path_id: undefined,
             stream_action: undefined,
+            ...(newType === 'decklink'
+              ? (defaultDecklinkFormat
+                ? { format_code: defaultDecklinkFormat, ...getDecklinkOutputSpecForCode(defaultDecklinkFormat) }
+                : { format_code: '' })
+              : {}),
           });
         }}
       >
@@ -3112,13 +3126,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   buttonClassName="p-1.5 font-mono"
                   value={config.format_code || ''}
                   onChange={val => handleFormatChange(val)}
-                  options={[
-                    { value: '', label: t('sources.defaultAutoSdk') },
-                    ...formats.map(f => ({
-                      value: f.code,
-                      label: `${f.code} (${f.description})`,
-                    })),
-                  ]}
+                  options={orderDecklinkFormatOptions(formats, broadcastStandard, t('sources.defaultAutoSdk'))}
                 />
                 
                 {config.format_code && (

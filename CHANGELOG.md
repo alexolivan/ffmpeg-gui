@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.96.0] - 2026-12-10
+
+### Added
+- **Broadcast Video Standard & DeckLink Default Preferences (`models.py`, `db.py` `v2.10.0`, `main.py`, `broadcastStandard.ts`, `SettingsView.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`)**:
+  - Added global `broadcast_standard` (`50hz` Europe/PAL/EBU or `60hz` Americas/NTSC/ATSC, default `50hz`) and `default_decklink_format` (`Hi50` / `Hi59` / `''`) persisted in `system_settings` and exposed via `/settings` and backup export/import.
+  - Added a dedicated Broadcast Video Standard card in *Settings -> General*; the Default DeckLink Format selector stays hidden when no DeckLink hardware is detected and pre-fills new DeckLink inputs and outputs (including output resolution/framerate) without modifying existing saved services.
+  - Reordered all DeckLink format dropdowns (`SettingsView`, `InputSourcePanel`, `DestinationPanel`) so formats matching the active broadcast standard appear first and `Default / Auto (SDK)` is placed strictly last.
+- **Dashboard Broadcast Standard & Host Time/Timezone Telemetry (`main.py`, `DashboardView.tsx`)**:
+  - Added `Broadcast Standard` (plus active DeckLink default when present) and `Host Time / TZ` (live clock, timezone abbreviation, UTC offset, and `Logs: UTC|Local` badge) rows to the Dashboard *System Info* card using real-time WebSocket telemetry (`server_time_local`, `server_time_iso`).
+- **Europe-Friendly Virtual Desktop & Generator Framerates (`DesktopConfigForm.tsx`, `InputSourcePanel.tsx`)**:
+  - Added `25 fps` and `50 fps` options to Virtual Desktop creation alongside `30` and `60`, defaulting new desktops, `lavfi_video` generators, and `x11grab` fallbacks to the active broadcast standard (`25 fps` for `50hz`, `30 fps` for `60hz`).
+- **Kiosk `/dev/shm` Cache Hygiene & Xvfb GPU Guidance (`process_manager.py`, `main.py`, `KioskConfigForm.tsx`)**:
+  - Added `browser.cache.disk.smart_size.enabled = false` and `media.cache_size = 51200` (50 MiB) to Firefox Kiosk `user.js` generation to cap `/dev/shm` disk/media cache growth.
+  - Added `cleanup_kiosk_caches()` so switching browser engines cleans up leftover `cr_<id>`/`ff_<id>` cache directories on launch, clearing cache cleans both engines, and deleting a `kiosk_browser` service removes its `/dev/shm/ffmpeg-gui-cache` directories.
+  - Updated Kiosk GPU acceleration selector copy and added an explanatory warning when `Force Enabled` is selected under headless `Xvfb` (where forcing GPU rasterization without EGL/Vulkan drivers activates Chromium SwiftShader CPU 3D rendering).
+
 ## [2.95.0] - 2026-12-10
 
 ### Added

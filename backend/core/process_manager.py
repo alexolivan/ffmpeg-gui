@@ -3445,6 +3445,15 @@ class ProcessManager:
         if cache_mode != "disabled":
             cache_dir = self.get_kiosk_cache_dir(media_proc.id, session=session)
             os.makedirs(cache_dir, exist_ok=True)
+        active_prefix = "cr" if engine_id == "chromium" else "ff"
+        try:
+            self.cleanup_kiosk_caches(
+                media_proc.id,
+                keep_prefix=None if cache_mode == "disabled" else active_prefix,
+                session=session,
+            )
+        except Exception as cache_err:
+            self.logger.debug(f"Kiosk cache hygiene notice for service #{media_proc.id}: {cache_err}")
 
         # 4. Launcher Strategy implementation
         if engine_id == "chromium":
@@ -3574,7 +3583,9 @@ class ProcessManager:
                 user_js_lines.extend([
                     'user_pref("browser.cache.disk.enable", true);',
                     f'user_pref("browser.cache.disk.parent_directory", "{cache_dir}");',
+                    'user_pref("browser.cache.disk.smart_size.enabled", false);',
                     'user_pref("browser.cache.disk.capacity", 102400);',
+                    'user_pref("media.cache_size", 51200);',
                 ])
 
             if gpu_accel == "enabled":
@@ -3727,23 +3738,61 @@ class ProcessManager:
             if close_session:
                 session.close()
 
-    def clear_kiosk_cache(self, service_id: int, session=None) -> int:
-        """Purges the kiosk browser cache directory on disk/RAM and returns the freed bytes."""
-        cache_dir = self.get_kiosk_cache_dir(service_id, session=session)
+    def cleanup_kiosk_caches(self, service_id: int, keep_prefix: Optional[str] = None, session=None) -> int:
+        """
+        Reclaim Chromium/Firefox kiosk cache directories across active base paths.
+        When keep_prefix ('cr' or 'ff') is set, only stale sibling engine caches are removed.
+        """
+        from database.models import Service, Storage
+        close_session = False
+        if session is None:
+            session = self.db_session_factory()
+            close_session = True
         freed_bytes = 0
-        if os.path.exists(cache_dir):
-            for root, dirs, files in os.walk(cache_dir):
-                for f in files:
-                    fp = os.path.join(root, f)
-                    try:
-                        freed_bytes += os.path.getsize(fp)
-                    except OSError:
-                        pass
-            try:
-                shutil.rmtree(cache_dir, ignore_errors=True)
-                os.makedirs(cache_dir, exist_ok=True)
-            except Exception as e:
-                self.logger.warning(f"Error purging kiosk cache {cache_dir}: {e}")
+        try:
+            candidate_roots = set()
+            svc = session.get(Service, int(service_id)) if hasattr(session, "get") else session.query(Service).get(int(service_id))
+            if svc:
+                k_cfg = (svc.config or {}).get("kiosk_config", svc.config or {})
+                cache_storage_id = k_cfg.get("cache_storage_id")
+                if cache_storage_id:
+                    st = session.get(Storage, int(cache_storage_id)) if hasattr(session, "get") else session.query(Storage).get(int(cache_storage_id))
+                    if st and st.path:
+                        candidate_roots.add(st.path)
+            def_st = session.query(Storage).filter(Storage.type == "cache", Storage.is_default == True).first()
+            if def_st and def_st.path:
+                candidate_roots.add(def_st.path)
+            candidate_roots.add("/dev/shm/ffmpeg-gui-cache" if os.path.exists("/dev/shm") else os.path.abspath("data/cache"))
+
+            for root_dir in candidate_roots:
+                for prefix in ("cr", "ff"):
+                    if keep_prefix and prefix == keep_prefix:
+                        continue
+                    target = os.path.join(root_dir, f"{prefix}_{int(service_id)}")
+                    if os.path.exists(target):
+                        for r, _dirs, files in os.walk(target):
+                            for fn in files:
+                                try:
+                                    freed_bytes += os.path.getsize(os.path.join(r, fn))
+                                except OSError:
+                                    pass
+                        try:
+                            shutil.rmtree(target, ignore_errors=True)
+                        except Exception as e:
+                            self.logger.warning(f"Error purging kiosk cache {target}: {e}")
+        finally:
+            if close_session:
+                session.close()
+        return freed_bytes
+
+    def clear_kiosk_cache(self, service_id: int, session=None) -> int:
+        """Purges all kiosk browser cache directories (cr_<id> & ff_<id>) and returns freed bytes."""
+        active_cache_dir = self.get_kiosk_cache_dir(service_id, session=session)
+        freed_bytes = self.cleanup_kiosk_caches(service_id, keep_prefix=None, session=session)
+        try:
+            os.makedirs(active_cache_dir, exist_ok=True)
+        except OSError:
+            pass
         return freed_bytes
 
     async def _spawn_x11vnc(

@@ -6,6 +6,7 @@ import VideoCodecPanel from './codec/VideoCodecPanel';
 import AudioCodecPanel from './codec/AudioCodecPanel';
 import { getDefaultParams, VIDEO_CODECS, AUDIO_CODECS, getAvailableVideoCodecs, getAvailableAudioCodecs, isRawHardwareAudioSource, isRawHardwareVideoSource, isPcmPassthroughViable } from './codec/codecRegistry';
 import type { SystemCapabilities } from './codec/codecRegistry';
+import type { BroadcastStandard } from '../utils/broadcastStandard';
 import DestinationPanel from './destination/DestinationPanel';
 import type { OutputConfig } from './destination/DestinationPanel';
 import { ResourcePipelineDiagram } from './codec/ResourcePipelineDiagram';
@@ -144,6 +145,8 @@ interface ProcessConfigFormProps {
   isTask?: boolean;
   canChangeStreamMode?: boolean;
   validationErrors?: Record<string, string>;
+  broadcastStandard?: BroadcastStandard;
+  defaultDecklinkFormat?: string;
 }
 
 const EMPTY_ARRAY: any[] = [];
@@ -156,6 +159,8 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
   isTask = false,
   canChangeStreamMode = true,
   validationErrors: propsValidationErrors,
+  broadcastStandard = '50hz',
+  defaultDecklinkFormat = '',
 }) => {
   const { t } = useTranslation();
   const [availableBuilds, setAvailableBuilds] = useState<any[]>([]);
@@ -1917,6 +1922,8 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 isTask={isTask}
                 scheduleType={config.schedule_type}
                 scheduleCron={config.schedule_cron}
+                broadcastStandard={broadcastStandard}
+                defaultDecklinkFormat={defaultDecklinkFormat}
               />
             </div>
 
@@ -1961,6 +1968,8 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   isTask={isTask}
                   scheduleType={config.schedule_type}
                   scheduleCron={config.schedule_cron}
+                  broadcastStandard={broadcastStandard}
+                  defaultDecklinkFormat={defaultDecklinkFormat}
                 />
               </div>
             )}
@@ -2079,6 +2088,8 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 isTask={isTask}
                 scheduleType={config.schedule_type}
                 scheduleCron={config.schedule_cron}
+                broadcastStandard={broadcastStandard}
+                defaultDecklinkFormat={defaultDecklinkFormat}
               />
             </div>
 
@@ -2135,6 +2146,8 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   isTask={isTask}
                   scheduleType={config.schedule_type}
                   scheduleCron={config.schedule_cron}
+                  broadcastStandard={broadcastStandard}
+                  defaultDecklinkFormat={defaultDecklinkFormat}
                 />
               </div>
             )}
@@ -2236,6 +2249,8 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 scheduleCron={config.schedule_cron}
                 durationType={config.duration_type}
                 durationSeconds={config.duration_seconds}
+                broadcastStandard={broadcastStandard}
+                defaultDecklinkFormat={defaultDecklinkFormat}
               />
             </div>
           </div>

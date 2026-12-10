@@ -695,6 +695,8 @@ class SettingsResponse(BaseModel):
     metrics_exporter_token: Optional[str] = None
     metrics_exporter_allowed_ips: Optional[str] = None
     primary_ip: Optional[str] = None
+    broadcast_standard: str = "50hz"
+    default_decklink_format: Optional[str] = "Hi50"
 
 class SettingsUpdate(BaseModel):
     node_name: Optional[str] = None
@@ -704,6 +706,8 @@ class SettingsUpdate(BaseModel):
     logo_path: Optional[str] = None
     accent_color: Optional[str] = None
     auto_reload_ssl_services: Optional[bool] = None
+    broadcast_standard: Optional[str] = None
+    default_decklink_format: Optional[str] = None
     lcd_enabled: Optional[bool] = None
     language: Optional[str] = None
     theme: Optional[str] = None
@@ -1183,6 +1187,15 @@ def make_settings_response(settings, current_request_port: Optional[int] = None)
     if discovery_beacon_enabled is None:
         discovery_beacon_enabled = True
     res["discovery_beacon_enabled"] = bool(discovery_beacon_enabled)
+    b_std = str(getattr(settings, "broadcast_standard", None) or "50hz").strip().lower()
+    if b_std not in ("50hz", "60hz"):
+        b_std = "50hz"
+    res["broadcast_standard"] = b_std
+    dl_fmt = getattr(settings, "default_decklink_format", None)
+    if dl_fmt is None:
+        res["default_decklink_format"] = "Hi59" if b_std == "60hz" else "Hi50"
+    else:
+        res["default_decklink_format"] = str(dl_fmt).strip()
 
     # Resolve primary LAN IP for node identification & scraper targets
     primary_ip = None
@@ -1651,6 +1664,13 @@ def update_settings(settings_in: SettingsUpdate, request: Request, db: Session =
             settings.logo_path = settings_in.logo_path
     if settings_in.accent_color is not None: settings.accent_color = settings_in.accent_color
     if settings_in.auto_reload_ssl_services is not None: settings.auto_reload_ssl_services = settings_in.auto_reload_ssl_services
+    if settings_in.broadcast_standard is not None:
+        b_std_clean = str(settings_in.broadcast_standard).strip().lower()
+        if b_std_clean not in ("50hz", "60hz"):
+            raise HTTPException(status_code=400, detail="broadcast_standard must be '50hz' or '60hz'")
+        settings.broadcast_standard = b_std_clean
+    if settings_in.default_decklink_format is not None:
+        settings.default_decklink_format = str(settings_in.default_decklink_format).strip()
     
     lcd_core_changed = (
         (settings_in.lcd_enabled is not None and settings_in.lcd_enabled != settings.lcd_enabled) or
@@ -1841,6 +1861,10 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
             if sys_settings.gui_password: gen_dict["gui_password"] = sys_settings.gui_password
             if sys_settings.accent_color: gen_dict["accent_color"] = sys_settings.accent_color
             if sys_settings.logo_path: gen_dict["logo_path"] = sys_settings.logo_path
+            if getattr(sys_settings, "broadcast_standard", None):
+                gen_dict["broadcast_standard"] = sys_settings.broadcast_standard
+            if getattr(sys_settings, "default_decklink_format", None) is not None:
+                gen_dict["default_decklink_format"] = sys_settings.default_decklink_format
         sections["gui_general"] = gen_dict
 
     # 2. Network & SSL
@@ -2227,6 +2251,10 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
             sys_settings.accent_color = str(gen_sec["accent_color"])
         if "logo_path" in gen_sec and gen_sec["logo_path"] is not None:
             sys_settings.logo_path = str(gen_sec["logo_path"])
+        if "broadcast_standard" in gen_sec and gen_sec["broadcast_standard"] in ("50hz", "60hz"):
+            sys_settings.broadcast_standard = str(gen_sec["broadcast_standard"])
+        if "default_decklink_format" in gen_sec and gen_sec["default_decklink_format"] is not None:
+            sys_settings.default_decklink_format = str(gen_sec["default_decklink_format"]).strip()
         imported_summary["gui_general"] = True
 
     if "gui_network_ssl" in sections and isinstance(sections["gui_network_ssl"], dict):
@@ -4498,6 +4526,8 @@ async def telemetry_broadcast_loop():
                 except Exception:
                     logging_recovered = False
 
+            local_tz, _ = CronHelper.get_server_timezone()
+            now_local = datetime.datetime.now(local_tz)
             system_data = {
                 "cpu": sys_cpu,
                 "ram_used": int(sys_ram.used / (1024 * 1024)), # MB
@@ -4507,6 +4537,8 @@ async def telemetry_broadcast_loop():
                 "backend_version": backend_version,
                 "schema_version": schema_version,
                 "server_timezone": CronHelper.get_server_timezone_info(),
+                "server_time_local": now_local.strftime("%H:%M:%S"),
+                "server_time_iso": now_local.isoformat(timespec="seconds"),
                 "git_branch": git_meta.get("branch"),
                 "git_commit": git_meta.get("commit"),
                 "is_release": git_meta.get("is_release"),
@@ -6663,6 +6695,12 @@ async def delete_process(process_id: int, request: Request, db: Session = Depend
                 shutil.rmtree(eph_ice_dir)
             except Exception:
                 pass
+
+    if proc_type == "kiosk_browser":
+        try:
+            process_manager.cleanup_kiosk_caches(process_id, keep_prefix=None, session=db)
+        except Exception as cache_err:
+            logger.warning(f"Error cleaning kiosk caches for deleted service {process_id}: {cache_err}")
 
     actor_info = audit_logger.extract_actor_info(request)
     audit_logger.log(

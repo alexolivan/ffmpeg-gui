@@ -33,6 +33,7 @@ import { IcecastConfigForm } from './forms/IcecastConfigForm';
 import { DesktopConfigForm } from './forms/DesktopConfigForm';
 import { KioskConfigForm } from './forms/KioskConfigForm';
 import { PipeWireConfigForm } from './forms/PipeWireConfigForm';
+import { normalizeBroadcastStandard, resolveDefaultDecklinkFormat } from '../utils/broadcastStandard';
 
 const API = '';
 
@@ -220,7 +221,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
 
         {/* ════ SCHEDULED TASKS VIEW ════ */}
         {activeView === 'batch' && allowedViews.includes('batch') && (
-          <ScheduledTasks API={API} taskExecutions={taskExecutions} permissions={permissions} />
+          <ScheduledTasks API={API} taskExecutions={taskExecutions} permissions={permissions} settings={settings} />
         )}
 
         {/* ════ MEDIA MANAGER VIEW ════ */}
@@ -399,6 +400,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
             ) : creationServiceType === 'desktop' ? (
               <DesktopConfigForm
                 API={API}
+                broadcastStandard={normalizeBroadcastStandard(settings?.broadcast_standard)}
                 onCancel={() => {
                   setShowAddModal(false);
                   setCreationStep('picker');
@@ -476,6 +478,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
               />
             ) : (
               <ProcessConfigForm
+                broadcastStandard={normalizeBroadcastStandard(settings?.broadcast_standard)}
+                defaultDecklinkFormat={resolveDefaultDecklinkFormat(settings)}
                 onCancel={() => {
                   setShowAddModal(false);
                   setCreationStep('picker');
@@ -595,6 +599,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
               <DesktopConfigForm
                 API={API}
                 initialConfig={editingProcess}
+                broadcastStandard={normalizeBroadcastStandard(settings?.broadcast_standard)}
                 onCancel={() => setEditingProcess(null)}
                 onSubmit={async (payload) => {
                   try {
@@ -664,6 +669,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
             ) : (
               <ProcessConfigForm
                 initialConfig={editingProcess}
+                broadcastStandard={normalizeBroadcastStandard(settings?.broadcast_standard)}
+                defaultDecklinkFormat={resolveDefaultDecklinkFormat(settings)}
                 canChangeStreamMode={hasMinLevel(getServiceLevel(permissions, editingProcess), 'admin')}
                 onCancel={() => setEditingProcess(null)}
                 onSubmit={async (config) => {

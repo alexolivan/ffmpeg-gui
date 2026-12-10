@@ -3,12 +3,18 @@ import { useTranslation } from 'react-i18next';
 import { RefreshIcon, ShieldIcon } from '../Icons';
 import { AliasField } from '../common/AliasField';
 import { SearchableSelect } from '../common/SearchableSelect';
+import {
+  type BroadcastStandard,
+  getDefaultFramerateForStandard,
+  getDesktopFramerateOptions,
+} from '../../utils/broadcastStandard';
 
 interface DesktopConfigFormProps {
   initialConfig?: any;
   onCancel: () => void;
   onSubmit: (config: any) => Promise<void> | void;
   API?: string;
+  broadcastStandard?: BroadcastStandard;
 }
 
 const getHubVirtualSinks = (hub: any): any[] => {
@@ -23,6 +29,7 @@ export const DesktopConfigForm: React.FC<DesktopConfigFormProps> = ({
   onCancel,
   onSubmit,
   API = '',
+  broadcastStandard = '50hz',
 }) => {
   const { t } = useTranslation();
 
@@ -35,7 +42,9 @@ export const DesktopConfigForm: React.FC<DesktopConfigFormProps> = ({
   const [displayNum, setDisplayNum] = useState<number>(deskCfg.display_num ?? 99);
   const [vncPort, setVncPort] = useState<number>(deskCfg.vnc_port ?? 5999);
   const [resolution, setResolution] = useState<string>(deskCfg.resolution || '1920x1080');
-  const [framerate, setFramerate] = useState<number>(deskCfg.framerate || 30);
+  const [framerate, setFramerate] = useState<number>(
+    deskCfg.framerate ?? getDefaultFramerateForStandard(broadcastStandard)
+  );
   const [colorDepth, setColorDepth] = useState<number>(deskCfg.color_depth || 24);
 
   // Auto-allocate ports
@@ -385,8 +394,13 @@ export const DesktopConfigForm: React.FC<DesktopConfigFormProps> = ({
                 onChange={(e) => setFramerate(Number(e.target.value))}
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-sm text-[var(--text-primary)] focus:border-brand-lime outline-none"
               >
-                <option value={30}>30 fps (Standard)</option>
-                <option value={60}>60 fps (Smooth)</option>
+                {getDesktopFramerateOptions(broadcastStandard).map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.value === getDefaultFramerateForStandard(broadcastStandard)
+                      ? t('desktop.framerate_recommended', '{{fps}} fps (Standard)', { fps: opt.value })
+                      : t('desktop.framerate_option', '{{fps}} fps', { fps: opt.value })}
+                  </option>
+                ))}
               </select>
             </div>
 

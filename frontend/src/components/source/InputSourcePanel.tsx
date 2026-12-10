@@ -1,6 +1,11 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SystemCapabilities } from '../codec/codecRegistry';
+import {
+  type BroadcastStandard,
+  getDefaultFramerateForStandard,
+  orderDecklinkFormatOptions,
+} from '../../utils/broadcastStandard';
 import { SearchableSelect, type SelectOption } from '../common/SearchableSelect';
 import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
 import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
@@ -123,6 +128,8 @@ interface InputSourcePanelProps {
   isTask?: boolean;
   scheduleType?: string;
   scheduleCron?: string;
+  broadcastStandard?: BroadcastStandard;
+  defaultDecklinkFormat?: string;
 }
 
 const getHubSinkList = (hub: any, key: 'virtual_sinks' | 'remote_sinks'): any[] => {
@@ -186,6 +193,8 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   isTask = false,
   scheduleType = 'manual',
   scheduleCron = '',
+  broadcastStandard = '50hz',
+  defaultDecklinkFormat = '',
 }) => {
   const { t } = useTranslation();
   const decklinkAvailable = systemCapabilities?.decklink?.available ?? true;
@@ -849,15 +858,18 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             path: '', host: '', port: '', mode: ['srt', 'tcp'].includes(newType) ? 'listener' : undefined, device: '', name: '',
             pattern: newType === 'lavfi_video' ? 'testsrc' : newType === 'lavfi_audio' ? 'sine' : '',
             size: newType === 'lavfi_video' ? '1920x1080' : undefined,
-            rate: newType === 'lavfi_video' ? '25' : undefined,
+            rate: newType === 'lavfi_video' ? String(getDefaultFramerateForStandard(broadcastStandard)) : undefined,
             frequency: newType === 'lavfi_audio' ? 1000 : undefined,
             ...(newType === 'desktop' ? {
               display_num: defaultDeskCfg.display_num !== undefined ? String(defaultDeskCfg.display_num) : '99',
               video_size: defaultDeskCfg.resolution || '1920x1080',
-              framerate: defaultDeskCfg.framerate !== undefined ? Number(defaultDeskCfg.framerate) : 30,
+              framerate: defaultDeskCfg.framerate !== undefined ? Number(defaultDeskCfg.framerate) : getDefaultFramerateForStandard(broadcastStandard),
               provider_service_id: defaultDesk ? defaultDesk.id : null,
               draw_mouse: 0,
             } : {}),
+            ...(newType === 'decklink'
+              ? { format_code: defaultDecklinkFormat || '' }
+              : {}),
             ...(newType === 'pipewire' ? (() => {
               const firstHub = pipewireHubs[0];
               const vSinks = getHubSinkList(firstHub, 'virtual_sinks');
@@ -1087,7 +1099,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         const dCfg = selectedDesktop?.config?.desktop_config || selectedDesktop?.config || {};
         const nativeDisplay = dCfg.display_num !== undefined ? String(dCfg.display_num) : '99';
         const nativeRes = dCfg.resolution || '1920x1080';
-        const nativeFps = dCfg.framerate !== undefined ? Number(dCfg.framerate) : 30;
+        const nativeFps = dCfg.framerate !== undefined ? Number(dCfg.framerate) : getDefaultFramerateForStandard(broadcastStandard);
 
         const currentDisplay = config.display_num !== undefined && config.display_num !== ''
           ? String(config.display_num).replace(/^:/, '').replace(/\.0$/, '')
@@ -1095,7 +1107,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         const currentRes = config.video_size || config.size || (selectedDesktop ? nativeRes : '1920x1080');
         const currentFps = config.framerate !== undefined && config.framerate !== ''
           ? Number(config.framerate)
-          : (config.rate !== undefined && config.rate !== '' ? Number(config.rate) : (selectedDesktop ? nativeFps : 30));
+          : (config.rate !== undefined && config.rate !== '' ? Number(config.rate) : (selectedDesktop ? nativeFps : getDefaultFramerateForStandard(broadcastStandard)));
         const drawMouse = Boolean(config.draw_mouse === 1 || config.draw_mouse === true);
 
         const isFpsMatched = selectedDesktop ? currentFps === nativeFps : true;
@@ -1117,7 +1129,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             const tCfg = target.config?.desktop_config || target.config || {};
             const tDisplay = tCfg.display_num !== undefined ? String(tCfg.display_num) : '99';
             const tRes = tCfg.resolution || '1920x1080';
-            const tFps = tCfg.framerate !== undefined ? Number(tCfg.framerate) : 30;
+            const tFps = tCfg.framerate !== undefined ? Number(tCfg.framerate) : getDefaultFramerateForStandard(broadcastStandard);
             update({
               provider_service_id: provId,
               display_num: tDisplay,
@@ -1364,8 +1376,8 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   value={currentFps}
                   min={1}
                   max={120}
-                  onChange={e => update({ framerate: Number(e.target.value) || 30 })}
-                  placeholder="30"
+                  onChange={e => update({ framerate: Number(e.target.value) || getDefaultFramerateForStandard(broadcastStandard) })}
+                  placeholder={String(getDefaultFramerateForStandard(broadcastStandard))}
                   className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime font-mono"
                 />
                 <div className="flex items-center gap-1 mt-1">
@@ -3922,13 +3934,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                 buttonClassName="p-1.5 font-mono"
                 value={config.format_code || ''}
                 onChange={val => update({ format_code: val })}
-                options={[
-                  { value: '', label: t('sources.defaultAutoSdk') },
-                  ...formats.map(f => ({
-                    value: f.code,
-                    label: `${f.code} (${f.description})`,
-                  })),
-                ]}
+                options={orderDecklinkFormatOptions(formats, broadcastStandard, t('sources.defaultAutoSdk'))}
               />
             )}
           </div>

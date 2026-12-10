@@ -599,10 +599,16 @@ export const KioskConfigForm: React.FC<KioskConfigFormProps> = ({
                 onChange={(e) => setGpuAcceleration(e.target.value as any)}
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-sm text-[var(--text-primary)] focus:border-brand-lime outline-none"
               >
-                <option value="auto">{t('kiosk.gpu_accel_auto', 'Automatic (System Default)')}</option>
-                <option value="enabled">{t('kiosk.gpu_accel_enabled', 'Force Enabled (Hardware Rasterization)')}</option>
-                <option value="disabled">{t('kiosk.gpu_accel_disabled', 'Disabled (Software Rasterization)')}</option>
+                <option value="auto">{t('kiosk.gpu_accel_auto', 'Automatic (Recommended on Xvfb)')}</option>
+                <option value="enabled">{t('kiosk.gpu_accel_enabled', 'Force Enabled (SwiftShader CPU 3D on Xvfb)')}</option>
+                <option value="disabled">{t('kiosk.gpu_accel_disabled', 'Disabled (CPU 2D — Lowest RAM)')}</option>
               </select>
+              {gpuAcceleration === 'enabled' && (
+                <p className="mt-1.5 text-[11px] leading-snug rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[var(--text-primary)]">
+                  <span className="font-semibold text-amber-500">{t('common.warning', 'Warning')}: </span>
+                  {t('kiosk.gpu_accel_enabled_warning', 'Under headless Xvfb without GPU EGL/Vulkan drivers, forcing GPU rasterization triggers Chromium SwiftShader software 3D rendering (~2x CPU usage). "Automatic" or "Disabled" is recommended.')}
+                </p>
+              )}
             </div>
 
             <div>

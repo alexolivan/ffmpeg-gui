@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import ProcessConfigForm from './ProcessConfigForm';
+import { normalizeBroadcastStandard, resolveDefaultDecklinkFormat } from '../utils/broadcastStandard';
 import { ServiceRestartTaskForm } from './modals/ServiceRestartTaskForm';
 import { ForgeBuildTaskForm } from './modals/ForgeBuildTaskForm';
 import { MediaCleanupTaskForm } from './modals/MediaCleanupTaskForm';
@@ -58,9 +59,10 @@ interface ScheduledTasksProps {
   API: string;
   taskExecutions: any[]; // Active executions from websocket telemetry
   permissions?: EdgePermissionsSummary | null;
+  settings?: any;
 }
 
-export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecutions, permissions }) => {
+export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecutions, permissions, settings }) => {
   const { t } = useTranslation();
   const ioDisplayCtx = useIoDisplayContext();
   const [tasks, setTasks] = useState<any[]>([]);
@@ -2179,6 +2181,8 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                 <ProcessConfigForm
                   isTask={true}
                   initialConfig={editingTask}
+                  broadcastStandard={normalizeBroadcastStandard(settings?.broadcast_standard)}
+                  defaultDecklinkFormat={resolveDefaultDecklinkFormat(settings)}
                   canChangeStreamMode={editingTask ? hasMinLevel(getTaskLevel(permissions, editingTask), 'admin') : true}
                   onCancel={() => {
                     setShowAddModal(false);
