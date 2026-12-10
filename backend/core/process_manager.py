@@ -66,6 +66,57 @@ class ProcessManager:
         self.aoip_discovery_supervisors: Dict[int, Any] = {}
         self.segment_watchers: Dict[int, Any] = {}
         self.mediamtx_stats_cache: Dict[int, Dict[str, Any]] = {}
+        self.active_remote_leases: Dict[int, List[Tuple[int, int, Optional[str]]]] = {}
+
+    def _extract_service_remote_leases(
+        self,
+        cfg: Optional[Dict[str, Any]],
+        out_cfg: Optional[Dict[str, Any]],
+        in_cfg: Optional[Dict[str, Any]],
+    ) -> List[Tuple[int, int, Optional[str]]]:
+        from core.peer_manager import peer_manager
+        return peer_manager.extract_peer_lease_targets(cfg, out_cfg, in_cfg)
+
+    async def _release_remote_lease_targets(
+        self,
+        session,
+        process_id: int,
+        targets: List[Tuple[int, int, Optional[str]]],
+    ) -> None:
+        if not targets:
+            return
+        from database.models import Service
+        from core.peer_manager import peer_manager
+
+        still_needed_unscoped = set()
+        try:
+            other_active = session.query(Service).filter(
+                Service.id != process_id,
+                Service.status.in_(["running", "starting", "restarting"]),
+            ).all()
+            for other in other_active:
+                o_cfg = other.config or {}
+                o_out = (o_cfg.get("output_config") or other.output_config) or {}
+                o_in = (o_cfg.get("input_config") or other.input_config) or {}
+                for p_n, p_s, r_p in self._extract_service_remote_leases(o_cfg, o_out, o_in):
+                    if r_p is None:
+                        still_needed_unscoped.add((p_n, p_s))
+        except Exception:
+            pass
+
+        for peer_node_id, peer_svc_id, res_path in targets:
+            if res_path is None and (peer_node_id, peer_svc_id) in still_needed_unscoped:
+                continue
+            try:
+                await asyncio.to_thread(
+                    peer_manager.release_remote_lease,
+                    session,
+                    int(peer_node_id),
+                    int(peer_svc_id),
+                    resource_path=res_path,
+                )
+            except Exception as e:
+                self.logger.warning(f"Failed to release remote lease on peer node {peer_node_id} (path={res_path}): {e}")
 
     def get_mediamtx_telemetry_cached(self, process_id: int) -> Dict[str, Any]:
         """Returns the latest volatile MediaMTX path stats cached during monitor loop."""
@@ -359,6 +410,12 @@ class ProcessManager:
                 media_proc_chk = session.get(Service, process_id)
                 if media_proc_chk:
                     out_cfg_chk = (media_proc_chk.config or {}).get("output_config") or media_proc_chk.output_config
+                    new_lock_info = resource_lock_manager.extract_resource_info(out_cfg_chk)
+                    resource_lock_manager.release_stale_locks(
+                        "service",
+                        process_id,
+                        keep_key=new_lock_info["key"] if new_lock_info else None,
+                    )
                     ok_lock, err_lock, lock_info = resource_lock_manager.acquire_lock(
                         owner_type="service",
                         owner_id=process_id,
@@ -370,7 +427,7 @@ class ProcessManager:
                         await self.stop_unused_dependencies(process_id, allow_auto_stop=True)
                         return
 
-            # Acquire remote peer lease if configured
+            # Acquire remote peer lease(s) and release any stale previous leases
             with self.db_session_factory() as session:
                 from database.models import Service
                 svc_remote = session.get(Service, process_id)
@@ -378,28 +435,45 @@ class ProcessManager:
                     cfg_remote = svc_remote.config or {}
                     out_cfg_remote = (cfg_remote.get("output_config") or svc_remote.output_config) or {}
                     in_cfg_remote = (cfg_remote.get("input_config") or svc_remote.input_config) or {}
-                    peer_node_id = out_cfg_remote.get("peer_node_id") or in_cfg_remote.get("peer_node_id")
-                    peer_svc_id = out_cfg_remote.get("peer_service_id") or in_cfg_remote.get("peer_service_id")
-                    if peer_node_id and peer_svc_id:
+                    next_leases = self._extract_service_remote_leases(cfg_remote, out_cfg_remote, in_cfg_remote)
+                    prev_leases = list(self.active_remote_leases.get(process_id) or [])
+                    if not prev_leases and isinstance(svc_remote.last_started_config, dict):
+                        last_cfg = svc_remote.last_started_config.get("config") or {}
+                        prev_leases = self._extract_service_remote_leases(
+                            last_cfg,
+                            last_cfg.get("output_config"),
+                            last_cfg.get("input_config"),
+                        )
+                    stale_leases = [t for t in prev_leases if t not in next_leases]
+                    if stale_leases:
+                        await self._release_remote_lease_targets(session, process_id, stale_leases)
+
+                    acquired_here: List[Tuple[int, int, Optional[str]]] = []
+                    if next_leases:
                         from core.peer_manager import peer_manager
-                        try:
-                            res_info = resource_lock_manager.extract_resource_info(out_cfg_remote)
-                            res_path = res_info["resource_path"] if res_info else None
-                            ok_peer, peer_err = await asyncio.to_thread(
-                                peer_manager.acquire_remote_lease,
-                                session,
-                                int(peer_node_id),
-                                int(peer_svc_id),
-                                resource_path=res_path
-                            )
-                            if not ok_peer:
-                                err_msg = peer_err or f"Failed to acquire remote lease on peer node {peer_node_id}"
-                                _record_startup_error(err_msg)
-                                resource_lock_manager.release_lock("service", process_id)
-                                await self.stop_unused_dependencies(process_id, allow_auto_stop=True)
-                                return
-                        except Exception as e:
-                            self.logger.warning(f"Failed to acquire remote lease on peer node {peer_node_id}: {e}")
+                        for peer_node_id, peer_svc_id, res_path in next_leases:
+                            try:
+                                ok_peer, peer_err = await asyncio.to_thread(
+                                    peer_manager.acquire_remote_lease,
+                                    session,
+                                    int(peer_node_id),
+                                    int(peer_svc_id),
+                                    resource_path=res_path,
+                                )
+                                if not ok_peer:
+                                    err_msg = peer_err or f"Failed to acquire remote lease on peer node {peer_node_id}"
+                                    _record_startup_error(err_msg)
+                                    await self._release_remote_lease_targets(session, process_id, acquired_here)
+                                    self.active_remote_leases.pop(process_id, None)
+                                    resource_lock_manager.release_lock("service", process_id)
+                                    await self.stop_unused_dependencies(process_id, allow_auto_stop=True)
+                                    return
+                                acquired_here.append((peer_node_id, peer_svc_id, res_path))
+                            except Exception as e:
+                                self.logger.warning(f"Failed to acquire remote lease on peer node {peer_node_id}: {e}")
+                        self.active_remote_leases[process_id] = list(next_leases)
+                    else:
+                        self.active_remote_leases.pop(process_id, None)
             
             debug_mode = False
             pw_runtime_dir = None
@@ -1060,6 +1134,13 @@ class ProcessManager:
             _record_startup_error(str(e))
             from core.resource_lock_manager import resource_lock_manager
             resource_lock_manager.release_lock("service", process_id)
+            tracked_err_leases = self.active_remote_leases.pop(process_id, [])
+            if tracked_err_leases:
+                try:
+                    with self.db_session_factory() as err_session:
+                        await self._release_remote_lease_targets(err_session, process_id, tracked_err_leases)
+                except Exception:
+                    pass
             await self.stop_unused_dependencies(process_id, allow_auto_stop=True)
             ephem = self.ephemeral_configs.pop(process_id, None)
             if ephem and os.path.exists(ephem):
@@ -1473,27 +1554,46 @@ class ProcessManager:
             await self.stop_unused_dependencies(process_id, allow_auto_stop=allow_stop_deps)
             self.notify_pipewire_matrix_change()
 
-            # Release remote peer lease if configured
-            if not is_restart:
-                with self.db_session_factory() as session:
-                    from database.models import Service
-                    svc_remote = session.get(Service, process_id)
-                    if svc_remote:
-                        cfg_remote = svc_remote.config or {}
-                        out_cfg_remote = (cfg_remote.get("output_config") or svc_remote.output_config) or {}
-                        in_cfg_remote = (cfg_remote.get("input_config") or svc_remote.input_config) or {}
-                        peer_node_id = out_cfg_remote.get("peer_node_id") or in_cfg_remote.get("peer_node_id")
-                        peer_svc_id = out_cfg_remote.get("peer_service_id") or in_cfg_remote.get("peer_service_id")
-                        if peer_node_id and peer_svc_id:
-                            from core.peer_manager import peer_manager
-                            try:
-                                await asyncio.to_thread(peer_manager.release_remote_lease, session, int(peer_node_id), int(peer_svc_id))
-                            except Exception as e:
-                                self.logger.warning(f"Failed to release remote lease on peer node {peer_node_id}: {e}")
+            # Release remote peer lease(s) & publisher locks (including stale paths on restart)
+            from core.resource_lock_manager import resource_lock_manager
+            with self.db_session_factory() as session:
+                from database.models import Service
+                svc_remote = session.get(Service, process_id)
+                cfg_remote = (svc_remote.config or {}) if svc_remote else {}
+                out_cfg_remote = ((cfg_remote.get("output_config") or (svc_remote.output_config if svc_remote else None)) or {})
+                in_cfg_remote = ((cfg_remote.get("input_config") or (svc_remote.input_config if svc_remote else None)) or {})
 
-                # Release exclusive resource lock
-                from core.resource_lock_manager import resource_lock_manager
-                resource_lock_manager.release_lock("service", process_id)
+                tracked_leases = list(self.active_remote_leases.get(process_id) or [])
+                if not tracked_leases and svc_remote and isinstance(svc_remote.last_started_config, dict):
+                    last_cfg = svc_remote.last_started_config.get("config") or {}
+                    tracked_leases = self._extract_service_remote_leases(
+                        last_cfg,
+                        last_cfg.get("output_config"),
+                        last_cfg.get("input_config"),
+                    )
+                if not tracked_leases and svc_remote:
+                    tracked_leases = self._extract_service_remote_leases(cfg_remote, out_cfg_remote, in_cfg_remote)
+
+                if not is_restart:
+                    self.active_remote_leases.pop(process_id, None)
+                    await self._release_remote_lease_targets(session, process_id, tracked_leases)
+                    resource_lock_manager.release_lock("service", process_id)
+                else:
+                    next_leases = self._extract_service_remote_leases(cfg_remote, out_cfg_remote, in_cfg_remote) if svc_remote else []
+                    stale_leases = [t for t in tracked_leases if t not in next_leases]
+                    if stale_leases:
+                        await self._release_remote_lease_targets(session, process_id, stale_leases)
+                        remaining = [t for t in tracked_leases if t in next_leases]
+                        if remaining:
+                            self.active_remote_leases[process_id] = remaining
+                        else:
+                            self.active_remote_leases.pop(process_id, None)
+                    next_info = resource_lock_manager.extract_resource_info(out_cfg_remote) if svc_remote else None
+                    resource_lock_manager.release_stale_locks(
+                        "service",
+                        process_id,
+                        keep_key=next_info["key"] if next_info else None,
+                    )
         finally:
             self.stopping_processes.discard(process_id)
 
@@ -5407,6 +5507,10 @@ class ProcessManager:
                             resource_lock_manager.release_lock("service", process_id)
 
                         session.commit()
+                        if circuit_breaker_tripped:
+                            cb_leases = self.active_remote_leases.pop(process_id, [])
+                            if cb_leases:
+                                await self._release_remote_lease_targets(session, process_id, cb_leases)
 
                         # Handle notification hook for unexpected exit
                         if was_unexpected:
@@ -5476,6 +5580,9 @@ class ProcessManager:
                                 from core.resource_lock_manager import resource_lock_manager
                                 resource_lock_manager.release_lock("service", process_id)
                                 session.commit()
+                                exh_leases = self.active_remote_leases.pop(process_id, [])
+                                if exh_leases:
+                                    await self._release_remote_lease_targets(session, process_id, exh_leases)
                                 # Notify finite retry exhaustion (1 single email when max retries reached!)
                                 self.notify_service_exhausted(process_id, media_proc.name, retries=retries)
             except Exception as db_err:

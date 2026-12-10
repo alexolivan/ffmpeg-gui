@@ -7,6 +7,10 @@ import {
   orderDecklinkFormatOptions,
 } from '../../utils/broadcastStandard';
 import {
+  isResourceLockHeldByCurrent,
+  resolveEffectiveResourceLock,
+} from '../../utils/resourceLockHelpers';
+import {
   evaluateCodecRecipeStatus,
   getFileContainerAudioPolicy,
   resolveEffectiveFileContainer,
@@ -619,49 +623,16 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
     };
   }, [config.peer_node_id, config.peer_service_id]);
 
-  const resourceLocks = config.peer_node_id ? remoteResourceLocks : localResourceLocks;
-
-  const getResourceLock = (serviceType: 'icecast' | 'mediamtx', pathOrMount: string) => {
-    if (!pathOrMount) return null;
-    const cleanPath = pathOrMount.trim();
-    return resourceLocks.find(l => {
-      if (l.service_type !== serviceType && l.service_type !== 'generic') return false;
-      const lockPath = l.resource_path;
-      const pathMatch = lockPath === cleanPath ||
-        (serviceType === 'icecast' && (lockPath === (cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`)));
-      if (!pathMatch) return false;
-
-      const lockSvcId = l.service_id ?? l.target_id;
-      const lockKey = l.lock_key ?? l.resource_key ?? '';
-
-      // If peer destination is selected: match peer_service_id
-      if (config.peer_node_id && config.peer_service_id) {
-        if (lockSvcId !== undefined && lockSvcId !== null) {
-          return String(lockSvcId) === String(config.peer_service_id);
-        }
-        return true;
-      }
-
-      // Match local provider if set
-      if (config.provider_service_id && lockSvcId !== undefined && lockSvcId !== null) {
-        return String(lockSvcId) === String(config.provider_service_id);
-      }
-
-      // Match host endpoint if set
-      if (config.host && lockKey && lockKey.includes(config.host)) {
-        return true;
-      }
-      return true;
+  const getResourceLock = (serviceType: 'icecast' | 'mediamtx', pathOrMount: string) =>
+    resolveEffectiveResourceLock(remoteResourceLocks, localResourceLocks, serviceType, pathOrMount, {
+      peer_node_id: config.peer_node_id,
+      peer_service_id: config.peer_service_id,
+      provider_service_id: config.provider_service_id,
+      host: config.host,
     });
-  };
 
-  const isLockHeldByCurrent = (lock: any) => {
-    if (!lock) return false;
-    if (lock.is_own_lease === true) return true;
-    if (!currentProcessId) return false;
-    const expectedOwnerType = isTask ? 'task' : 'service';
-    return lock.owner_type === expectedOwnerType && String(lock.owner_id) === String(currentProcessId);
-  };
+  const isLockHeldByCurrent = (lock: any) =>
+    isResourceLockHeldByCurrent(lock, currentProcessId, Boolean(isTask));
 
   const getOptionLockStatus = (serviceType: 'icecast' | 'mediamtx', pathOrMount: string) => {
     const lock = getResourceLock(serviceType, pathOrMount);
@@ -892,6 +863,9 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
             mediamtx_target_type: undefined,
             path_id: undefined,
             stream_action: undefined,
+            peer_node_id: undefined,
+            peer_service_id: undefined,
+            icecast_mode: undefined,
             ...(newType === 'decklink'
               ? (defaultDecklinkFormat
                 ? { format_code: defaultDecklinkFormat, ...getDecklinkOutputSpecForCode(defaultDecklinkFormat) }

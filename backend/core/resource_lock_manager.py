@@ -1,6 +1,7 @@
 import threading
 import logging
 import datetime
+import time
 from typing import Dict, Any, Optional, Tuple, List
 from urllib.parse import urlparse, parse_qs
 
@@ -89,14 +90,16 @@ class ResourceLockManager:
                 "target_id": target_id
             }
 
-        # ── 2. MediaMTX Publisher Destinations (SRT / RTMP / WHIP) ────
-        if out_type in ("srt", "rtmp", "whip"):
+        # ── 2. MediaMTX Publisher Destinations (SRT / RTSP / RTMP / WHIP) ────
+        if out_type in ("srt", "rtsp", "rtmp", "whip"):
             is_mediamtx = (
                 output_config.get("mediamtx_mode") is True or
                 output_config.get("service_target") == "mediamtx" or
                 bool(output_config.get("path_id")) or
                 out_type == "whip"
             )
+            if out_type == "rtsp" and not is_mediamtx:
+                return None
 
             # In SRT mode, verify this is a publisher (not a consumer request)
             if out_type == "srt":
@@ -144,7 +147,10 @@ class ResourceLockManager:
                 target_id = f"{peer_node_id}:{peer_svc_id}"
             else:
                 host = str(output_config.get("host") or "127.0.0.1").lower().strip()
-                def_port = "8890" if out_type == "srt" else ("1935" if out_type == "rtmp" else "8889")
+                def_port = (
+                    "8890" if out_type == "srt"
+                    else ("8554" if out_type == "rtsp" else ("1935" if out_type == "rtmp" else "8889"))
+                )
                 port = str(output_config.get("port") or def_port).strip()
                 key = f"endpoint:{host}:{port}:mediamtx:{clean_path}"
                 target_type = "endpoint"
@@ -264,7 +270,9 @@ class ResourceLockManager:
             if key in self._locks:
                 existing = self._locks[key]
                 if existing["owner_type"] == "remote_peer" and str(existing["owner_id"]) == str(token_id):
-                    existing["acquired_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    existing["acquired_at"] = now_iso
+                    existing["last_heartbeat_ts"] = time.time()
                     return True, None, existing
 
                 err_msg = (
@@ -290,7 +298,8 @@ class ResourceLockManager:
                 "owner_type": "remote_peer",
                 "owner_id": token_id,
                 "owner_name": peer_name or f"Peer {token_id}",
-                "acquired_at": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                "acquired_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "last_heartbeat_ts": time.time(),
             }
             self._locks[key] = lock_entry
             logger.info(
@@ -397,17 +406,64 @@ class ResourceLockManager:
                 del self._locks[k]
                 logger.info(f"[ResourceLock] Released lock on '{k}' by {owner_type}:{owner_id}")
 
+    def release_stale_locks(self, owner_type: str, owner_id: Any, keep_key: Optional[str] = None) -> List[str]:
+        """Releases any active locks for `(owner_type, owner_id)` other than `keep_key`."""
+        owner_id_str = str(owner_id)
+        removed: List[str] = []
+        with self._lock:
+            to_remove = [
+                k for k, v in self._locks.items()
+                if v["owner_type"] == owner_type
+                and str(v["owner_id"]) == owner_id_str
+                and (keep_key is None or k != keep_key)
+            ]
+            for k in to_remove:
+                del self._locks[k]
+                removed.append(k)
+                logger.info(f"[ResourceLock] Released stale lock on '{k}' by {owner_type}:{owner_id}")
+        return removed
+
+    def purge_expired_peer_locks(self, timeout_seconds: float = 90.0) -> int:
+        """Expires individual remote_peer locks whose per-path heartbeat timed out."""
+        now = time.time()
+        removed = 0
+        with self._lock:
+            to_remove = [
+                k for k, v in self._locks.items()
+                if v.get("owner_type") == "remote_peer"
+                and (now - float(v.get("last_heartbeat_ts", now))) > float(timeout_seconds)
+            ]
+            for k in to_remove:
+                del self._locks[k]
+                removed += 1
+                logger.info(f"[ResourceLock] Expired stale remote peer lock on '{k}' (timeout={timeout_seconds}s)")
+        return removed
+
+    def has_peer_locks(self, token_id: str, service_id: Optional[int] = None) -> bool:
+        """Returns True if at least one remote_peer lock remains for the given token and service."""
+        token_id_str = str(token_id)
+        with self._lock:
+            for v in self._locks.values():
+                if v.get("owner_type") == "remote_peer" and str(v.get("owner_id")) == token_id_str:
+                    if service_id is not None and str(v.get("target_id")) != str(service_id):
+                        continue
+                    return True
+            return False
+
     def release_peer_locks(self, token_id: str, service_id: Optional[int] = None, resource_path: Optional[str] = None):
         """Releases locks held by a remote peer token."""
         token_id_str = str(token_id)
+        norm_req_path = str(resource_path).strip().strip("/") if resource_path is not None else None
         with self._lock:
             to_remove = []
             for k, v in self._locks.items():
                 if v["owner_type"] == "remote_peer" and str(v["owner_id"]) == token_id_str:
-                    if service_id is not None and v.get("target_id") != service_id:
+                    if service_id is not None and str(v.get("target_id")) != str(service_id):
                         continue
-                    if resource_path is not None and v.get("resource_path") != resource_path:
-                        continue
+                    if norm_req_path is not None:
+                        lock_path = str(v.get("resource_path") or "").strip().strip("/")
+                        if lock_path != norm_req_path:
+                            continue
                     to_remove.append(k)
             for k in to_remove:
                 del self._locks[k]

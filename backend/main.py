@@ -4838,43 +4838,64 @@ cloud_tunnel_client = None
 
 def sanitize_process_config_data(input_config: dict, filter_config: dict) -> bool:
     """
-    Sanitize input_config and filter_config for non-decodable inputs.
+    Sanitize input_config and filter_config for non-decodable inputs and stale peer/provider metadata.
     Mutates dicts in-place. Returns True if any changes were made.
     """
     _HWACCEL_UNSUPPORTED_INPUT_TYPES = {'lavfi_video', 'lavfi_audio', 'alsa'}
+    _PEER_AUX_INPUT_TYPES = {'srt', 'rtsp', 'rtmp', 'hls', 'whip', 'icecast', 'http_audio'}
     is_dirty = False
-    
+
+    def _sanitize_input_node(node: Any) -> bool:
+        if not isinstance(node, dict):
+            return False
+        dirty = False
+        node_type = (node.get('type') or '').lower()
+        if node_type in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
+            if node.get('hwaccel') != 'none' or node.get('frames_destination') != 'cpu' or node.get('hwaccel_output_format') != '':
+                node['hwaccel'] = 'none'
+                node['frames_destination'] = 'cpu'
+                node['hwaccel_output_format'] = ''
+                dirty = True
+
+        if node_type and node_type not in _PEER_AUX_INPUT_TYPES:
+            for key in (
+                'peer_node_id', 'peer_service_id', 'mediamtx_mode', 'service_target',
+                'mediamtx_target_type', 'path_id', 'stream_action', 'icecast_mode', 'icecast_target_type'
+            ):
+                if key in node:
+                    node.pop(key, None)
+                    dirty = True
+            if node_type not in ('desktop', 'pipewire', 'pipewire_hub', 'aes67') and 'provider_service_id' in node:
+                node.pop('provider_service_id', None)
+                dirty = True
+        elif node_type in _PEER_AUX_INPUT_TYPES:
+            if (
+                node.get('service_target') == 'manual'
+                or node.get('mediamtx_target_type') == 'external'
+                or node.get('icecast_target_type') == 'external'
+            ):
+                for key in ('peer_node_id', 'peer_service_id'):
+                    if key in node:
+                        node.pop(key, None)
+                        dirty = True
+        return dirty
+
     if not input_config:
         return is_dirty
-        
-    # Check input1 / input2 or flat config
+
     if 'input1' in input_config:
-        inp1 = input_config['input1']
-        if inp1.get('type') in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
-            if inp1.get('hwaccel') != 'none' or inp1.get('frames_destination') != 'cpu' or inp1.get('hwaccel_output_format') != '':
-                inp1['hwaccel'] = 'none'
-                inp1['frames_destination'] = 'cpu'
-                inp1['hwaccel_output_format'] = ''
-                is_dirty = True
+        if _sanitize_input_node(input_config.get('input1')):
+            is_dirty = True
         if input_config.get('use_secondary_input') and 'input2' in input_config:
-            inp2 = input_config['input2']
-            if inp2.get('type') in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
-                if inp2.get('hwaccel') != 'none' or inp2.get('frames_destination') != 'cpu' or inp2.get('hwaccel_output_format') != '':
-                    inp2['hwaccel'] = 'none'
-                    inp2['frames_destination'] = 'cpu'
-                    inp2['hwaccel_output_format'] = ''
-                    is_dirty = True
-    else:
-        if input_config.get('type') in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
-            if input_config.get('hwaccel') != 'none' or input_config.get('frames_destination') != 'cpu' or input_config.get('hwaccel_output_format') != '':
-                input_config['hwaccel'] = 'none'
-                input_config['frames_destination'] = 'cpu'
-                input_config['hwaccel_output_format'] = ''
+            if _sanitize_input_node(input_config.get('input2')):
                 is_dirty = True
+    else:
+        if _sanitize_input_node(input_config):
+            is_dirty = True
 
     # Check global/advanced hwaccel if primary input is unsupported
     primary_input_type = (
-        input_config['input1'].get('type', '') if 'input1' in input_config
+        input_config['input1'].get('type', '') if 'input1' in input_config and isinstance(input_config.get('input1'), dict)
         else input_config.get('type', '')
     )
     if primary_input_type in _HWACCEL_UNSUPPORTED_INPUT_TYPES and filter_config:
@@ -4889,9 +4910,9 @@ def sanitize_process_config_data(input_config: dict, filter_config: dict) -> boo
 
 def sanitize_output_config_data(output_config: dict) -> bool:
     """
-    Sanitize output_config to ensure auxiliary provider fields (MediaMTX / Icecast)
-    are strictly stripped when the output type is non-auxiliary (e.g. HLS, File, UDP, ALSA)
-    or configured in manual direct mode.
+    Sanitize output_config to ensure auxiliary provider and remote peer fields
+    (MediaMTX / Icecast) are strictly stripped when the output type is non-auxiliary
+    (e.g. HLS, File, UDP, ALSA, DeckLink) or configured in manual/external mode.
     Mutates dict in-place. Returns True if any changes were made.
     """
     if not output_config or not isinstance(output_config, dict):
@@ -4900,24 +4921,39 @@ def sanitize_output_config_data(output_config: dict) -> bool:
     is_dirty = False
     out_type = output_config.get("type")
 
-    # Only srt, rtmp, whip, icecast, pipewire, pipewire_hub, aes67 can possibly connect to auxiliary providers
-    if out_type not in ('srt', 'rtmp', 'whip', 'icecast', 'pipewire', 'pipewire_hub', 'aes67'):
-        for key in ('provider_service_id', 'mediamtx_mode', 'service_target', 'mediamtx_target_type', 'path_id', 'stream_action'):
+    # Only srt, rtsp, rtmp, whip, icecast, pipewire, pipewire_hub, aes67 can possibly connect to auxiliary providers
+    if out_type not in ('srt', 'rtsp', 'rtmp', 'whip', 'icecast', 'pipewire', 'pipewire_hub', 'aes67'):
+        for key in (
+            'provider_service_id', 'mediamtx_mode', 'service_target', 'mediamtx_target_type',
+            'path_id', 'stream_action', 'peer_node_id', 'peer_service_id', 'icecast_mode'
+        ):
             if key in output_config:
                 output_config.pop(key, None)
                 is_dirty = True
-    elif out_type in ('srt', 'rtmp', 'whip'):
-        if output_config.get('mediamtx_mode') is False or output_config.get('service_target') == 'manual':
-            for key in ('provider_service_id', 'mediamtx_mode', 'service_target', 'mediamtx_target_type', 'path_id', 'stream_action'):
+    elif out_type in ('srt', 'rtsp', 'rtmp', 'whip'):
+        if (
+            output_config.get('mediamtx_mode') is False
+            or output_config.get('service_target') == 'manual'
+            or output_config.get('mediamtx_target_type') == 'external'
+        ):
+            for key in (
+                'provider_service_id', 'mediamtx_mode', 'service_target', 'mediamtx_target_type',
+                'path_id', 'stream_action', 'peer_node_id', 'peer_service_id'
+            ):
                 if key in output_config:
                     output_config.pop(key, None)
                     is_dirty = True
     elif out_type == 'icecast':
-        if output_config.get('icecast_mode') == 'remote':
-            if 'provider_service_id' in output_config:
-                output_config.pop('provider_service_id', None)
-                is_dirty = True
+        if output_config.get('icecast_mode') == 'remote' or output_config.get('icecast_target_type') == 'external':
+            for key in ('provider_service_id', 'peer_node_id', 'peer_service_id'):
+                if key in output_config:
+                    output_config.pop(key, None)
+                    is_dirty = True
     elif out_type in ('pipewire', 'pipewire_hub', 'aes67'):
+        for key in ('peer_node_id', 'peer_service_id'):
+            if key in output_config:
+                output_config.pop(key, None)
+                is_dirty = True
         p_id = output_config.get('provider_service_id') or output_config.get('pipewire_service_id')
         if p_id is not None:
             try:

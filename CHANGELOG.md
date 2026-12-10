@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.97.1] - 2026-12-10
+
+### Fixed
+- **Remote Peer & Publisher Resource Lock Release on Edit/Restart (`resource_lock_manager.py`, `peer_manager.py`, `process_manager.py`, `main.py`, `DestinationPanel.tsx`, `InputSourcePanel.tsx`, `resourceLockHelpers.ts`)**:
+  - Tracked exact acquired `(peer_node_id, peer_service_id, resource_path)` leases inside `ProcessManager` (`active_remote_leases` + `last_started_config` fallback) and added `release_stale_locks()` so stopping after a DB edit, hitting Circuit Breaker/Watchdog retry exhaustion, or restarting with a different output/path immediately releases the old local lock and sends `RELEASE_LEASE` scoped to the exact prior `resource_path` (preserving sibling services sharing the same remote hub).
+  - Enforced per-path heartbeat TTL (`last_heartbeat_ts` + `purge_expired_peer_locks`) in `ResourceLockManager` and `PeerManager` so orphaned paths expire after 90s even while sibling paths on the same client node continue heartbeating the same hub, and excluded RTSP non-MediaMTX or consumer paths while covering MediaMTX RTSP publisher locks cleanly.
+  - Stripped zombie `peer_node_id` / `peer_service_id` fields across `DestinationPanel` (`dest-type` switches), `InputSourcePanel` (source type switches), `sanitize_output_config_data()`, `sanitize_process_config_data()`, and `PeerManager.extract_peer_lease_targets()` so reconfigured services never keep phantom heartbeats alive.
+  - Added cross-check against `localResourceLocks` in `resolveEffectiveResourceLock()` so `En uso (este proceso)` vs `En uso por <servicio>` accurately distinguishes services running on the same node when a remote peer reports `is_own_lease`.
+
 ## [2.97.0] - 2026-12-10
 
 ### Added
