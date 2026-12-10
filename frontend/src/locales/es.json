@@ -76,7 +76,8 @@
     "aliasInvalidChars": "Solo se permiten letras, números, espacios, guiones (-) y guiones bajos (_)",
     "aliasRequired": "El alias es obligatorio (máx. 12 caracteres)",
     "recommended": "Recomendado",
-    "select": "Seleccionar"
+    "select": "Seleccionar",
+    "concurrencyConflict": "Este elemento fue modificado por otra sesión. Ciérralo y vuelve a abrirlo para cargar los últimos cambios antes de guardar."
   },
   "nav": {
     "dashboard": "Dashboard",

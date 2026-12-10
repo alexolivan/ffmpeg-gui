@@ -491,6 +491,14 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
         return None if ctx.has_domain("settings", "admin") else "Settings 'admin' permission required"
     if path == "/settings/restart" or path.startswith("/api/backup/") or path.startswith("/api/settings/security/") or path.startswith("/api/settings/cloudhub/"):
         return None if ctx.has_domain("settings", "admin") else "Settings 'admin' permission required"
+    if path == "/api/peers/remote-nodes" and method == "GET":
+        if (
+            ctx.has_domain("settings", "monitor")
+            or ctx.has_domain("dashboard", "monitor")
+            or ctx.has_any_process_level(db, "monitor")
+        ):
+            return None
+        return "Dashboard, Settings, or Process 'monitor' permission required"
     if path.startswith("/api/peers/"):
         req_lvl = "monitor" if method == "GET" else "admin"
         return None if ctx.has_domain("settings", req_lvl) else f"Settings '{req_lvl}' permission required"

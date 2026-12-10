@@ -76,7 +76,8 @@
     "aliasInvalidChars": "Only letters, numbers, spaces, hyphens (-), and underscores (_) allowed",
     "aliasRequired": "Alias is required (max 12 characters)",
     "recommended": "Recommended",
-    "select": "Select"
+    "select": "Select",
+    "concurrencyConflict": "This item was modified by another session. Please close and reopen it to load the latest changes before saving."
   },
   "nav": {
     "dashboard": "Dashboard",

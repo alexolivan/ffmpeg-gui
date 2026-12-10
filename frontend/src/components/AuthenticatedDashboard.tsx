@@ -7,6 +7,7 @@ import { useBuilds } from '../hooks/useBuilds';
 import { useProcesses } from '../hooks/useProcesses';
 import {
   canAccessDomain,
+  canCreateService,
   getDomainLevel,
   getServiceLevel,
   hasAnyProcessAccess,
@@ -71,6 +72,20 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
   setPasswordSuccess,
 }) => {
   const { t } = useTranslation();
+
+  const alertUpdateFailure = async (res: Response, fallbackPrefix: string) => {
+    if (res.status === 409) {
+      alert(
+        t(
+          'common.concurrencyConflict',
+          'This item was modified by another session. Please close and reopen it to load the latest changes before saving.'
+        )
+      );
+      return;
+    }
+    const errData = await res.json().catch(() => ({}));
+    alert(`${fallbackPrefix}: ${errData.detail || 'Unknown error'}`);
+  };
   const [activeView, setActiveView] = useState('dashboard');
   const [showEnvModal, setShowEnvModal] = useState(false);
   const [selectedLinuxDistro, setSelectedLinuxDistro] = useState<'debian' | 'fedora' | 'arch'>('debian');
@@ -559,13 +574,15 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(payload),
+                      body: JSON.stringify({
+                        ...payload,
+                        expected_revision: editingProcess?.config_revision,
+                      }),
                     });
                     if (res.ok) {
                       setEditingProcess(null);
                     } else {
-                      const errData = await res.json();
-                      alert(`Error updating MediaMTX service: ${errData.detail || 'Unknown error'}`);
+                      await alertUpdateFailure(res, 'Error updating MediaMTX service');
                     }
                   } catch (err: any) {
                     alert(`Network error updating service: ${err.message || err}`);
@@ -582,13 +599,15 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(payload),
+                      body: JSON.stringify({
+                        ...payload,
+                        expected_revision: editingProcess?.config_revision,
+                      }),
                     });
                     if (res.ok) {
                       setEditingProcess(null);
                     } else {
-                      const errData = await res.json();
-                      alert(`Error updating Icecast service: ${errData.detail || 'Unknown error'}`);
+                      await alertUpdateFailure(res, 'Error updating Icecast service');
                     }
                   } catch (err: any) {
                     alert(`Network error updating service: ${err.message || err}`);
@@ -606,13 +625,15 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(payload),
+                      body: JSON.stringify({
+                        ...payload,
+                        expected_revision: editingProcess?.config_revision,
+                      }),
                     });
                     if (res.ok) {
                       setEditingProcess(null);
                     } else {
-                      const errData = await res.json();
-                      alert(`Error updating Virtual Desktop service: ${errData.detail || 'Unknown error'}`);
+                      await alertUpdateFailure(res, 'Error updating Virtual Desktop service');
                     }
                   } catch (err: any) {
                     alert(`Network error updating service: ${err.message || err}`);
@@ -629,13 +650,15 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(payload),
+                      body: JSON.stringify({
+                        ...payload,
+                        expected_revision: editingProcess?.config_revision,
+                      }),
                     });
                     if (res.ok) {
                       setEditingProcess(null);
                     } else {
-                      const errData = await res.json();
-                      alert(`Error updating Kiosk service: ${errData.detail || 'Unknown error'}`);
+                      await alertUpdateFailure(res, 'Error updating Kiosk service');
                     }
                   } catch (err: any) {
                     alert(`Network error updating service: ${err.message || err}`);
@@ -653,13 +676,15 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(payload),
+                      body: JSON.stringify({
+                        ...payload,
+                        expected_revision: editingProcess?.config_revision,
+                      }),
                     });
                     if (res.ok) {
                       setEditingProcess(null);
                     } else {
-                      const errData = await res.json();
-                      alert(`Error updating PipeWire service: ${errData.detail || 'Unknown error'}`);
+                      await alertUpdateFailure(res, 'Error updating PipeWire service');
                     }
                   } catch (err: any) {
                     alert(`Network error updating service: ${err.message || err}`);
@@ -679,6 +704,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
+                        expected_revision: editingProcess?.config_revision,
                         name: config.name,
                         service_type: 'ffmpeg_stream',
                         alias: config.alias,
@@ -709,30 +735,33 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                     if (res.ok) {
                       setEditingProcess(null);
                     } else {
-                      const errData = await res.json();
-                      alert(`Error updating service: ${errData.detail || 'Unknown error'}`);
+                      await alertUpdateFailure(res, 'Error updating service');
                     }
                   } catch (err: any) {
                     alert(`Network error updating service: ${err.message || err}`);
                   }
                 }}
-                onSaveAs={async (config) => {
-                  try {
-                    const res = await fetch(`${API}/processes`, {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(config),
-                    });
-                    if (res.ok) {
-                      setEditingProcess(null);
-                    } else {
-                      const errData = await res.json();
-                      alert(`Error saving service as copy: ${errData.detail || 'Unknown error'}`);
-                    }
-                  } catch (err: any) {
-                    alert(`Network error saving service copy: ${err.message || err}`);
-                  }
-                }}
+                onSaveAs={
+                  canCreateService(permissions, editingProcess?.service_type || 'ffmpeg_stream')
+                    ? async (config) => {
+                        try {
+                          const res = await fetch(`${API}/processes`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(config),
+                          });
+                          if (res.ok) {
+                            setEditingProcess(null);
+                          } else {
+                            const errData = await res.json();
+                            alert(`Error saving service as copy: ${errData.detail || 'Unknown error'}`);
+                          }
+                        } catch (err: any) {
+                          alert(`Network error saving service copy: ${err.message || err}`);
+                        }
+                      }
+                    : undefined
+                }
               />
             )}
           </div>

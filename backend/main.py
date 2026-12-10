@@ -4,6 +4,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 import os
+import hashlib
 import secrets
 import re
 import json
@@ -457,6 +458,7 @@ class ProcessCreate(BaseModel):
     allow_peer_lease: Optional[bool] = False
     signal_watchdog: Optional[dict] = None
     fallback_input: Optional[dict] = None
+    expected_revision: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -471,6 +473,44 @@ class ProcessCreate(BaseModel):
         if not re.match(r"^[a-zA-Z0-9\s\-_]+$", v):
             raise ValueError("Alias must contain only alphanumeric characters, spaces, dashes, or underscores")
         return v
+
+def compute_service_revision(proc: MediaProcess) -> str:
+    """Compute a deterministic config revision hash for optimistic concurrency control."""
+    payload = {
+        "name": proc.name,
+        "service_type": getattr(proc, "service_type", "ffmpeg_stream") or "ffmpeg_stream",
+        "alias": proc.alias,
+        "is_shared_with_peers": bool(getattr(proc, "is_shared_with_peers", False)),
+        "allow_peer_lease": bool(getattr(proc, "allow_peer_lease", False)),
+        "config": proc.config or {},
+    }
+    raw = json.dumps(payload, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_task_revision(task: ScheduledTask) -> str:
+    """Compute a deterministic config revision hash for ScheduledTask optimistic updates."""
+    payload = {
+        "name": task.name,
+        "alias": task.alias,
+        "is_active": bool(task.is_active),
+        "command": task.command,
+        "input_config": task.input_config or {},
+        "output_config": task.output_config or {},
+        "codec_config": task.codec_config or {},
+        "filter_config": task.filter_config or {},
+        "ffmpeg_build_id": task.ffmpeg_build_id,
+        "schedule_type": task.schedule_type,
+        "schedule_cron": task.schedule_cron,
+        "schedule_datetime": format_utc_iso(task.schedule_datetime),
+        "duration_type": task.duration_type,
+        "duration_seconds": task.duration_seconds,
+        "duration_end_time": format_utc_iso(task.duration_end_time),
+        "retry_policy": task.retry_policy,
+    }
+    raw = json.dumps(payload, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
 
 class ProcessUpdate(BaseModel):
     name: Optional[str] = None
@@ -499,6 +539,7 @@ class ProcessUpdate(BaseModel):
     allow_peer_lease: Optional[bool] = None
     signal_watchdog: Optional[dict] = None
     fallback_input: Optional[dict] = None
+    expected_revision: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -6188,6 +6229,7 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
             "allow_peer_lease": bool(getattr(p, 'allow_peer_lease', False)),
             "ptp_role": ptp_role,
             "ptp_time_stamping": ptp_ts,
+            "config_revision": compute_service_revision(p),
             **_get_runtime_watchdog_payload(p.id),
         })
         if not ctx.is_owner:
@@ -6446,6 +6488,11 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
 
     ctx = AuthzContext.from_request(request)
     is_service_admin = ctx.is_owner or has_min_level(ctx.service_level(db, db_proc), "admin")
+    if proc_in.expected_revision and proc_in.expected_revision != compute_service_revision(db_proc):
+        raise HTTPException(
+            status_code=409,
+            detail="Conflict: this service was modified by another user or session. Close and reopen the form to load the latest version before saving.",
+        )
     if not is_service_admin:
         if proc_in.service_type is not None and proc_in.service_type != db_proc.service_type:
             raise HTTPException(status_code=403, detail="Changing service_type requires 'admin' permission")
@@ -8857,6 +8904,7 @@ class ScheduledTaskCreate(BaseModel):
     duration_end_time: Optional[datetime.datetime] = None
     retry_policy: Optional[dict] = None
     alias: Optional[str] = None
+    expected_revision: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -8889,6 +8937,7 @@ class ScheduledTaskUpdate(BaseModel):
     duration_end_time: Optional[datetime.datetime] = None
     retry_policy: Optional[dict] = None
     alias: Optional[str] = None
+    expected_revision: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -8950,6 +8999,7 @@ def serialize_task_item(t: ScheduledTask, db: Session, deps_list: Optional[list]
         "dependencies": deps_list,
         "alias": t.alias,
         "is_system": t.is_system,
+        "config_revision": compute_task_revision(t),
         "created_at": format_utc_iso(t.created_at),
         "updated_at": format_utc_iso(t.updated_at),
         "last_execution": {
@@ -9539,6 +9589,12 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
         raise HTTPException(status_code=400, detail="Cannot edit system-defined tasks.")
     
     update_data = payload.dict(exclude_unset=True)
+    expected_revision = update_data.pop("expected_revision", None)
+    if expected_revision and expected_revision != compute_task_revision(task):
+        raise HTTPException(
+            status_code=409,
+            detail="Conflict: this scheduled task was modified by another user or session. Close and reopen the form to load the latest version before saving.",
+        )
     if 'output_config' in update_data and update_data['output_config']:
         sanitize_output_config_data(update_data['output_config'])
 

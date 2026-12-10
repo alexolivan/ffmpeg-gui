@@ -237,12 +237,15 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
   // Handle Save (Create / Update)
   const handleSaveTask = async (payload: any) => {
     const isManual = payload.schedule_type === 'manual';
-    const finalPayload = {
+    const finalPayload: Record<string, any> = {
       ...payload,
       is_active: isManual
         ? true
         : (payload.is_active !== undefined ? payload.is_active : (editingTask ? editingTask.is_active : true))
     };
+    if (editingTask?.config_revision) {
+      finalPayload.expected_revision = editingTask.config_revision;
+    }
     try {
       const url = editingTask ? `${API}/tasks/${editingTask.id}` : `${API}/tasks`;
       const method = editingTask ? 'PUT' : 'POST';
@@ -252,6 +255,14 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
         body: JSON.stringify(finalPayload)
       });
       if (!r.ok) {
+        if (r.status === 409) {
+          throw new Error(
+            t(
+              'common.concurrencyConflict',
+              'This item was modified by another session. Please close and reopen it to load the latest changes before saving.'
+            )
+          );
+        }
         const errData = await r.json();
         throw new Error(errData.detail || 'Failed to save task');
       }

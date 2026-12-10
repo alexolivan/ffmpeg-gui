@@ -903,7 +903,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Peer Federation Status */}
           {peers && peers.length > 0 && (
-            <PeerStatusCard peers={peers} onRefreshAll={fetchPeers} />
+            <PeerStatusCard
+              peers={peers}
+              onRefreshAll={fetchPeers}
+              canSync={canAccessDomain(permissions, 'settings', 'admin')}
+            />
           )}
         </div>
       </div>

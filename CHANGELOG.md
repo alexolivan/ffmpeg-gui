@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.97.0] - 2026-12-10
+
+### Added
+- **Optimistic Concurrency Guard (`config_revision` / `HTTP 409 Conflict`) (`main.py`, `AuthenticatedDashboard.tsx`, `ScheduledTasks.tsx`, `en/es/ca.json`)**:
+  - Added deterministic `config_revision` hashes to service and task payloads and optional `expected_revision` checking on `PUT /processes/{id}` and `PUT /tasks/{id}` so concurrent edits reject stale saves with `HTTP 409 Conflict` instead of silently overwriting newer changes.
+
+### Fixed
+- **Gate `Save as New` Behind Creation Permission (`AuthenticatedDashboard.tsx`)**:
+  - Hides the `Save as New` button on the Service Edit modal (`ProcessConfigForm`) unless `canCreateService(permissions, serviceType)` permits creation (`admin`), preventing `manage`-only operators from hitting unexpected `403` errors.
+- **Federated Remote Peer Catalog Visibility for Operators (`authz.py`, `PeerStatusCard.tsx`, `DashboardView.tsx`)**:
+  - Allowed read-only `GET /api/peers/remote-nodes` access for operators with `dashboard` or any process `monitor` permission so federated remote MediaMTX/Icecast hubs appear cleanly in source/destination/dashboard selectors while keeping `inbound-keys`, mutations, and `sync` actions strictly gated under `settings`.
+
 ## [2.96.0] - 2026-12-10
 
 ### Added
