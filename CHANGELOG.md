@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-11
+
+Milestone release consolidating all platform features, reliability improvements, and database migrations (`v2.8.0` -> `v2.10.0`) developed since `v2.79.1`. Detailed minor and patch notes remain preserved below.
+
+### Release Highlights (since v2.79.1)
+- **Media Manager & Continuous Recording**: Dedicated Media Library view (`Media`), chunked CloudHub-safe uploads, HTTP `Range` preview, persistent thumbnails, continuous segmented recording (wallclock alignment + FIFO `max_segments`), and scheduled `system://media_cleanup` retention tasks.
+- **Seamless In-Process ZMQ Input Fallback & Signal Watchdog**: `libzmq`/`pyzmq`-backed `azmq` + `amix` / `zmq` + `streamselect` seamless hot-failover and recovery for continuous inputs, manual/auto preview input switching, signal health & flapping tracking, and Signal Watchdog CLI signature detection.
+- **Generic Forge Recipe & Flag Drift Detection**: Unified SSOT configure flags (`+Flags`), `recipe_revision` tracking, automated `system://forge_build` nightly rebuild alignment, live Forge tab polling, and `nvcc` 16.0 CUDA probe hardening.
+- **Dedicated Logs View, Event Audit & Local-Owner Daemon Log Viewer**: Top-level `Logs` view with 3-zone grouped sidebar, expanded zero-noise event audit (Watchdog/Signal/Fallback, task failures, Forge builds, local auth/daemon lifecycle), row-level CloudHub RBAC scoping, and strict local-owner-only raw Daemon Log inspection (`file` / in-memory ring buffer).
+- **Broadcast Video Standard & Diagnostics**: Node-wide `50Hz` (PAL) / `60Hz` (NTSC) standard with default DeckLink presets (`Hi50`/`Hi59`), `25`/`50` fps Virtual Desktop presets, Firefox Kiosk cache hygiene, and Dashboard host clock/timezone telemetry.
+- **Per-Service Email Mute & Timed Snooze**: Per-service SMTP alert silencing (`1h`, `4h`, `24h`, or indefinite) from service cards and preview modals without disabling Watchdogs, logs, or telemetry.
+- **Services Search/Filter & Optimistic Concurrency**: Instant Services engine/protocol/text filtering, `config_revision` (`HTTP 409 Conflict`) concurrency guard on concurrent edits, and hardened remote peer lease cleanup & NDI output/scan behavior.
+- **Public Documentation & Visual Refresh**: Updated `README.md`, `INSTALL.md`, and 7 refreshed/new screenshots in `docs/assets/`.
+
 ## [2.100.4] - 2026-12-11
 
 ### Changed
