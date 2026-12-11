@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.100.1] - 2026-12-11
+
+### Changed
+- **Sidebar Visual Grouping & Compact Navigation (`Sidebar.tsx`)**:
+  - Separated the Sidebar into three distinct visual zones (Brand/Node Identity header, scrollable primary navigation, and CloudHub session/Exit footer) using `var(--glass-border)` dividers.
+  - Tightened vertical spacing (`gap-1.5`, `px-3 py-2.5`) across navigation buttons and unified active/hover styling with theme-safe CSS tokens across all 5 application themes.
+
 ## [2.100.0] - 2026-12-11
 
 ### Added

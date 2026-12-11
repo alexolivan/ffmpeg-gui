@@ -112,56 +112,63 @@ const Sidebar: React.FC<SidebarProps> = ({
   const items = allItems.filter((item) => item.allowed);
 
   return (
-    <div className="w-20 lg:w-64 h-screen bg-card-bg border-r border-[var(--glass-border)] flex flex-col items-center py-8 transition-colors duration-300">
-      <div 
-        className="w-12 h-12 rounded-2xl flex items-center justify-center mb-6 shadow-lg cursor-pointer transition-all hover:scale-110 overflow-hidden" 
-        style={!logoPath ? { backgroundColor: accentColor, boxShadow: `0 10px 20px ${accentColor}33` } : undefined}
-        onClick={() => onViewChange(items.some((i) => i.id === 'dashboard') ? 'dashboard' : (items[0]?.id || 'dashboard'))}
-      >
-        {logoPath ? (
-          <img src={logoPath} alt="Logo" className="w-full h-full object-contain" />
-        ) : (
-          <span className="text-black font-black text-xl">{logoText}</span>
-        )}
-      </div>
+    <div className="w-20 lg:w-64 h-screen bg-card-bg border-r border-[var(--glass-border)] flex flex-col items-center py-5 transition-colors duration-300">
+      {/* Top Zone: Brand Logo + Node Identity */}
+      <div className="w-full flex flex-col items-center px-2 lg:px-4 pb-4 border-b border-[var(--glass-border)] shrink-0">
+        <div
+          className="w-11 h-11 rounded-2xl flex items-center justify-center mb-3 shadow-lg cursor-pointer transition-all hover:scale-110 overflow-hidden"
+          style={!logoPath ? { backgroundColor: accentColor, boxShadow: `0 10px 20px ${accentColor}33` } : undefined}
+          onClick={() => onViewChange(items.some((i) => i.id === 'dashboard') ? 'dashboard' : (items[0]?.id || 'dashboard'))}
+        >
+          {logoPath ? (
+            <img src={logoPath} alt="Logo" className="w-full h-full object-contain" />
+          ) : (
+            <span className="text-black font-black text-xl">{logoText}</span>
+          )}
+        </div>
 
-      <div
-        className="w-full px-2 lg:px-4 mb-5"
-        title={fullNodeTitle}
-      >
-        <div className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-xl px-2 py-2 lg:px-3 lg:py-2 flex items-center justify-center lg:justify-start gap-2 min-w-0">
-          <span className="w-2 h-2 rounded-full bg-brand-lime shrink-0" />
-          <div className="hidden lg:flex flex-col min-w-0 flex-1">
-            <span className="text-xs font-black font-mono text-[var(--text-primary)] tracking-tight truncate">
+        <div className="w-full" title={fullNodeTitle}>
+          <div className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-xl px-2 py-2 lg:px-3 lg:py-2 flex items-center justify-center lg:justify-start gap-2 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-brand-lime shrink-0" />
+            <div className="hidden lg:flex flex-col min-w-0 flex-1">
+              <span className="text-xs font-black font-mono text-[var(--text-primary)] tracking-tight truncate">
+                {primaryNodeId}
+              </span>
+              {secondaryNodeId && (
+                <span className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
+                  {secondaryNodeId}
+                </span>
+              )}
+            </div>
+            <span className="lg:hidden text-[9px] font-black font-mono text-[var(--text-primary)] truncate max-w-[3.25rem]">
               {primaryNodeId}
             </span>
-            {secondaryNodeId && (
-              <span className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
-                {secondaryNodeId}
-              </span>
-            )}
           </div>
-          <span className="lg:hidden text-[9px] font-black font-mono text-[var(--text-primary)] truncate max-w-[3.25rem]">
-            {primaryNodeId}
-          </span>
         </div>
       </div>
-      
-      <div className="flex-1 flex flex-col gap-6 w-full px-4">
+
+      {/* Middle Zone: Primary Navigation */}
+      <nav className="flex-1 w-full overflow-y-auto px-2.5 lg:px-4 py-4 flex flex-col gap-1.5 custom-scrollbar">
         {items.map((item) => (
-          <div 
+          <div
             key={item.id}
             onClick={() => onViewChange(item.id)}
-            className={`flex items-center gap-4 p-3 rounded-2xl cursor-pointer transition-all ${activeView === item.id ? 'bg-white/10 text-brand-lime' : 'text-text-secondary hover:bg-white/5'}`}
+            title={item.label}
+            className={`flex items-center justify-center lg:justify-start gap-3 px-3 py-2.5 rounded-xl border cursor-pointer transition-all ${
+              activeView === item.id
+                ? 'bg-brand-lime/15 text-brand-lime border-brand-lime/25'
+                : 'text-[var(--text-secondary)] border-transparent hover:bg-[var(--input-bg)] hover:text-[var(--text-primary)]'
+            }`}
           >
-            <span className="flex items-center justify-center w-6 h-6">{item.icon}</span>
-            <span className="hidden lg:block font-medium">{item.label}</span>
+            <span className="flex items-center justify-center w-5 h-5 shrink-0">{item.icon}</span>
+            <span className="hidden lg:block font-medium text-sm truncate">{item.label}</span>
           </div>
         ))}
-      </div>
+      </nav>
 
+      {/* Bottom Zone: Session Actor + Exit */}
       {(onLogout || showCloudHubUserBadge) && (
-        <div className="w-full px-4 mt-auto flex flex-col gap-3">
+        <div className="w-full px-2.5 lg:px-4 pt-4 mt-auto border-t border-[var(--glass-border)] flex flex-col gap-2 shrink-0">
           {showCloudHubUserBadge && (
             <div
               className={`flex items-center justify-center lg:justify-start gap-3 p-2 lg:p-2.5 rounded-xl border transition-colors ${
@@ -198,19 +205,19 @@ const Sidebar: React.FC<SidebarProps> = ({
           )}
 
           {onLogout && (
-            <div 
+            <div
               onClick={onLogout}
-              className={`flex items-center gap-4 p-3 rounded-2xl cursor-pointer transition-all ${
-                isCloudHubSession 
-                  ? 'text-amber-400 hover:bg-amber-500/10' 
+              className={`flex items-center justify-center lg:justify-start gap-3 px-3 py-2.5 rounded-xl cursor-pointer transition-all ${
+                isCloudHubSession
+                  ? 'text-amber-400 hover:bg-amber-500/10'
                   : 'text-red-400 hover:bg-red-500/10'
               }`}
               title={isCloudHubSession ? t('nav.exitCloudHub', 'Disconnect and return to CloudHub') : t('nav.logout')}
             >
-              <span className="flex items-center justify-center w-6 h-6">
+              <span className="flex items-center justify-center w-5 h-5 shrink-0">
                 <LogoutIcon size={20} />
               </span>
-              <span className="hidden lg:block font-medium">
+              <span className="hidden lg:block font-medium text-sm">
                 {isCloudHubSession ? t('nav.disconnect', 'Disconnect') : t('nav.logout')}
               </span>
             </div>
