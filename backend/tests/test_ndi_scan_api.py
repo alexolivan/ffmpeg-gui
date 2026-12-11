@@ -112,6 +112,58 @@ class TestNDIScan(unittest.TestCase):
         mock_db.query.assert_called_once()
         mock_db.close.assert_called_once()
 
+    @patch('main._find_ndi_capable_ffmpeg_build')
+    @patch('main.get_effective_ffmpeg_path', return_value="/builds/1/bin/ffmpeg")
+    @patch('asyncio.create_subprocess_exec')
+    def test_ndi_sources_fallback_build_when_default_lacks_ndi(self, mock_exec, _mock_eff, mock_find_fb):
+        calls = []
+
+        async def mock_create(*args, **kwargs):
+            calls.append(args)
+            proc = MagicMock()
+            if len(calls) == 1:
+                async def comm1():
+                    return b"", b"Unknown input format: 'libndi_newtek'\n"
+                proc.communicate = comm1
+                proc.returncode = 1
+            else:
+                async def comm2():
+                    return b"", b"[libndi_newtek @ 0x55a] \t'TEST3 (NIMES Archery stream1)'\t'10.21.11.143:5961'\n"
+                proc.communicate = comm2
+                proc.returncode = 0
+            return proc
+
+        mock_exec.side_effect = mock_create
+        mock_find_fb.return_value = (2, "Estable con soporte NDI.", "/builds/2/bin/ffmpeg")
+
+        res = asyncio.run(get_ndi_sources())
+        self.assertEqual(len(calls), 2)
+        self.assertIn("-wait_sources", calls[0])
+        self.assertEqual(calls[0][calls[0].index("-wait_sources") + 1], "3")
+        self.assertEqual(calls[1][0], "/builds/2/bin/ffmpeg")
+        self.assertEqual(res["sources"], ["TEST3 (NIMES Archery stream1)"])
+        self.assertEqual(res["warning"], "fallback_ndi_build")
+        self.assertEqual(res["fallback_build_id"], 2)
+        self.assertEqual(res["fallback_build_name"], "Estable con soporte NDI.")
+
+    @patch('main._find_ndi_capable_ffmpeg_build', return_value=None)
+    @patch('main.get_effective_ffmpeg_path', return_value="/builds/1/bin/ffmpeg")
+    @patch('asyncio.create_subprocess_exec')
+    def test_ndi_sources_warns_when_no_ndi_build_installed(self, mock_exec, _mock_eff, _mock_find_fb):
+        proc = MagicMock()
+        async def comm():
+            return b"", b"Requested input format 'libndi_newtek' is not a suitable input format\n"
+        proc.communicate = comm
+        proc.returncode = 1
+
+        async def mock_create(*args, **kwargs):
+            return proc
+        mock_exec.side_effect = mock_create
+
+        res = asyncio.run(get_ndi_sources())
+        self.assertEqual(res["sources"], [])
+        self.assertEqual(res["warning"], "no_ndi_build")
+
 
 if __name__ == '__main__':
     unittest.main()

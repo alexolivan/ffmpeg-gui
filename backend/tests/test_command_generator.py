@@ -1584,6 +1584,40 @@ class TestCommandGenerator(unittest.TestCase):
         self.assertNotIn("-field_order", cmd_auto)
         self.assertIn("format=uyvy422", cmd_auto)
 
+    def test_ndi_output_preserves_stream_name_despite_zombie_storage_id(self):
+        from unittest.mock import patch as mock_patch
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        from main import sanitize_output_config_data
+
+        proc_ndi = {
+            "id": 907,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "wrapped_avframe", "acodec": "pcm_s16le"},
+            "filter_config": {},
+            "output_config": {
+                "type": "ndi",
+                "path": "NIMES Archery stream1",
+                "storage_id": 1,
+                "hls_method": "local",
+                "hls_stream_name": "stream",
+            },
+        }
+        with mock_patch.object(FFmpegCommandBuilder, "_resolve_storage_path", return_value="/var/hls/") as mock_res:
+            cmd = FFmpegCommandBuilder.build_cmd(proc_ndi, "ffmpeg", db_session_factory=object())
+            mock_res.assert_not_called()
+
+        idx = cmd.index("libndi_newtek")
+        self.assertEqual(cmd[idx + 1], "NIMES Archery stream1")
+        self.assertNotIn("/var/hls/", cmd)
+
+        dirty_cfg = dict(proc_ndi["output_config"])
+        self.assertTrue(sanitize_output_config_data(dirty_cfg))
+        self.assertEqual(dirty_cfg["path"], "NIMES Archery stream1")
+        self.assertNotIn("storage_id", dirty_cfg)
+        self.assertNotIn("hls_method", dirty_cfg)
+        self.assertNotIn("hls_stream_name", dirty_cfg)
+
 
 if __name__ == '__main__':
     unittest.main()

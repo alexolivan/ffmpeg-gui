@@ -310,17 +310,20 @@ export function useBuilds(activeView: string) {
 
   useEffect(() => {
     if (activeView === 'tools') {
+      refreshBuilds();
+      refreshDiskInfo();
       fetchDeps();
     }
   }, [activeView]);
 
+  const hasBuilding = builds.some(b => b.status === 'building');
+
   useEffect(() => {
     if (activeView !== 'tools') return;
-    const hasBuilding = builds.some(b => b.status === 'building');
-    if (!hasBuilding) return;
-    const interval = setInterval(refreshBuilds, 3000);
+    const pollMs = hasBuilding ? 3000 : 10000;
+    const interval = setInterval(refreshBuilds, pollMs);
     return () => clearInterval(interval);
-  }, [activeView, builds]);
+  }, [activeView, hasBuilding]);
 
   return {
     builds,

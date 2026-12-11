@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.100.2] - 2026-12-11
+
+### Fixed
+- **Forge Live Status Polling (`useBuilds.ts`)**:
+  - Triggered immediate `refreshBuilds()` and `refreshDiskInfo()` whenever opening the Forge tab (`activeView === 'tools'`), plus background polling (`10s` idle, `3s` while building) so scheduled `nightly-build` compilations immediately display their live `BUILDING` state and abort button without requiring a page reload.
+- **NDI Output Name Clobbered by Zombie `storage_id` (`ffmpeg_builder.py`, `main.py`, `DestinationPanel.tsx`)**:
+  - Restricted `storage_id` filesystem path resolution in `FFmpegBuilder._resolve_config_paths()` strictly to `file` and `hls` outputs so zombie `storage_id` metadata can never overwrite NDI output stream names (e.g. turning `"NIMES Archery stream1"` into `"/var/hls/"`).
+  - Stripped stale `storage_id` and `hls_*` keys from non-file/non-HLS outputs in `sanitize_output_config_data()` (healing existing DB rows on startup/save) and stopped setting HLS `storage_id` defaults when switching destination type away from `hls` in `DestinationPanel`.
+- **NDI Source Discovery Fallback & Wait Window (`main.py`, `InputSourcePanel.tsx`, `en/es/ca.json`)**:
+  - Passed `-wait_sources 3` to `libndi_newtek` NDI discovery scans and added automatic fallback to a ready NDI-capable FFmpeg build when the selected/default FFmpeg build lacks `libndi_newtek`, surfacing actionable localized warnings (`fallback_ndi_build` / `no_ndi_build`) instead of silently returning zero sources.
+
 ## [2.100.1] - 2026-12-11
 
 ### Changed

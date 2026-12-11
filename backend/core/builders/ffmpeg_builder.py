@@ -256,7 +256,7 @@ class FFmpegCommandBuilder:
                         output_cfg['relative_path'] = rel_dir
             except Exception:
                 pass
-        if not output_cfg.get('_resolved_dir') and output_cfg.get('storage_id'):
+        if output_cfg.get('type') in ('file', 'hls') and not output_cfg.get('_resolved_dir') and output_cfg.get('storage_id'):
             resolved = cls._resolve_storage_path(output_cfg.get('storage_id'), output_cfg.get('relative_path'), db_session_factory)
             if resolved:
                 output_cfg['path'] = resolved

@@ -1721,6 +1721,8 @@
     "ndiScanError": "NDI Network Discovery Error",
     "ndiAvahiWarning": "Avahi / mDNS daemon is not active on this host.",
     "ndiAvahiCommandHint": "Run 'sudo systemctl start avahi-daemon' to enable automatic NDI discovery.",
+    "ndiScanFallbackBuildWarning": "Selected/default FFmpeg build lacks NDI support; scanned using \"{{buildName}}\". Remember to select an NDI-enabled FFmpeg build in this service.",
+    "ndiNoBuildInstalled": "No FFmpeg build compiled with NDI (libndi_newtek) support was found on this node.",
     "resolution": "Resolution",
     "framerate": "Framerate (FPS)",
     "defaultUnspecified": "Default / Unspecified",
