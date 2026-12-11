@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.100.3] - 2026-12-11
+
+### Fixed
+- **False `PENDING REBOOT` Indicators After Update/Startup Sanitization (`main.py`)**:
+  - Updated `sanitize_database_processes()` so non-CLI-affecting config cleanup (e.g. stripping zombie `storage_id` / `hls_*` fields) is applied consistently to both live `config` and `last_started_config` snapshots, preventing false `PENDING REBOOT` alerts across running services after `update.sh` restarts while still preserving genuine restart flags for NDI processes that launched with zombie `storage_id`.
+
 ## [2.100.2] - 2026-12-11
 
 ### Fixed

@@ -1618,6 +1618,99 @@ class TestCommandGenerator(unittest.TestCase):
         self.assertNotIn("hls_method", dirty_cfg)
         self.assertNotIn("hls_stream_name", dirty_cfg)
 
+    def test_sanitize_database_processes_avoids_false_pending_reboot(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from database.models import Base, Service
+        from main import sanitize_database_processes
+
+        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+        Base.metadata.create_all(bind=engine)
+        SessionLocalTest = sessionmaker(bind=engine)
+        db = SessionLocalTest()
+        try:
+            srt_cfg = {
+                "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "port": 9001}},
+                "codec_config": {"vcodec": "copy", "acodec": "copy"},
+                "filter_config": {},
+                "output_config": {
+                    "type": "srt", "host": "10.0.0.2", "port": 9002,
+                    "storage_id": 1, "hls_method": "local", "hls_stream_name": "stream",
+                },
+            }
+            svc_both_dirty = Service(
+                name="SRT Both Dirty",
+                type="service",
+                service_type="ffmpeg_stream",
+                status="running",
+                config=srt_cfg,
+                last_started_config={"name": "SRT Both Dirty", "config": {
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "port": 9001}},
+                    "codec_config": {"vcodec": "copy", "acodec": "copy"},
+                    "filter_config": {},
+                    "output_config": dict(srt_cfg["output_config"]),
+                }},
+            )
+
+            # Case 2: Already sanitized on earlier startup, only last_started_config still dirty
+            svc_only_last_dirty = Service(
+                name="UDP Prior Startup",
+                type="service",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "udp", "port": 5000}},
+                    "codec_config": {"vcodec": "copy", "acodec": "copy"},
+                    "filter_config": {},
+                    "output_config": {"type": "udp", "host": "239.0.0.1", "port": 5001},
+                },
+                last_started_config={"name": "UDP Prior Startup", "config": {
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "udp", "port": 5000}},
+                    "codec_config": {"vcodec": "copy", "acodec": "copy"},
+                    "filter_config": {},
+                    "output_config": {"type": "udp", "host": "239.0.0.1", "port": 5001, "storage_id": 1, "hls_time": 2},
+                }},
+            )
+
+            # Case 3: Running NDI with zombie storage_id truly ran broken CLI -> must stay pending_changes=True
+            svc_ndi_broken = Service(
+                name="NDI Broken Live",
+                type="service",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/a.mp4"}},
+                    "codec_config": {"vcodec": "wrapped_avframe", "acodec": "pcm_s16le"},
+                    "filter_config": {},
+                    "output_config": {"type": "ndi", "path": "NIMES Archery stream1", "storage_id": 1},
+                },
+                last_started_config={"name": "NDI Broken Live", "config": {
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/a.mp4"}},
+                    "codec_config": {"vcodec": "wrapped_avframe", "acodec": "pcm_s16le"},
+                    "filter_config": {},
+                    "output_config": {"type": "ndi", "path": "NIMES Archery stream1", "storage_id": 1},
+                }},
+            )
+
+            db.add_all([svc_both_dirty, svc_only_last_dirty, svc_ndi_broken])
+            db.commit()
+
+            sanitize_database_processes(db)
+            db.expire_all()
+
+            refreshed_srt = db.get(Service, svc_both_dirty.id)
+            refreshed_udp = db.get(Service, svc_only_last_dirty.id)
+            refreshed_ndi = db.get(Service, svc_ndi_broken.id)
+
+            self.assertFalse(refreshed_srt.pending_changes)
+            self.assertEqual(refreshed_srt.pending_change_mode, "none")
+            self.assertFalse(refreshed_udp.pending_changes)
+            self.assertEqual(refreshed_udp.pending_change_mode, "none")
+            self.assertTrue(refreshed_ndi.pending_changes)
+            self.assertEqual(refreshed_ndi.pending_change_mode, "restart")
+        finally:
+            db.close()
+
 
 if __name__ == '__main__':
     unittest.main()
