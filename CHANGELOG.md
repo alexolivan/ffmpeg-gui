@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.98.0] - 2026-12-11
+
+### Added
+- **Generic Forge Recipe-Drift Detection (`ffmpeg.py`, `forge_revisions.py`, `forge_executor.py`, `task_manager.py`, `main.py`, `forgeBuildHelpers.ts`)**:
+  - Consolidated FFmpeg core (`CORE_CONFIGURE_FLAGS`) and auto-enabled host dependency flags (`AUTO_CONFIGURE_FLAGS`, including `--enable-libzmq`) into a single source of truth shared between `FfmpegRecipe.compile()` and `build_needs_recompile()`.
+  - Added `parse_ffmpeg_configure_flags()` and `compute_ffmpeg_flag_drift()` so compiled FFmpeg builds missing newly required host-satisfied configure flags (such as `--enable-libzmq` after upgrading nodes via `update.sh`) are automatically flagged as `needs_recompile = true` with structured `configure_flags` diffs, without false-positive loops from uninstalled optional packages.
+  - Added `RECIPE_REVISION` tracking (`BaseRecipe`, `get_recipe_revision()`, `compute_recipe_revision_drift()`) into `compiled_snapshot` for all Forge engines.
+  - Added a 60s cached host dependency probe (`get_cached_installed_ffmpeg_deps()` / `invalidate_host_deps_cache()` on `/builds/check`) and wired forced refresh into scheduled `system://forge_build` (`all_pending` and `only_if_pending`) nightly tasks so fleet-wide automatic rebuilds pick up recipe/dependency drift.
+  - Updated frontend Forge diff labels (`configure_flags` -> `+Flags ...`, `recipe_revision` -> `Recipe r1 → r2`).
+
 ## [2.97.1] - 2026-12-10
 
 ### Fixed

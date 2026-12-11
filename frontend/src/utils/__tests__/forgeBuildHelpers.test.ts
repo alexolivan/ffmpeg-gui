@@ -49,6 +49,8 @@ describe('forgeBuildHelpers', () => {
     );
     expect(formatRecipeChangeLabel({ field: 'vaapi', from: null, to: 'enabled' })).toBe('+VAAPI');
     expect(formatRecipeChangeLabel({ field: 'ndi', from: '6.0.0', to: null })).toBe('-NDI');
+    expect(formatRecipeChangeLabel({ field: 'configure_flags', from: null, to: 'libzmq' })).toBe('+Flags libzmq');
+    expect(formatRecipeChangeLabel({ field: 'recipe_revision', from: 'r1', to: 'r2' })).toBe('Recipe r1 → r2');
   });
 
   it('computes next nightly datetime-local and cron expression', () => {

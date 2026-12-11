@@ -3,7 +3,9 @@ import logging
 
 class BaseRecipe:
     """Clase base para recetas de compilación e instalación de binarios de software."""
-    
+
+    RECIPE_REVISION: int = 1
+
     def __init__(self, builds_root: str):
         self.builds_root = builds_root
         self.logger = logging.getLogger(f"forge.recipes.{self.__class__.__name__.lower()}")

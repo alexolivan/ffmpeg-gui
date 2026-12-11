@@ -1122,7 +1122,11 @@ class TaskManager:
 
     async def _execute_forge_build(self, execution_id: int, input_config: dict, log_info, log_warn, log_error) -> bool:
         """Execute scheduled Forge compilations (nightly/deferred) sequentially."""
-        from core.forge_executor import build_needs_recompile, execute_forge_build_pipeline
+        from core.forge_executor import (
+            build_needs_recompile,
+            execute_forge_build_pipeline,
+            get_cached_installed_ffmpeg_deps,
+        )
         from database.models import SoftwareBuild
 
         if not self.build_manager:
@@ -1136,6 +1140,8 @@ class TaskManager:
         low_priority = bool(input_config.get("low_priority", True))
         clean = bool(input_config.get("clean", True))
 
+        host_ffmpeg_deps = get_cached_installed_ffmpeg_deps(force_refresh=True)
+
         candidates: list[tuple[int, str]] = []
         with self.db_session_factory() as session:
             if target_mode == "all_pending":
@@ -1146,8 +1152,14 @@ class TaskManager:
                     .all()
                 )
                 for b in all_compiled:
-                    needs, _, _ = build_needs_recompile(b)
+                    needs, pending_changes, _ = build_needs_recompile(b, installed_deps=host_ffmpeg_deps)
                     if needs:
+                        if pending_changes:
+                            diff_summary = ", ".join(
+                                f"{d.get('field')}: {d.get('to') or d.get('from')}"
+                                for d in pending_changes
+                            )
+                            log_info(f"Queueing '{b.name}' (#{b.id}) due to pending changes/drift: {diff_summary}")
                         candidates.append((b.id, b.name))
             else:
                 req_ids = raw_bids if isinstance(raw_bids, list) else []
@@ -1165,7 +1177,7 @@ class TaskManager:
                         log_warn(f"Build profile '{b.name}' (#{bid}) is not Forge-compiled (skipped).")
                         continue
                     if only_if_pending:
-                        needs, _, _ = build_needs_recompile(b)
+                        needs, _, _ = build_needs_recompile(b, installed_deps=host_ffmpeg_deps)
                         if not needs:
                             log_info(f"Skipping '{b.name}' (#{bid}): already up-to-date with active recipe.")
                             continue

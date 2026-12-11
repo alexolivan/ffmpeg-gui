@@ -5634,6 +5634,11 @@ def get_disk_info(request: Request = None, db: Session = Depends(get_db)):
 def check_build_deps(software_type: Optional[str] = Query(None)):
     """Pre-flight check of required system build dependencies."""
     logger.info(f"GET /builds/check received for software_type={software_type}")
+    try:
+        from core.forge_executor import invalidate_host_deps_cache
+        invalidate_host_deps_cache()
+    except Exception:
+        pass
     return build_manager.check_dependencies(software_type=software_type)
 
 

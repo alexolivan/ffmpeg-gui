@@ -6,7 +6,29 @@ from .base import BaseRecipe
 
 class FfmpegRecipe(BaseRecipe):
     """Receta para compilar FFmpeg con soporte opcional de LibSRT, ffnvcodec/NVENC, NDI y VAAPI."""
-    
+
+    RECIPE_REVISION: int = 1
+    CORE_CONFIGURE_FLAGS: tuple[str, ...] = (
+        "--enable-gpl",
+        "--enable-nonfree",
+        "--enable-libx264",
+        "--enable-libx265",
+        "--enable-openssl",
+    )
+    AUTO_CONFIGURE_FLAGS: tuple[tuple[str, str, Optional[str]], ...] = (
+        ("libmp3lame", "--enable-libmp3lame", None),
+        ("libvorbis", "--enable-libvorbis", None),
+        ("libopus", "--enable-libopus", None),
+        ("libvpx", "--enable-libvpx", None),
+        ("libfreetype", "--enable-libfreetype", None),
+        ("libharfbuzz", "--enable-libharfbuzz", None),
+        ("libfontconfig", "--enable-libfontconfig", None),
+        ("libfribidi", "--enable-libfribidi", None),
+        ("libfdk_aac", "--enable-libfdk-aac", "libfdk_aac"),
+        ("libpulse", "--enable-libpulse", "libpulse"),
+        ("libzmq", "--enable-libzmq", "libzmq"),
+    )
+
     def __init__(self, builds_root: str, runner=None):
         super().__init__(builds_root)
         self.runner = runner
@@ -146,41 +168,15 @@ class FfmpegRecipe(BaseRecipe):
         )
 
         # Configurar banderas de compilación
-        config_flags = [
-            f"--prefix={install_path}",
-            "--enable-gpl",
-            "--enable-nonfree",
-            "--enable-libx264",
-            "--enable-libx265",
-            "--enable-openssl",
-        ]
+        config_flags = [f"--prefix={install_path}", *self.CORE_CONFIGURE_FLAGS]
 
         dep_check = self.runner.check_dependencies()
-        if dep_check.get("dependencies", {}).get("libmp3lame", {}).get("installed"):
-            config_flags.append("--enable-libmp3lame")
-        if dep_check.get("dependencies", {}).get("libvorbis", {}).get("installed"):
-            config_flags.append("--enable-libvorbis")
-        if dep_check.get("dependencies", {}).get("libopus", {}).get("installed"):
-            config_flags.append("--enable-libopus")
-        if dep_check.get("dependencies", {}).get("libvpx", {}).get("installed"):
-            config_flags.append("--enable-libvpx")
-        if dep_check.get("dependencies", {}).get("libfreetype", {}).get("installed"):
-            config_flags.append("--enable-libfreetype")
-        if dep_check.get("dependencies", {}).get("libharfbuzz", {}).get("installed"):
-            config_flags.append("--enable-libharfbuzz")
-        if dep_check.get("dependencies", {}).get("libfontconfig", {}).get("installed"):
-            config_flags.append("--enable-libfontconfig")
-        if dep_check.get("dependencies", {}).get("libfribidi", {}).get("installed"):
-            config_flags.append("--enable-libfribidi")
-        if dep_check.get("dependencies", {}).get("libfdk_aac", {}).get("installed"):
-            config_flags.append("--enable-libfdk-aac")
-            options["libfdk_aac"] = True
-        if dep_check.get("dependencies", {}).get("libpulse", {}).get("installed"):
-            config_flags.append("--enable-libpulse")
-            options["libpulse"] = True
-        if dep_check.get("dependencies", {}).get("libzmq", {}).get("installed"):
-            config_flags.append("--enable-libzmq")
-            options["libzmq"] = True
+        deps_map = dep_check.get("dependencies", {})
+        for dep_key, cfg_flag, option_key in self.AUTO_CONFIGURE_FLAGS:
+            if deps_map.get(dep_key, {}).get("installed"):
+                config_flags.append(cfg_flag)
+                if option_key:
+                    options[option_key] = True
 
         if options.get("libsrt"):
             config_flags.append("--enable-libsrt")

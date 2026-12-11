@@ -1,4 +1,5 @@
 import os
+import shlex
 from typing import Any, Optional
 
 _CANONICAL_BOOL_OPTIONS = (
@@ -24,6 +25,7 @@ def build_recipe_snapshot(
     build_options: Optional[dict],
     sdk_paths: Optional[dict],
     software_type: str = "ffmpeg",
+    recipe_revision: Optional[int] = None,
 ) -> dict[str, Any]:
     """Build a canonical snapshot of only user-configurable compile fields.
 
@@ -60,12 +62,15 @@ def build_recipe_snapshot(
             if s_val:
                 canon_sdks[key] = s_val
 
-    return {
+    snapshot: dict[str, Any] = {
         "software_type": str(software_type or "ffmpeg").strip() or "ffmpeg",
         "version_tag": str(version_tag or "").strip(),
         "build_options": canon_opts,
         "sdk_paths": canon_sdks,
     }
+    if recipe_revision is not None:
+        snapshot["recipe_revision"] = int(recipe_revision)
+    return snapshot
 
 
 def _feature_value(snapshot: dict[str, Any], field: str) -> Optional[str]:
@@ -149,6 +154,72 @@ def compute_recipe_diff(
                 "to": new_val,
             })
     return diffs
+
+
+def parse_ffmpeg_configure_flags(version_output: Optional[str]) -> Optional[set[str]]:
+    """Extract `--enable-*` / `--disable-*` configure tokens from `ffmpeg -version` output."""
+    if not version_output or not isinstance(version_output, str):
+        return None
+    for line in version_output.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("configuration:"):
+            raw_flags = stripped[len("configuration:"):].strip()
+            try:
+                tokens = shlex.split(raw_flags)
+            except ValueError:
+                tokens = raw_flags.split()
+            return {tok for tok in tokens if tok.startswith("--")}
+    return None
+
+
+def compute_ffmpeg_flag_drift(
+    version_output: Optional[str],
+    installed_deps: set[str],
+    core_flags: tuple[str, ...],
+    auto_flags: tuple[tuple[str, str, Optional[str]], ...],
+) -> list[dict[str, Optional[str]]]:
+    """Return a structured `configure_flags` diff when host-satisfied FFmpeg flags are missing from the binary."""
+    compiled_flags = parse_ffmpeg_configure_flags(version_output)
+    if compiled_flags is None:
+        return []
+
+    expected_flags: list[str] = list(core_flags)
+    for dep_key, cfg_flag, _ in auto_flags:
+        if dep_key in installed_deps:
+            expected_flags.append(cfg_flag)
+
+    missing = [flag for flag in expected_flags if flag not in compiled_flags]
+    if not missing:
+        return []
+
+    labels = [flag[len("--enable-"):] if flag.startswith("--enable-") else flag for flag in missing]
+    return [{
+        "field": "configure_flags",
+        "from": None,
+        "to": ", ".join(labels),
+    }]
+
+
+def compute_recipe_revision_drift(
+    compiled_snapshot: Optional[dict],
+    current_recipe_revision: int,
+) -> list[dict[str, Optional[str]]]:
+    """Compare stored `recipe_revision` (defaulting legacy missing field to 1) against active recipe revision."""
+    raw_rev = (compiled_snapshot or {}).get("recipe_revision")
+    try:
+        compiled_rev = 1 if raw_rev is None else int(raw_rev)
+    except (TypeError, ValueError):
+        compiled_rev = 1
+
+    target_rev = int(current_recipe_revision)
+    if compiled_rev == target_rev:
+        return []
+
+    return [{
+        "field": "recipe_revision",
+        "from": f"r{compiled_rev}",
+        "to": f"r{target_rev}",
+    }]
 
 
 def is_revision_path_valid(rev: Optional[dict]) -> bool:
