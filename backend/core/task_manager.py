@@ -399,6 +399,20 @@ class TaskManager:
                 if status == 'error':
                     task_name = execution.task.name if execution.task else str(execution_id)
                     self.notify_task_failure(execution_id, task_name, error_msg)
+                    try:
+                        from core.audit_logger import audit_logger
+                        audit_logger.log(
+                            action="TASK_FAILED",
+                            target_type="task",
+                            target_id=task_id,
+                            target_name=task_name,
+                            channel="scheduler",
+                            username="scheduler",
+                            ip_address="127.0.0.1",
+                            details=f"Execution #{execution_id} failed: {error_msg or 'unknown error'}",
+                        )
+                    except Exception as audit_err:
+                        self.logger.debug(f"Audit log failed for task failure {execution_id}: {audit_err}")
 
         if task_id:
             from core.dependency_manager import dependency_manager
@@ -556,7 +570,22 @@ class TaskManager:
                                 execution.ram_usage = 0
                                 session.commit()
                                 task_name = execution.task.name if execution.task else str(execution_id)
-                                self.notify_task_failure(execution_id, task_name, f"Exited with code {exit_code} (All {max_retries} retries exhausted)")
+                                fail_detail = f"Exited with code {exit_code} (All {max_retries} retries exhausted)"
+                                self.notify_task_failure(execution_id, task_name, fail_detail)
+                                try:
+                                    from core.audit_logger import audit_logger
+                                    audit_logger.log(
+                                        action="TASK_FAILED",
+                                        target_type="task",
+                                        target_id=task_id,
+                                        target_name=task_name,
+                                        channel="scheduler",
+                                        username="scheduler",
+                                        ip_address="127.0.0.1",
+                                        details=f"Execution #{execution_id}: {fail_detail}",
+                                    )
+                                except Exception as audit_err:
+                                    self.logger.debug(f"Audit log failed for task failure {execution_id}: {audit_err}")
 
             self.running_processes.pop(execution_id, None)
             self.last_activity.pop(execution_id, None)

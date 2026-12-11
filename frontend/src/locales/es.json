@@ -56,6 +56,9 @@
     "idle": "0 Leases (Inactivo)",
     "selectOption": "Seleccionar...",
     "searchPlaceholder": "Buscar...",
+    "search": "Buscar",
+    "prev": "Anterior",
+    "next": "Siguiente",
     "noMatchingOptions": "Sin coincidencias",
     "network": {
       "interfaceSelector": {
@@ -82,6 +85,7 @@
   "nav": {
     "dashboard": "Dashboard",
     "forge": "Forja",
+    "logs": "Logs",
     "services": "Servicios",
     "tasks": "Tareas Programadas",
     "media": "Medios",
@@ -2871,5 +2875,84 @@
     "io_icecast": "Icecast",
     "io_whip": "WHIP",
     "io_null": "Null"
+  },
+  "logs": {
+    "pageTitle": "Logs y Actividad",
+    "pageSubtitle": "Consulta los cambios operativos, disparos de watchdog, transiciones de failover y eventos del nodo.",
+    "tabs": {
+      "audit": "Actividad y Auditoría",
+      "daemon": "Log del Daemon"
+    },
+    "common": {
+      "autoRefresh": "Auto-refresco",
+      "autoRefreshOff": "Auto-refresco: Desactivado",
+      "autoRefresh3s": "Auto-refresco: 3s",
+      "autoRefresh5s": "Auto-refresco: 5s",
+      "autoRefresh10s": "Auto-refresco: 10s",
+      "autoRefresh15s": "Auto-refresco: 15s",
+      "clearFilters": "Limpiar filtros"
+    },
+    "audit": {
+      "title": "Auditoría Operativa y Eventos",
+      "subtitle": "Cronología unificada de acciones humanas, transiciones de watchdog/failover, fallos de tareas y eventos de sistema permitidos.",
+      "download": "Descargar audit.log",
+      "downloadTooltip": "Descargar el archivo audit.log en bruto desde disco",
+      "allActions": "Todas las Acciones",
+      "allChannels": "Todos los Orígenes",
+      "timeRange": "Rango Temporal",
+      "rangeAll": "Todo el historial",
+      "range24h": "Últimas 24h",
+      "range7d": "Últimos 7 días",
+      "range30d": "Últimos 30 días",
+      "searchPlaceholder": "Buscar destino, actor, detalles...",
+      "fetchError": "No se pudieron cargar los registros de auditoría.",
+      "loading": "Cargando registros de actividad...",
+      "noRecords": "Ningún evento coincide con el filtro actual.",
+      "colTime": "Fecha / Hora",
+      "colChannel": "Origen",
+      "colCategory": "Categoría",
+      "colUser": "Actor",
+      "colAction": "Acción",
+      "colTarget": "Objetivo",
+      "colIp": "IP / Túnel",
+      "colChanges": "Detalles y Cambios Semánticos",
+      "diffLabel": "Cambios:",
+      "detailsLabel": "Detalles:",
+      "paginationSummary": "Mostrando {{start}}-{{end}} de {{total}} eventos",
+      "categories": {
+        "all": "Todas las Categorías",
+        "service": "Servicios y Watchdog",
+        "task": "Tareas Programadas",
+        "media": "Medios y Almacenamiento",
+        "forge": "Forja de Software",
+        "settings": "Ajustes y CloudHub",
+        "auth": "Autenticación",
+        "system": "Sistema y Daemon"
+      },
+      "channels": {
+        "local_gui": "GUI Local",
+        "cloudhub": "CloudHub",
+        "watchdog": "Watchdog",
+        "scheduler": "Planificador",
+        "system": "Sistema",
+        "local_cli": "CLI"
+      }
+    },
+    "daemon": {
+      "title": "Log Técnico del Daemon",
+      "localOwnerOnlyBadge": "Solo Propietario Local",
+      "sourceFile": "Origen: Archivo en Disco",
+      "sourceMemory": "Origen: Buffer en Memoria (modo journalctl)",
+      "lineCount": "{{shown}} / {{matched}} líneas",
+      "autoScroll": "Auto-scroll",
+      "tailLabel": "Líneas recientes",
+      "tailLines": "Últimas {{count}} líneas",
+      "levelLabel": "Nivel de Log",
+      "allLevels": "Todos los Niveles",
+      "searchPlaceholder": "Filtrar líneas del log...",
+      "fetchError": "No se pudo cargar el log técnico del daemon.",
+      "loading": "Leyendo logs del daemon...",
+      "empty": "Ninguna línea del daemon coincide con los filtros."
+    }
   }
 }

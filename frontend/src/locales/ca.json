@@ -56,6 +56,9 @@
     "idle": "0 Leases (Inactiu)",
     "selectOption": "Seleccionar...",
     "searchPlaceholder": "Cercar...",
+    "search": "Cercar",
+    "prev": "Anterior",
+    "next": "Següent",
     "noMatchingOptions": "Sense coincidències",
     "network": {
       "interfaceSelector": {
@@ -82,6 +85,7 @@
   "nav": {
     "dashboard": "Dashboard",
     "forge": "Forja",
+    "logs": "Logs",
     "services": "Serveis",
     "tasks": "Tasques Programades",
     "media": "Mitjans",
@@ -2871,5 +2875,84 @@
     "io_icecast": "Icecast",
     "io_whip": "WHIP",
     "io_null": "Null"
+  },
+  "logs": {
+    "pageTitle": "Logs i Activitat",
+    "pageSubtitle": "Consulta els canvis operatius, trets de watchdog, transicions de failover i esdeveniments del node.",
+    "tabs": {
+      "audit": "Activitat i Auditoria",
+      "daemon": "Log del Daemon"
+    },
+    "common": {
+      "autoRefresh": "Auto-refresc",
+      "autoRefreshOff": "Auto-refresc: Desactivat",
+      "autoRefresh3s": "Auto-refresc: 3s",
+      "autoRefresh5s": "Auto-refresc: 5s",
+      "autoRefresh10s": "Auto-refresc: 10s",
+      "autoRefresh15s": "Auto-refresc: 15s",
+      "clearFilters": "Netejar filtres"
+    },
+    "audit": {
+      "title": "Auditoria Operativa i Esdeveniments",
+      "subtitle": "Cronologia unificada d'accions humanes, transicions de watchdog/failover, errors de tasques i esdeveniments de sistema permesos.",
+      "download": "Descarregar audit.log",
+      "downloadTooltip": "Descarregar el fitxer audit.log en brut des del disc",
+      "allActions": "Totes les Accions",
+      "allChannels": "Tots els Orígens",
+      "timeRange": "Rang Temporal",
+      "rangeAll": "Tot l'historial",
+      "range24h": "Últimes 24h",
+      "range7d": "Últims 7 dies",
+      "range30d": "Últims 30 dies",
+      "searchPlaceholder": "Cercar objectiu, actor, detalls...",
+      "fetchError": "No s'han pogut carregar els registres d'auditoria.",
+      "loading": "Carregant registres d'activitat...",
+      "noRecords": "Cap esdeveniment coincideix amb el filtre actual.",
+      "colTime": "Data / Hora",
+      "colChannel": "Origen",
+      "colCategory": "Categoria",
+      "colUser": "Actor",
+      "colAction": "Acció",
+      "colTarget": "Objectiu",
+      "colIp": "IP / Túnel",
+      "colChanges": "Detalls i Canvis Semàntics",
+      "diffLabel": "Canvis:",
+      "detailsLabel": "Detalls:",
+      "paginationSummary": "Mostrant {{start}}-{{end}} de {{total}} esdeveniments",
+      "categories": {
+        "all": "Totes les Categories",
+        "service": "Serveis i Watchdog",
+        "task": "Tasques Programades",
+        "media": "Mitjans i Emmagatzematge",
+        "forge": "Forja de Programari",
+        "settings": "Configuració i CloudHub",
+        "auth": "Autenticació",
+        "system": "Sistema i Daemon"
+      },
+      "channels": {
+        "local_gui": "GUI Local",
+        "cloudhub": "CloudHub",
+        "watchdog": "Watchdog",
+        "scheduler": "Planificador",
+        "system": "Sistema",
+        "local_cli": "CLI"
+      }
+    },
+    "daemon": {
+      "title": "Log Tècnic del Daemon",
+      "localOwnerOnlyBadge": "Només Propietari Local",
+      "sourceFile": "Origen: Fitxer al Disc",
+      "sourceMemory": "Origen: Buffer en Memòria (mode journalctl)",
+      "lineCount": "{{shown}} / {{matched}} línies",
+      "autoScroll": "Auto-scroll",
+      "tailLabel": "Línies recents",
+      "tailLines": "Últimes {{count}} línies",
+      "levelLabel": "Nivell de Log",
+      "allLevels": "Tots els Nivells",
+      "searchPlaceholder": "Filtrar línies del log...",
+      "fetchError": "No s'ha pogut carregar el log tècnic del daemon.",
+      "loading": "Llegint logs del daemon...",
+      "empty": "Cap línia del daemon coincideix amb els filtres."
+    }
   }
 }

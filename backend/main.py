@@ -19,7 +19,8 @@ import configparser
 import datetime
 import threading
 from PIL import Image
-from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, Response
+from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, Response, PlainTextResponse
+from sqlalchemy import func, or_, and_
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, validator
 from typing import List, Optional, Dict, Any, Tuple, Literal
@@ -52,6 +53,7 @@ try:
         redact_service_dict,
         redact_task_dict,
         redact_settings_dict,
+        sanitize_audit_entry_dict,
         _extract_kiosk_desktop_id,
         _extract_desktop_pipewire_id,
     )
@@ -65,6 +67,7 @@ except ImportError:
         redact_service_dict,
         redact_task_dict,
         redact_settings_dict,
+        sanitize_audit_entry_dict,
         _extract_kiosk_desktop_id,
         _extract_desktop_pipewire_id,
     )
@@ -347,9 +350,9 @@ class AuthBarrierMiddleware(BaseHTTPMiddleware):
         if not authenticated_ok:
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
-        # 5. Enforce CloudHub capability claims on restricted tunnel sessions
+        # 5. Enforce CloudHub capability claims and local-owner restrictions
         ctx = AuthzContext.from_request(request)
-        if not ctx.is_owner:
+        if not ctx.is_local_owner:
             with SessionLocal() as db_authz:
                 deny_reason = authorize_http_request(request, ctx, db_authz)
             if deny_reason:
@@ -1864,7 +1867,22 @@ def execute_system_restart():
 
 
 @app.post("/settings/restart")
-def restart_panel(background_tasks: BackgroundTasks):
+def restart_panel(request: Request, background_tasks: BackgroundTasks):
+    actor_info = audit_logger.extract_actor_info(request)
+    try:
+        audit_logger.log(
+            action="SYSTEM_RESTART_REQUESTED",
+            target_type="system",
+            target_id="daemon",
+            target_name="ffmpeg-gui",
+            channel=actor_info["channel"],
+            username=actor_info["username"],
+            ip_address=actor_info["ip_address"],
+            details="Panel warm restart requested via API",
+            relay_to_cloudhub=False,
+        )
+    except Exception as audit_err:
+        logger.debug(f"Audit log failed for restart_panel: {audit_err}")
     background_tasks.add_task(execute_system_restart)
     return {"status": "ok", "message": "Panel is restarting"}
 
@@ -2896,6 +2914,20 @@ def login(req: LoginRequest, response: Response, request: Request, db: Session =
     blocked, remaining = security_guard.is_blocked(client_ip)
     if blocked:
         logger.warning(f"[security] Blocked login attempt from banned IP {client_ip} ({remaining}s remaining)")
+        try:
+            audit_logger.log(
+                action="AUTH_LOGIN_FAILED",
+                target_type="auth",
+                target_id="local_gui",
+                target_name="Local Admin",
+                channel="local_gui",
+                username="admin",
+                ip_address=client_ip,
+                details=f"Blocked login attempt from banned IP ({remaining}s remaining)",
+                relay_to_cloudhub=False,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=429,
             detail=f"Too many failed login attempts. IP temporarily locked out for {remaining} seconds.",
@@ -2912,11 +2944,44 @@ def login(req: LoginRequest, response: Response, request: Request, db: Session =
         token = auth_manager.create_session(settings.gui_password)
         is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
         auth_manager.set_session_cookie(response, token, is_https=is_https)
+        try:
+            audit_logger.log(
+                action="AUTH_LOGIN",
+                target_type="auth",
+                target_id="local_gui",
+                target_name="Local Admin",
+                channel="local_gui",
+                username="admin",
+                ip_address=client_ip,
+                details="Local GUI login succeeded",
+                relay_to_cloudhub=False,
+            )
+        except Exception:
+            pass
         return {"authenticated": True, "token": token}
 
     # Record failed attempt in RAM
     is_now_blocked, attempt_count, lockout_sec = security_guard.record_failure(client_ip)
     logger.warning(f"[security] Failed GUI login attempt from {client_ip} (attempt {attempt_count})")
+    try:
+        fail_detail = (
+            f"Failed GUI login attempt #{attempt_count} (IP locked out for {lockout_sec}s)"
+            if is_now_blocked
+            else f"Failed GUI login attempt #{attempt_count}"
+        )
+        audit_logger.log(
+            action="AUTH_LOGIN_FAILED",
+            target_type="auth",
+            target_id="local_gui",
+            target_name="Local Admin",
+            channel="local_gui",
+            username="admin",
+            ip_address=client_ip,
+            details=fail_detail,
+            relay_to_cloudhub=False,
+        )
+    except Exception:
+        pass
     if is_now_blocked:
         logger.warning(f"[security] IP {client_ip} has been locked out for {lockout_sec}s due to repeated failed logins")
         raise HTTPException(
@@ -2930,8 +2995,23 @@ def login(req: LoginRequest, response: Response, request: Request, db: Session =
 
 @app.post("/logout")
 @app.post("/api/auth/logout")
-def logout(response: Response):
+def logout(response: Response, request: Request):
     auth_manager.clear_session_cookie(response)
+    try:
+        client_ip = get_real_client_ip(request)
+        audit_logger.log(
+            action="AUTH_LOGOUT",
+            target_type="auth",
+            target_id="local_gui",
+            target_name="Local Admin",
+            channel="local_gui",
+            username="admin",
+            ip_address=client_ip,
+            details="Local GUI session ended",
+            relay_to_cloudhub=False,
+        )
+    except Exception:
+        pass
     return {"authenticated": False}
 
 
@@ -5026,12 +5106,47 @@ async def startup_event():
         _startup_initialized = True
 
     logger.info("Startup: Checking and cleaning up stale build profiles, processes and tasks...")
+    try:
+        from core.daemon_log_reader import install_daemon_ring_handler
+        install_daemon_ring_handler()
+    except Exception as ring_err:
+        logger.warning(f"Failed installing daemon ring log handler: {ring_err}")
+
     was_warm_reload = False
     try:
         from core.schedule_reconciler import consume_warm_reload_marker
         was_warm_reload = consume_warm_reload_marker()
     except Exception as wr_err:
         logger.warning(f"Failed checking warm reload marker on startup: {wr_err}")
+
+    try:
+        audit_logger.log(
+            action="SYSTEM_STARTUP",
+            target_type="system",
+            target_id="daemon",
+            target_name="ffmpeg-gui",
+            channel="system",
+            username="system",
+            ip_address="127.0.0.1",
+            details=f"Daemon started (v{backend_version}, mode={'warm_reload' if was_warm_reload else 'cold_boot'})",
+            relay_to_cloudhub=False,
+        )
+        if os.environ.get("LOGGING_FALLBACK_ACTIVE", "false").lower() == "true":
+            fb_target = os.environ.get("LOGGING_TARGET_FILE") or "unknown"
+            fb_err = os.environ.get("LOGGING_FALLBACK_ERROR") or "permission denied"
+            audit_logger.log(
+                action="LOGGING_FALLBACK",
+                target_type="system",
+                target_id="daemon",
+                target_name="ffmpeg-gui",
+                channel="system",
+                username="system",
+                ip_address="127.0.0.1",
+                details=f"Log target '{fb_target}' not writable ({fb_err}); using journalctl/console fallback",
+                relay_to_cloudhub=False,
+            )
+    except Exception as startup_audit_err:
+        logger.debug(f"Startup audit log failed: {startup_audit_err}")
     active_pids = set()
     try:
         with SessionLocal() as db:
@@ -8602,25 +8717,113 @@ def get_service_sidecar_logs(service_id: int, sidecar_name: str, limit: int = 10
     return parsed_logs
 
 
+def _resolve_audit_entry_level(entry: AuditLog, scope: Dict[str, Any]) -> str:
+    """Resolve caller's effective capability level for an individual AuditLog row."""
+    if scope.get("unrestricted"):
+        return "admin"
+    ttype = (entry.target_type or "").lower()
+    tid_raw = str(entry.target_id or "")
+    if ttype == "service" and tid_raw.isdigit():
+        return scope.get("service_levels", {}).get(int(tid_raw), "monitor")
+    if ttype == "task" and tid_raw.isdigit():
+        return scope.get("task_levels", {}).get(int(tid_raw), "monitor")
+    if ttype in ("media", "storage"):
+        return scope.get("media_level", "monitor")
+    if ttype == "forge":
+        return scope.get("forge_level", "monitor")
+    return "monitor"
+
+
 @app.get("/api/audit-logs")
 def get_audit_logs_endpoint(
+    request: Request,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     action: Optional[str] = Query(None),
     target_type: Optional[str] = Query(None),
     channel: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
     db: Session = Depends(get_db)
 ):
+    ctx = AuthzContext.from_request(request)
+    if not ctx.can_access_audit_logs(db):
+        raise HTTPException(status_code=403, detail="Monitor permission required for audit logs")
+
+    scope = ctx.permitted_audit_scope(db)
     query = db.query(AuditLog)
+
+    if not scope["unrestricted"]:
+        clauses = []
+        allowed_service_ids = [
+            str(sid) for sid, lvl in scope["service_levels"].items() if has_min_level(lvl, "monitor")
+        ]
+        if allowed_service_ids:
+            clauses.append(
+                and_(
+                    func.lower(AuditLog.target_type) == "service",
+                    AuditLog.target_id.in_(allowed_service_ids),
+                )
+            )
+        allowed_task_ids = [
+            str(tid) for tid, lvl in scope["task_levels"].items() if has_min_level(lvl, "monitor")
+        ]
+        if allowed_task_ids:
+            clauses.append(
+                and_(
+                    func.lower(AuditLog.target_type) == "task",
+                    AuditLog.target_id.in_(allowed_task_ids),
+                )
+            )
+        if has_min_level(scope["media_level"], "monitor"):
+            clauses.append(func.lower(AuditLog.target_type).in_(["media", "storage"]))
+        if has_min_level(scope["forge_level"], "monitor"):
+            clauses.append(func.lower(AuditLog.target_type) == "forge")
+
+        if not clauses:
+            return {"total": 0, "logs": [], "available_actions": [], "can_download": False}
+        query = query.filter(or_(*clauses))
+
+    # Distinct actions available within caller's permitted scope
+    action_rows = (
+        query.with_entities(AuditLog.action)
+        .filter(AuditLog.action.isnot(None))
+        .distinct()
+        .all()
+    )
+    available_actions = sorted({str(r[0]).upper() for r in action_rows if r and r[0]})
+
     if action:
-        query = query.filter(AuditLog.action == action.upper())
+        query = query.filter(func.upper(AuditLog.action) == action.strip().upper())
     if target_type:
-        query = query.filter(AuditLog.target_type == target_type.lower())
+        ttype_norm = target_type.strip().lower()
+        if ttype_norm == "media":
+            query = query.filter(func.lower(AuditLog.target_type).in_(["media", "storage"]))
+        else:
+            query = query.filter(func.lower(AuditLog.target_type) == ttype_norm)
     if channel:
-        query = query.filter(AuditLog.channel == channel.lower())
+        ch_norm = channel.strip().lower()
+        if ch_norm == "scheduler":
+            query = query.filter(func.lower(AuditLog.channel).in_(["scheduler", "system_task"]))
+        else:
+            query = query.filter(func.lower(AuditLog.channel) == ch_norm)
+    if date_from:
+        try:
+            dt_from = parse_iso_to_naive_utc(date_from)
+            if dt_from is not None:
+                query = query.filter(AuditLog.timestamp >= dt_from)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid date_from ISO timestamp")
+    if date_to:
+        try:
+            dt_to = parse_iso_to_naive_utc(date_to)
+            if dt_to is not None:
+                query = query.filter(AuditLog.timestamp <= dt_to)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid date_to ISO timestamp")
     if search:
-        search_filter = f"%{search}%"
+        search_filter = f"%{search.strip()}%"
         query = query.filter(
             (AuditLog.target_name.ilike(search_filter))
             | (AuditLog.username.ilike(search_filter))
@@ -8632,29 +8835,37 @@ def get_audit_logs_endpoint(
     total = query.count()
     entries = query.order_by(AuditLog.id.desc()).offset(offset).limit(limit).all()
 
+    serialized = []
+    for e in entries:
+        raw_dict = {
+            "id": e.id,
+            "timestamp": e.timestamp.isoformat() + "Z" if e.timestamp else None,
+            "channel": e.channel,
+            "username": e.username,
+            "ip_address": e.ip_address,
+            "action": e.action,
+            "target_type": e.target_type,
+            "target_id": e.target_id,
+            "target_name": e.target_name,
+            "changes": e.changes,
+            "details": e.details,
+        }
+        eff_lvl = _resolve_audit_entry_level(e, scope)
+        serialized.append(sanitize_audit_entry_dict(raw_dict, ctx, effective_level=eff_lvl))
+
     return {
         "total": total,
-        "logs": [
-            {
-                "id": e.id,
-                "timestamp": e.timestamp.isoformat() + "Z" if e.timestamp else None,
-                "channel": e.channel,
-                "username": e.username,
-                "ip_address": e.ip_address,
-                "action": e.action,
-                "target_type": e.target_type,
-                "target_id": e.target_id,
-                "target_name": e.target_name,
-                "changes": e.changes,
-                "details": e.details,
-            }
-            for e in entries
-        ],
+        "logs": serialized,
+        "available_actions": available_actions,
+        "can_download": bool(ctx.is_owner or ctx.has_domain("settings", "manage")),
     }
 
 
 @app.get("/api/audit-logs/download")
-def download_audit_logs():
+def download_audit_logs(request: Request):
+    ctx = AuthzContext.from_request(request)
+    if not (ctx.is_owner or ctx.has_domain("settings", "manage")):
+        raise HTTPException(status_code=403, detail="Settings 'manage' permission required")
     log_path = audit_logger.get_log_path()
     if not os.path.exists(log_path):
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -8664,6 +8875,46 @@ def download_audit_logs():
         log_path,
         media_type="text/plain; charset=utf-8",
         filename="audit.log",
+    )
+
+
+@app.get("/api/system/daemon-logs")
+def get_system_daemon_logs(
+    request: Request,
+    tail: int = Query(400, ge=10, le=2000),
+    level: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+):
+    ctx = AuthzContext.from_request(request)
+    if not ctx.is_local_owner:
+        raise HTTPException(status_code=403, detail="Local owner session required to access raw daemon logs")
+    try:
+        from core.daemon_log_reader import read_daemon_logs
+    except ImportError:
+        from backend.core.daemon_log_reader import read_daemon_logs
+    return read_daemon_logs(tail=tail, level=level, search=search)
+
+
+@app.get("/api/system/daemon-logs/download")
+def download_system_daemon_logs(request: Request):
+    ctx = AuthzContext.from_request(request)
+    if not ctx.is_local_owner:
+        raise HTTPException(status_code=403, detail="Local owner session required to access raw daemon logs")
+    try:
+        from core.daemon_log_reader import get_daemon_log_export
+    except ImportError:
+        from backend.core.daemon_log_reader import get_daemon_log_export
+    file_path, ring_text = get_daemon_log_export()
+    if file_path and os.path.isfile(file_path):
+        return FileResponse(
+            file_path,
+            media_type="text/plain; charset=utf-8",
+            filename=os.path.basename(file_path) or "ffmpeg-gui-daemon.log",
+        )
+    return PlainTextResponse(
+        ring_text or "",
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="ffmpeg-gui-daemon.log"'},
     )
 
 

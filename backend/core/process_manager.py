@@ -1169,6 +1169,26 @@ class ProcessManager:
             self.ephemeral_configs.pop(f"ptp_{process_id}", None)
             raise
 
+    def _log_watchdog_audit(self, action: str, process_id: int, process_name: str, details: str):
+        """Record automated watchdog/signal/fallback state transition in audit_logs."""
+        try:
+            try:
+                from core.audit_logger import audit_logger
+            except ImportError:
+                from backend.core.audit_logger import audit_logger
+            audit_logger.log(
+                action=action,
+                target_type="service",
+                target_id=process_id,
+                target_name=process_name,
+                channel="watchdog",
+                username="watchdog",
+                ip_address="127.0.0.1",
+                details=details,
+            )
+        except Exception as audit_err:
+            self.logger.debug(f"Watchdog audit log failed for service {process_id} ({action}): {audit_err}")
+
     def notify_service_crash(self, process_id: int, process_name: str, exit_code: int = 1, is_initial_crash: bool = True):
         from core.notification_manager import NotificationManager
         nm = NotificationManager()
@@ -4484,6 +4504,12 @@ class ProcessManager:
                 NotificationManager().notify_signal_alarm(
                     process_id, media_proc.name, tripped, reaction_mode, backup_name
                 )
+                self._log_watchdog_audit(
+                    "SIGNAL_ALARM",
+                    process_id,
+                    media_proc.name,
+                    f"Sensors tripped: {', '.join(tripped)}; reaction: {reaction_mode}",
+                )
 
                 if reaction_mode == "restart_self":
                     allowed, wait_sec = self.watchdog_telemetry.can_trigger_signal_restart(process_id)
@@ -4550,6 +4576,12 @@ class ProcessManager:
                                     session.commit()
                                 except Exception:
                                     pass
+                                self._log_watchdog_audit(
+                                    "FALLBACK_SWITCH",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Signal Watchdog switched input to FALLBACK via ZMQ ({', '.join(tripped)})",
+                                )
                             except Exception as sw_err:
                                 self.logger.error(f"ZMQ auto-failover failed for service {process_id}: {sw_err}")
                                 try:
@@ -4600,6 +4632,12 @@ class ProcessManager:
                                     session.commit()
                                 except Exception:
                                     pass
+                                self._log_watchdog_audit(
+                                    "FALLBACK_RECOVERY",
+                                    process_id,
+                                    media_proc.name,
+                                    "Signal Watchdog failback returned input to PRIMARY via ZMQ",
+                                )
                             except Exception as fb_err:
                                 self.logger.error(f"ZMQ auto-failback failed for service {process_id}: {fb_err}")
                         elif st.get("switch_reason") == "manual_override":
@@ -4617,6 +4655,12 @@ class ProcessManager:
                         pass
                     NotificationManager().notify_signal_recovery(
                         process_id, media_proc.name, reaction_mode, backup_name
+                    )
+                    self._log_watchdog_audit(
+                        "SIGNAL_RECOVERY",
+                        process_id,
+                        media_proc.name,
+                        f"Signal Watchdog recovered (reaction: {reaction_mode})",
                     )
             elif prev_state == "normal":
                 st["manual_primary_ack"] = False
@@ -5202,7 +5246,23 @@ class ProcessManager:
                                 elapsed = (datetime.utcnow() - start_time).total_seconds()
                                 if elapsed > 60:
                                     recovery_notified = True
+                                    try:
+                                        from core.notification_manager import NotificationManager
+                                        nm_rec = NotificationManager()
+                                        had_prior_failure = (
+                                            self.restart_counts.get(process_id, 0) > 0
+                                            or str(process_id) in nm_rec._failed_services
+                                        )
+                                    except Exception:
+                                        had_prior_failure = self.restart_counts.get(process_id, 0) > 0
                                     self.notify_service_recovery(process_id, media_proc.name)
+                                    if had_prior_failure:
+                                        self._log_watchdog_audit(
+                                            "WATCHDOG_RECOVERY",
+                                            process_id,
+                                            media_proc.name,
+                                            f"Service stabilized for {int(elapsed)}s after prior failure/restart",
+                                        )
 
                             # Check for initial activity (e.g. frame > 0 or out_time_us > 0 at least once)
                             if (frame is not None and frame > 0) or (out_time_us is not None and out_time_us > 0):
@@ -5526,17 +5586,41 @@ class ProcessManager:
                             current_restarts = self.restart_counts.get(process_id, 0)
                             if circuit_breaker_tripped:
                                 self.notify_service_crash(process_id, media_proc.name, exit_code=exit_code, is_initial_crash=True)
+                                self._log_watchdog_audit(
+                                    "SERVICE_CRASH",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Unexpected exit (code={exit_code}); circuit breaker tripped after rapid crashes",
+                                )
                             elif not watchdog_enabled or watchdog_retries == 0:
                                 # No watchdog: notify single crash immediately
                                 self.notify_service_crash(process_id, media_proc.name, exit_code=exit_code, is_initial_crash=True)
+                                self._log_watchdog_audit(
+                                    "SERVICE_CRASH",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Unexpected exit (code={exit_code}); auto-restart disabled",
+                                )
                             elif watchdog_retries == -1:
                                 # Infinite retries: notify on initial crash (attempt 0), silence intermediate retries
                                 is_initial = (current_restarts == 0)
                                 self.notify_service_crash(process_id, media_proc.name, exit_code=exit_code, is_initial_crash=is_initial)
+                                if is_initial:
+                                    self._log_watchdog_audit(
+                                        "SERVICE_CRASH",
+                                        process_id,
+                                        media_proc.name,
+                                        f"Unexpected exit (code={exit_code}); initial crash",
+                                    )
                             else:
-                                # Finite retries (N > 0): mute intermediate retries.
-                                # Notification is sent ONLY when max retries is reached below.
-                                pass
+                                # Finite retries (N > 0): record initial crash in audit without spamming intermediate attempts
+                                if current_restarts == 0:
+                                    self._log_watchdog_audit(
+                                        "SERVICE_CRASH",
+                                        process_id,
+                                        media_proc.name,
+                                        f"Unexpected exit (code={exit_code}); starting watchdog retries (max={watchdog_retries})",
+                                    )
 
                         # Handle automatic restart if enabled and unexpected
                         if was_unexpected and watchdog_enabled and not circuit_breaker_tripped:
@@ -5554,6 +5638,13 @@ class ProcessManager:
                                 backoff_delay = min(max_cap, base_delay * (2 ** max(0, self.restart_counts[process_id] - 1))) + jitter
 
                                 self.logger.info(f"Watchdog: unexpectedly exited. Scheduling restart attempt {self.restart_counts[process_id]}/{retries if retries != -1 else 'inf'} in {backoff_delay}s...")
+                                attempt_label = f"{self.restart_counts[process_id]}/{retries if retries != -1 else 'inf'}"
+                                self._log_watchdog_audit(
+                                    "WATCHDOG_RESTART",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Attempt {attempt_label} scheduled in {backoff_delay}s (exit_code={exit_code})",
+                                )
                                 restart_log = ServiceLog(
                                     service_id=process_id,
                                     level='WARNING',
@@ -5594,6 +5685,12 @@ class ProcessManager:
                                     await self._release_remote_lease_targets(session, process_id, exh_leases)
                                 # Notify finite retry exhaustion (1 single email when max retries reached!)
                                 self.notify_service_exhausted(process_id, media_proc.name, retries=retries)
+                                self._log_watchdog_audit(
+                                    "WATCHDOG_EXHAUSTED",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Service stopped after exhausting all {retries} watchdog retry attempts",
+                                )
             except Exception as db_err:
                 self.logger.error(f"Watchdog cleanup database error for service {process_id}: {db_err}")
 

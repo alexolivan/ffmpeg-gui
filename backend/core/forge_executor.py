@@ -139,6 +139,27 @@ def build_needs_recompile(
     return needs, pending_changes, compiled_snapshot
 
 
+def _log_forge_audit(action: str, build_id: int, build_name: str, details: str) -> None:
+    """Record a Forge build lifecycle transition in audit_logs."""
+    try:
+        try:
+            from core.audit_logger import audit_logger
+        except ImportError:
+            from backend.core.audit_logger import audit_logger
+        audit_logger.log(
+            action=action,
+            target_type="forge",
+            target_id=build_id,
+            target_name=build_name,
+            channel="system",
+            username="forge",
+            ip_address="127.0.0.1",
+            details=details,
+        )
+    except Exception as audit_err:
+        logger.debug(f"Forge audit log failed ({action} #{build_id}): {audit_err}")
+
+
 async def execute_forge_build_pipeline(
     build_id: int,
     db_session_factory,
@@ -272,6 +293,12 @@ async def execute_forge_build_pipeline(
                 logger.debug(f"extra_log_callback error: {exc}")
 
     try:
+        _log_forge_audit(
+            "FORGE_BUILD_START",
+            build_id,
+            build_name,
+            f"Started {stype} build ({target_version_tag or 'default'})",
+        )
         result = await build_manager.run_build(
             build_id=build_id,
             ffmpeg_version=target_version_tag,
@@ -363,6 +390,12 @@ async def execute_forge_build_pipeline(
                     db_build.is_default = True
 
                 session.commit()
+                _log_forge_audit(
+                    "FORGE_BUILD_SUCCESS",
+                    build_id,
+                    db_build.name,
+                    f"Completed {resolved_stype} build ({db_build.version_tag or 'default'})",
+                )
                 if notify_callback is not None:
                     notify_callback(
                         build_id=build_id,
@@ -394,6 +427,12 @@ async def execute_forge_build_pipeline(
             db_build.build_log_summary = error_msg
             db_build.disk_usage_mb = build_manager.get_disk_usage(build_id, storage_path)
             session.commit()
+            _log_forge_audit(
+                "FORGE_BUILD_FAILED",
+                build_id,
+                db_build.name,
+                f"Build failed: {error_msg}",
+            )
             if notify_callback is not None:
                 notify_callback(
                     build_id=build_id,
@@ -428,6 +467,12 @@ async def execute_forge_build_pipeline(
                 db_build.build_log_summary = str(exc)
                 db_build.disk_usage_mb = build_manager.get_disk_usage(build_id, storage_path)
                 session.commit()
+                _log_forge_audit(
+                    "FORGE_BUILD_FAILED",
+                    build_id,
+                    db_build.name,
+                    f"Build failed with exception: {exc}",
+                )
                 if notify_callback is not None:
                     notify_callback(
                         build_id=build_id,
