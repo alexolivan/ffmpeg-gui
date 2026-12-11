@@ -5150,6 +5150,7 @@ def sanitize_database_processes(db: Session):
     processes = db.query(MediaProcess).all()
     updated_count = 0
     for p in processes:
+        proc_changed = False
         input_cfg = copy.deepcopy(p.input_config) if p.input_config else {}
         filter_cfg = copy.deepcopy(p.filter_config) if p.filter_config else {}
         output_cfg = copy.deepcopy(p.output_config) if p.output_config else {}
@@ -5170,6 +5171,46 @@ def sanitize_database_processes(db: Session):
                     flag_modified(p, "output_config")
                 except Exception:
                     pass
+            proc_changed = True
+
+        # Keep last_started_config aligned with non-CLI sanitization so startup cleanup
+        # never triggers false PENDING REBOOT badges on already-running services.
+        if isinstance(p.last_started_config, dict):
+            last_started = copy.deepcopy(p.last_started_config)
+            started_cfg = (
+                last_started["config"]
+                if "config" in last_started and isinstance(last_started["config"], dict)
+                else last_started
+            )
+            last_in = started_cfg.get("input_config")
+            last_flt = started_cfg.get("filter_config")
+            last_out = started_cfg.get("output_config")
+
+            last_in_dirty = False
+            if isinstance(last_in, dict):
+                flt_arg = last_flt if isinstance(last_flt, dict) else {}
+                last_in_dirty = sanitize_process_config_data(last_in, flt_arg)
+
+            # Only preserve zombie storage_id on NDI last_started_config because the live NDI
+            # process genuinely launched with /var/hls/ in its CLI and requires a real restart.
+            skip_last_out = (
+                isinstance(last_out, dict)
+                and last_out.get("type") == "ndi"
+                and last_out.get("storage_id") is not None
+            )
+            last_out_dirty = False
+            if isinstance(last_out, dict) and not skip_last_out:
+                last_out_dirty = sanitize_output_config_data(last_out)
+
+            if last_in_dirty or last_out_dirty:
+                p.last_started_config = last_started
+                try:
+                    flag_modified(p, "last_started_config")
+                except Exception:
+                    pass
+                proc_changed = True
+
+        if proc_changed:
             updated_count += 1
 
     tasks = db.query(ScheduledTask).all()
