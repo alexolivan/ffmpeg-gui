@@ -1672,9 +1672,9 @@ class TestCommandGenerator(unittest.TestCase):
                 }},
             )
 
-            # Case 3: Running NDI with zombie storage_id truly ran broken CLI -> must stay pending_changes=True
-            svc_ndi_broken = Service(
-                name="NDI Broken Live",
+            # Case 3: NDI with zombie storage_id also sanitizes symmetrically without special cases
+            svc_ndi_clean = Service(
+                name="NDI Uniform",
                 type="service",
                 service_type="ffmpeg_stream",
                 status="running",
@@ -1684,7 +1684,7 @@ class TestCommandGenerator(unittest.TestCase):
                     "filter_config": {},
                     "output_config": {"type": "ndi", "path": "NIMES Archery stream1", "storage_id": 1},
                 },
-                last_started_config={"name": "NDI Broken Live", "config": {
+                last_started_config={"name": "NDI Uniform", "config": {
                     "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/a.mp4"}},
                     "codec_config": {"vcodec": "wrapped_avframe", "acodec": "pcm_s16le"},
                     "filter_config": {},
@@ -1692,7 +1692,7 @@ class TestCommandGenerator(unittest.TestCase):
                 }},
             )
 
-            db.add_all([svc_both_dirty, svc_only_last_dirty, svc_ndi_broken])
+            db.add_all([svc_both_dirty, svc_only_last_dirty, svc_ndi_clean])
             db.commit()
 
             sanitize_database_processes(db)
@@ -1700,14 +1700,16 @@ class TestCommandGenerator(unittest.TestCase):
 
             refreshed_srt = db.get(Service, svc_both_dirty.id)
             refreshed_udp = db.get(Service, svc_only_last_dirty.id)
-            refreshed_ndi = db.get(Service, svc_ndi_broken.id)
+            refreshed_ndi = db.get(Service, svc_ndi_clean.id)
 
             self.assertFalse(refreshed_srt.pending_changes)
             self.assertEqual(refreshed_srt.pending_change_mode, "none")
             self.assertFalse(refreshed_udp.pending_changes)
             self.assertEqual(refreshed_udp.pending_change_mode, "none")
-            self.assertTrue(refreshed_ndi.pending_changes)
-            self.assertEqual(refreshed_ndi.pending_change_mode, "restart")
+            self.assertFalse(refreshed_ndi.pending_changes)
+            self.assertEqual(refreshed_ndi.pending_change_mode, "none")
+            self.assertNotIn("storage_id", refreshed_ndi.config["output_config"])
+            self.assertNotIn("storage_id", refreshed_ndi.last_started_config["config"]["output_config"])
         finally:
             db.close()
 

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.100.4] - 2026-12-11
+
+### Changed
+- **Uniform Startup Config Sanitization (`main.py`)**:
+  - Removed the temporary `ndi` special case in `sanitize_database_processes()` so `last_started_config` always undergoes identical generic sanitization as active `config`.
+
 ## [2.100.3] - 2026-12-11
 
 ### Fixed

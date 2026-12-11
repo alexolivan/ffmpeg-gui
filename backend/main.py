@@ -5191,15 +5191,8 @@ def sanitize_database_processes(db: Session):
                 flt_arg = last_flt if isinstance(last_flt, dict) else {}
                 last_in_dirty = sanitize_process_config_data(last_in, flt_arg)
 
-            # Only preserve zombie storage_id on NDI last_started_config because the live NDI
-            # process genuinely launched with /var/hls/ in its CLI and requires a real restart.
-            skip_last_out = (
-                isinstance(last_out, dict)
-                and last_out.get("type") == "ndi"
-                and last_out.get("storage_id") is not None
-            )
             last_out_dirty = False
-            if isinstance(last_out, dict) and not skip_last_out:
+            if isinstance(last_out, dict):
                 last_out_dirty = sanitize_output_config_data(last_out)
 
             if last_in_dirty or last_out_dirty:
