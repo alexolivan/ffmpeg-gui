@@ -29,6 +29,7 @@ except ImportError:
 
 logger = logging.getLogger("ffmpeg_gui.cloud_tunnel")
 MAX_TUNNEL_FRAME_BYTES = 15_500_000
+MAX_TUNNEL_WS_MESSAGE_BYTES = 16 * 1024 * 1024  # Match server --ws-max-size (16 MiB > 1 MiB websockets default)
 
 
 def encode_body(data: Optional[bytes]) -> Optional[str]:
@@ -426,6 +427,7 @@ class CloudTunnelClient:
             connect_kwargs: Dict[str, Any] = {
                 "ping_interval": 20,
                 "ping_timeout": 10,
+                "max_size": MAX_TUNNEL_WS_MESSAGE_BYTES,
             }
             ws_ssl = get_loopback_ssl_context(parsed)
             if ws_ssl is not None:
@@ -537,7 +539,10 @@ class CloudTunnelClient:
                 import sys
                 main_mod = sys.modules.get("main") or sys.modules.get("backend.main")
                 lcd_mgr = getattr(main_mod, "lcd_manager", None) if main_mod else None
-                lcd_connected = bool(lcd_mgr and getattr(lcd_mgr, "_running", False))
+                if lcd_mgr and hasattr(lcd_mgr, "is_connected"):
+                    lcd_connected = bool(lcd_mgr.is_connected)
+                else:
+                    lcd_connected = bool(lcd_mgr and getattr(lcd_mgr, "_running", False))
                 locator_active = bool(getattr(lcd_mgr, "locator_active", False)) if lcd_connected else False
                 if lcd_connected and hasattr(lcd_mgr, "get_led_states_snapshot"):
                     lcd_leds = lcd_mgr.get_led_states_snapshot()
@@ -708,6 +713,8 @@ class CloudTunnelClient:
                     if k_low == "content-length":
                         has_content_length = True
                     elif k_low == "transfer-encoding" and "chunked" in v_low:
+                        is_streaming_headers = True
+                    elif k_low == "content-disposition" and "attachment" in v_low:
                         is_streaming_headers = True
                     elif k_low == "content-type" and (
                         v_low.startswith("audio/")

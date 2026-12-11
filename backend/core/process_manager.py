@@ -17,13 +17,29 @@ import collections
 import random
 import uuid
 from utils.process_utils import cleanup_rogue_processes, prepare_process_file_permissions
+from utils.datetime_utils import format_utc_iso
 from core.alsa_manager import alsa_manager
+from core.watchdog_telemetry import SIGNAL_HEALTHY_RESET_SECONDS, WatchdogTelemetryTracker
+
+
+class ConfirmSwitchRequiredError(Exception):
+    """Raised when manual return to primary is requested while primary is in alarm."""
+
+    def __init__(self, tripped_sensors: Optional[List[str]] = None):
+        self.tripped_sensors = list(tripped_sensors or [])
+        super().__init__(
+            f"Primary input currently has active alarm(s): {', '.join(self.tripped_sensors) or 'anomaly'}"
+        )
 
 class ProcessManager:
     def __init__(self, db_session_factory):
         self.processes: Dict[int, asyncio.subprocess.Process] = {}
         self.log_buffers: Dict[int, collections.deque] = {}
+        self.log_generations: Dict[int, int] = {}
+        self.log_seqs: Dict[int, int] = {}
         self.sidecar_log_buffers: Dict[str, collections.deque] = {}
+        self.sidecar_log_generations: Dict[str, int] = {}
+        self.sidecar_log_seqs: Dict[str, int] = {}
         self.restart_counts: Dict[int, int] = {}
         self.pending_restarts: Dict[int, asyncio.Task] = {}
         self.watchdog_tasks: Dict[int, asyncio.Task] = {}
@@ -35,6 +51,7 @@ class ProcessManager:
         self.watchdog_low_speed_since: Dict[int, Optional[datetime]] = {}
         self.watchdog_high_memory_since: Dict[int, Optional[datetime]] = {}
         self.signal_watchdog_states: Dict[int, Dict[str, Any]] = {}
+        self.watchdog_telemetry = WatchdogTelemetryTracker()
         self.db_session_factory = db_session_factory
         if db_session_factory:
             self.dependency_manager.db_session_factory = db_session_factory
@@ -47,7 +64,59 @@ class ProcessManager:
         self.auxiliary_pids: Dict[int, List[int]] = {}
         self.pipewire_supervisors: Dict[int, Any] = {}
         self.aoip_discovery_supervisors: Dict[int, Any] = {}
+        self.segment_watchers: Dict[int, Any] = {}
         self.mediamtx_stats_cache: Dict[int, Dict[str, Any]] = {}
+        self.active_remote_leases: Dict[int, List[Tuple[int, int, Optional[str]]]] = {}
+
+    def _extract_service_remote_leases(
+        self,
+        cfg: Optional[Dict[str, Any]],
+        out_cfg: Optional[Dict[str, Any]],
+        in_cfg: Optional[Dict[str, Any]],
+    ) -> List[Tuple[int, int, Optional[str]]]:
+        from core.peer_manager import peer_manager
+        return peer_manager.extract_peer_lease_targets(cfg, out_cfg, in_cfg)
+
+    async def _release_remote_lease_targets(
+        self,
+        session,
+        process_id: int,
+        targets: List[Tuple[int, int, Optional[str]]],
+    ) -> None:
+        if not targets:
+            return
+        from database.models import Service
+        from core.peer_manager import peer_manager
+
+        still_needed_unscoped = set()
+        try:
+            other_active = session.query(Service).filter(
+                Service.id != process_id,
+                Service.status.in_(["running", "starting", "restarting"]),
+            ).all()
+            for other in other_active:
+                o_cfg = other.config or {}
+                o_out = (o_cfg.get("output_config") or other.output_config) or {}
+                o_in = (o_cfg.get("input_config") or other.input_config) or {}
+                for p_n, p_s, r_p in self._extract_service_remote_leases(o_cfg, o_out, o_in):
+                    if r_p is None:
+                        still_needed_unscoped.add((p_n, p_s))
+        except Exception:
+            pass
+
+        for peer_node_id, peer_svc_id, res_path in targets:
+            if res_path is None and (peer_node_id, peer_svc_id) in still_needed_unscoped:
+                continue
+            try:
+                await asyncio.to_thread(
+                    peer_manager.release_remote_lease,
+                    session,
+                    int(peer_node_id),
+                    int(peer_svc_id),
+                    resource_path=res_path,
+                )
+            except Exception as e:
+                self.logger.warning(f"Failed to release remote lease on peer node {peer_node_id} (path={res_path}): {e}")
 
     def get_mediamtx_telemetry_cached(self, process_id: int) -> Dict[str, Any]:
         """Returns the latest volatile MediaMTX path stats cached during monitor loop."""
@@ -156,6 +225,46 @@ class ProcessManager:
         from core.dependency_manager import dependency_manager
         await dependency_manager.release_dependencies('service', process_id, allow_auto_stop=allow_auto_stop)
 
+    def _init_log_buffer(self, process_id: int, reset: bool = True):
+        """Initialize or rotate in-memory log buffer with monotonic generation and sequence counters."""
+        if reset or process_id not in self.log_buffers:
+            self.log_buffers[process_id] = collections.deque(maxlen=200)
+            self.log_generations[process_id] = self.log_generations.get(process_id, 0) + 1
+            self.log_seqs[process_id] = 0
+
+    def _append_log_entry(self, process_id: int, level: str, message: str):
+        """Append a structured log entry with a monotonically increasing sequence number."""
+        if process_id not in self.log_buffers:
+            return
+        seq = self.log_seqs.get(process_id, 0) + 1
+        self.log_seqs[process_id] = seq
+        self.log_buffers[process_id].append({
+            "seq": seq,
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "level": level,
+            "message": message,
+        })
+
+    def _init_sidecar_log_buffer(self, key: str, reset: bool = True):
+        """Initialize or rotate an auxiliary sidecar log buffer with monotonic generation/seq tracking."""
+        if reset or key not in self.sidecar_log_buffers:
+            self.sidecar_log_buffers[key] = collections.deque(maxlen=200)
+            self.sidecar_log_generations[key] = self.sidecar_log_generations.get(key, 0) + 1
+            self.sidecar_log_seqs[key] = 0
+
+    def _append_sidecar_log_entry(self, key: str, level: str, message: str):
+        """Append a structured sidecar log entry with a monotonically increasing sequence number."""
+        if key not in self.sidecar_log_buffers:
+            self._init_sidecar_log_buffer(key, reset=True)
+        seq = self.sidecar_log_seqs.get(key, 0) + 1
+        self.sidecar_log_seqs[key] = seq
+        self.sidecar_log_buffers[key].append({
+            "seq": seq,
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "level": level,
+            "message": message,
+        })
+
     def get_process_log_storage_path(self, process_id: Optional[int] = None, log_storage_id: Optional[int] = None, session: Optional[Any] = None) -> str:
         log_storage_path = None
         def _lookup(s):
@@ -198,6 +307,8 @@ class ProcessManager:
         cleanup_rogue_processes(process_id=process_id)
         
         from core.dependency_manager import dependency_manager
+        if not is_restart:
+            self.watchdog_telemetry.reset(process_id)
         if not is_restart and not is_on_demand:
             dependency_manager.mark_pinned(process_id)
 
@@ -214,10 +325,7 @@ class ProcessManager:
                 logs_dir = self.get_process_log_storage_path(process_id=process_id, log_storage_id=log_storage_id, session=session)
                 log_path = os.path.join(logs_dir, f"process_{process_id}.log")
 
-        if not is_restart:
-            self.log_buffers[process_id] = collections.deque(maxlen=100)
-        elif process_id not in self.log_buffers:
-            self.log_buffers[process_id] = collections.deque(maxlen=100)
+        self._init_log_buffer(process_id, reset=(not is_restart))
 
         def _record_startup_error(error_msg: str):
             self.logger.error(f"Cannot start service {process_id} ({svc_name}): {error_msg}")
@@ -302,6 +410,12 @@ class ProcessManager:
                 media_proc_chk = session.get(Service, process_id)
                 if media_proc_chk:
                     out_cfg_chk = (media_proc_chk.config or {}).get("output_config") or media_proc_chk.output_config
+                    new_lock_info = resource_lock_manager.extract_resource_info(out_cfg_chk)
+                    resource_lock_manager.release_stale_locks(
+                        "service",
+                        process_id,
+                        keep_key=new_lock_info["key"] if new_lock_info else None,
+                    )
                     ok_lock, err_lock, lock_info = resource_lock_manager.acquire_lock(
                         owner_type="service",
                         owner_id=process_id,
@@ -313,7 +427,7 @@ class ProcessManager:
                         await self.stop_unused_dependencies(process_id, allow_auto_stop=True)
                         return
 
-            # Acquire remote peer lease if configured
+            # Acquire remote peer lease(s) and release any stale previous leases
             with self.db_session_factory() as session:
                 from database.models import Service
                 svc_remote = session.get(Service, process_id)
@@ -321,33 +435,51 @@ class ProcessManager:
                     cfg_remote = svc_remote.config or {}
                     out_cfg_remote = (cfg_remote.get("output_config") or svc_remote.output_config) or {}
                     in_cfg_remote = (cfg_remote.get("input_config") or svc_remote.input_config) or {}
-                    peer_node_id = out_cfg_remote.get("peer_node_id") or in_cfg_remote.get("peer_node_id")
-                    peer_svc_id = out_cfg_remote.get("peer_service_id") or in_cfg_remote.get("peer_service_id")
-                    if peer_node_id and peer_svc_id:
+                    next_leases = self._extract_service_remote_leases(cfg_remote, out_cfg_remote, in_cfg_remote)
+                    prev_leases = list(self.active_remote_leases.get(process_id) or [])
+                    if not prev_leases and isinstance(svc_remote.last_started_config, dict):
+                        last_cfg = svc_remote.last_started_config.get("config") or {}
+                        prev_leases = self._extract_service_remote_leases(
+                            last_cfg,
+                            last_cfg.get("output_config"),
+                            last_cfg.get("input_config"),
+                        )
+                    stale_leases = [t for t in prev_leases if t not in next_leases]
+                    if stale_leases:
+                        await self._release_remote_lease_targets(session, process_id, stale_leases)
+
+                    acquired_here: List[Tuple[int, int, Optional[str]]] = []
+                    if next_leases:
                         from core.peer_manager import peer_manager
-                        try:
-                            res_info = resource_lock_manager.extract_resource_info(out_cfg_remote)
-                            res_path = res_info["resource_path"] if res_info else None
-                            ok_peer, peer_err = await asyncio.to_thread(
-                                peer_manager.acquire_remote_lease,
-                                session,
-                                int(peer_node_id),
-                                int(peer_svc_id),
-                                resource_path=res_path
-                            )
-                            if not ok_peer:
-                                err_msg = peer_err or f"Failed to acquire remote lease on peer node {peer_node_id}"
-                                _record_startup_error(err_msg)
-                                resource_lock_manager.release_lock("service", process_id)
-                                await self.stop_unused_dependencies(process_id, allow_auto_stop=True)
-                                return
-                        except Exception as e:
-                            self.logger.warning(f"Failed to acquire remote lease on peer node {peer_node_id}: {e}")
+                        for peer_node_id, peer_svc_id, res_path in next_leases:
+                            try:
+                                ok_peer, peer_err = await asyncio.to_thread(
+                                    peer_manager.acquire_remote_lease,
+                                    session,
+                                    int(peer_node_id),
+                                    int(peer_svc_id),
+                                    resource_path=res_path,
+                                )
+                                if not ok_peer:
+                                    err_msg = peer_err or f"Failed to acquire remote lease on peer node {peer_node_id}"
+                                    _record_startup_error(err_msg)
+                                    await self._release_remote_lease_targets(session, process_id, acquired_here)
+                                    self.active_remote_leases.pop(process_id, None)
+                                    resource_lock_manager.release_lock("service", process_id)
+                                    await self.stop_unused_dependencies(process_id, allow_auto_stop=True)
+                                    return
+                                acquired_here.append((peer_node_id, peer_svc_id, res_path))
+                            except Exception as e:
+                                self.logger.warning(f"Failed to acquire remote lease on peer node {peer_node_id}: {e}")
+                        self.active_remote_leases[process_id] = list(next_leases)
+                    else:
+                        self.active_remote_leases.pop(process_id, None)
             
             debug_mode = False
             pw_runtime_dir = None
             pw_config_path = None
             pw_root = None
+            segment_watcher = None
             
             # 1. Fetch config and prepare snap in a quick database transaction
             with self.db_session_factory() as session:
@@ -539,6 +671,10 @@ class ProcessManager:
                     self._resolve_config_paths(val_input, val_output, val_filter)
                     self._validate_paths(val_input, val_output, val_filter)
 
+                    segment_watcher = self._build_segment_watcher(process_id, media_proc, cfg)
+                    if segment_watcher is not None:
+                        segment_watcher.prepare()
+
                     cmd = self._build_ffmpeg_cmd(media_proc, ffmpeg_bin)
 
                 proc_name = media_proc.name
@@ -546,16 +682,9 @@ class ProcessManager:
                 # Check if this FFmpeg process consumes or produces to a PipeWire Hub
                 pw_provider_id = None
                 if svc_type not in ("mediamtx_hub", "icecast_server", "pipewire_hub", "desktop", "kiosk_browser"):
-                    inp_c = cfg.get("input_config", {})
-                    out_c = cfg.get("output_config", {})
-                    check_targets = [inp_c, out_c]
-                    if isinstance(inp_c, dict):
-                        if "input1" in inp_c:
-                            check_targets.append(inp_c.get("input1"))
-                        if "input2" in inp_c:
-                            check_targets.append(inp_c.get("input2"))
+                    check_targets = self._iter_pipewire_targets(cfg)
                     for c in check_targets:
-                        if c and isinstance(c, dict) and c.get("type") in ("pipewire", "pipewire_hub"):
+                        if c.get("type") in ("pipewire", "pipewire_hub"):
                             cand_id = c.get("provider_service_id") or c.get("pipewire_service_id")
                             if cand_id:
                                 try:
@@ -566,7 +695,7 @@ class ProcessManager:
 
                     if not pw_provider_id:
                         for c in check_targets:
-                            if c and isinstance(c, dict) and c.get("type") in ("pipewire", "pipewire_hub"):
+                            if c.get("type") in ("pipewire", "pipewire_hub"):
                                 pw_hubs = session.query(Service).filter(Service.service_type == "pipewire_hub").all()
                                 if len(pw_hubs) == 1:
                                     pw_provider_id = pw_hubs[0].id
@@ -963,6 +1092,15 @@ class ProcessManager:
                     self.processes[process_id] = proc
                     # Start log reader IMMEDIATELY to capture early startup errors or exit messages
                     asyncio.create_task(self._log_reader(process_id, proc, log_path=log_path))
+                    if segment_watcher is not None:
+                        old_watcher = self.segment_watchers.pop(process_id, None)
+                        if old_watcher:
+                            try:
+                                await old_watcher.stop_and_finalize()
+                            except Exception:
+                                pass
+                        segment_watcher.start()
+                        self.segment_watchers[process_id] = segment_watcher
                 
                 # Short hardware initialization grace gap to allow CUDA / DeckLink / NVENC drivers to bind
                 await asyncio.sleep(1.0)
@@ -981,6 +1119,10 @@ class ProcessManager:
                     media_proc.speed = "0x"
                     media_proc.cpu_usage = 0
                     media_proc.ram_usage = 0
+                    if isinstance(media_proc.config, dict) and "last_manual_stop_at" in media_proc.config:
+                        updated_cfg = dict(media_proc.config)
+                        updated_cfg.pop("last_manual_stop_at", None)
+                        media_proc.config = updated_cfg
                     session.commit()
             
             # Start watchdog task
@@ -992,6 +1134,13 @@ class ProcessManager:
             _record_startup_error(str(e))
             from core.resource_lock_manager import resource_lock_manager
             resource_lock_manager.release_lock("service", process_id)
+            tracked_err_leases = self.active_remote_leases.pop(process_id, [])
+            if tracked_err_leases:
+                try:
+                    with self.db_session_factory() as err_session:
+                        await self._release_remote_lease_targets(err_session, process_id, tracked_err_leases)
+                except Exception:
+                    pass
             await self.stop_unused_dependencies(process_id, allow_auto_stop=True)
             ephem = self.ephemeral_configs.pop(process_id, None)
             if ephem and os.path.exists(ephem):
@@ -1020,9 +1169,32 @@ class ProcessManager:
             self.ephemeral_configs.pop(f"ptp_{process_id}", None)
             raise
 
+    def _log_watchdog_audit(self, action: str, process_id: int, process_name: str, details: str):
+        """Record automated watchdog/signal/fallback state transition in audit_logs."""
+        try:
+            try:
+                from core.audit_logger import audit_logger
+            except ImportError:
+                from backend.core.audit_logger import audit_logger
+            audit_logger.log(
+                action=action,
+                target_type="service",
+                target_id=process_id,
+                target_name=process_name,
+                channel="watchdog",
+                username="watchdog",
+                ip_address="127.0.0.1",
+                details=details,
+            )
+        except Exception as audit_err:
+            self.logger.debug(f"Watchdog audit log failed for service {process_id} ({action}): {audit_err}")
+
     def notify_service_crash(self, process_id: int, process_name: str, exit_code: int = 1, is_initial_crash: bool = True):
         from core.notification_manager import NotificationManager
         nm = NotificationManager()
+        if nm.is_service_muted(process_id):
+            self.logger.debug(f"Suppressing crash email notification for muted service {process_id} ({process_name})")
+            return
         if nm.is_enabled() and nm.config.get("notify_service_failures", True):
             if nm.should_notify_service_failure(proc_id=process_id, proc_name=process_name, is_initial_crash=is_initial_crash, is_recovered=False):
                 nm.enqueue_notification({
@@ -1033,6 +1205,9 @@ class ProcessManager:
     def notify_service_recovery(self, process_id: int, process_name: str):
         from core.notification_manager import NotificationManager
         nm = NotificationManager()
+        if nm.is_service_muted(process_id):
+            self.logger.debug(f"Suppressing recovery email notification for muted service {process_id} ({process_name})")
+            return
         if nm.is_enabled() and nm.config.get("notify_service_failures", True):
             if nm.should_notify_service_failure(proc_id=process_id, proc_name=process_name, is_initial_crash=False, is_recovered=True):
                 nm.enqueue_notification({
@@ -1043,17 +1218,25 @@ class ProcessManager:
     def notify_service_exhausted(self, process_id: int, process_name: str, retries: int):
         from core.notification_manager import NotificationManager
         nm = NotificationManager()
+        if nm.is_service_muted(process_id):
+            self.logger.debug(f"Suppressing retry-exhausted email notification for muted service {process_id} ({process_name})")
+            return
         if nm.is_enabled() and nm.config.get("notify_service_failures", True):
             nm.enqueue_notification({
                 "subject": f"[FFmpeg-GUI Alert] Service Failed (Max Retries Reached): {process_name}",
                 "body": f"Service '{process_name}' (ID: {process_id}) failed to start after exhausting all {retries} automatic restart attempts. Service stopped."
             })
 
-    async def stop_process(self, process_id: int, graceful: bool = True, is_restart: bool = False):
+    async def stop_process(self, process_id: int, graceful: bool = True, is_restart: bool = False, stop_origin: str = "system"):
         self.stopping_processes.add(process_id)
         try:
             await self._release_failover_lease_if_active(process_id)
             self.signal_watchdog_states.pop(process_id, None)
+            try:
+                from core.zmq_controller import cleanup_zmq_socket
+            except ImportError:
+                from backend.core.zmq_controller import cleanup_zmq_socket
+            cleanup_zmq_socket(process_id)
             watchdog_task = self.watchdog_tasks.pop(process_id, None)
             if watchdog_task:
                 try:
@@ -1169,7 +1352,17 @@ class ProcessManager:
                 
                 if process_id in self.processes:
                     del self.processes[process_id]
-                self.mediamtx_stats_cache.pop(process_id, None)
+
+            # Always clear process tracking map (e.g. reattached marker self.processes[id] = None)
+            self.processes.pop(process_id, None)
+            self.mediamtx_stats_cache.pop(process_id, None)
+
+            seg_watcher = self.segment_watchers.pop(process_id, None)
+            if seg_watcher:
+                try:
+                    await seg_watcher.stop_and_finalize()
+                except Exception as sw_err:
+                    self.logger.warning(f"Failed finalizing segment watcher for service {process_id}: {sw_err}")
 
             # Terminate any auxiliary child processes (e.g. x11vnc for desktop services)
             aux_procs = self.auxiliary_processes.pop(process_id, [])
@@ -1305,6 +1498,7 @@ class ProcessManager:
             from core.dependency_manager import dependency_manager
             if not is_restart:
                 dependency_manager.unmark_pinned(process_id)
+                self.watchdog_telemetry.reset(process_id)
 
             allow_stop_deps = True
             pw_release_svc_id = None
@@ -1323,6 +1517,11 @@ class ProcessManager:
                     media_proc.speed = "0x"
                     media_proc.last_stop = datetime.utcnow()
                     media_proc.restart_count = 0
+                    if not is_restart and stop_origin == "manual":
+                        from utils.datetime_utils import format_utc_iso
+                        updated_cfg = dict(media_proc.config or {})
+                        updated_cfg["last_manual_stop_at"] = format_utc_iso(media_proc.last_stop)
+                        media_proc.config = updated_cfg
                     session.commit()
 
                     if media_proc.service_type == "pipewire_hub":
@@ -1384,27 +1583,46 @@ class ProcessManager:
             await self.stop_unused_dependencies(process_id, allow_auto_stop=allow_stop_deps)
             self.notify_pipewire_matrix_change()
 
-            # Release remote peer lease if configured
-            if not is_restart:
-                with self.db_session_factory() as session:
-                    from database.models import Service
-                    svc_remote = session.get(Service, process_id)
-                    if svc_remote:
-                        cfg_remote = svc_remote.config or {}
-                        out_cfg_remote = (cfg_remote.get("output_config") or svc_remote.output_config) or {}
-                        in_cfg_remote = (cfg_remote.get("input_config") or svc_remote.input_config) or {}
-                        peer_node_id = out_cfg_remote.get("peer_node_id") or in_cfg_remote.get("peer_node_id")
-                        peer_svc_id = out_cfg_remote.get("peer_service_id") or in_cfg_remote.get("peer_service_id")
-                        if peer_node_id and peer_svc_id:
-                            from core.peer_manager import peer_manager
-                            try:
-                                await asyncio.to_thread(peer_manager.release_remote_lease, session, int(peer_node_id), int(peer_svc_id))
-                            except Exception as e:
-                                self.logger.warning(f"Failed to release remote lease on peer node {peer_node_id}: {e}")
+            # Release remote peer lease(s) & publisher locks (including stale paths on restart)
+            from core.resource_lock_manager import resource_lock_manager
+            with self.db_session_factory() as session:
+                from database.models import Service
+                svc_remote = session.get(Service, process_id)
+                cfg_remote = (svc_remote.config or {}) if svc_remote else {}
+                out_cfg_remote = ((cfg_remote.get("output_config") or (svc_remote.output_config if svc_remote else None)) or {})
+                in_cfg_remote = ((cfg_remote.get("input_config") or (svc_remote.input_config if svc_remote else None)) or {})
 
-                # Release exclusive resource lock
-                from core.resource_lock_manager import resource_lock_manager
-                resource_lock_manager.release_lock("service", process_id)
+                tracked_leases = list(self.active_remote_leases.get(process_id) or [])
+                if not tracked_leases and svc_remote and isinstance(svc_remote.last_started_config, dict):
+                    last_cfg = svc_remote.last_started_config.get("config") or {}
+                    tracked_leases = self._extract_service_remote_leases(
+                        last_cfg,
+                        last_cfg.get("output_config"),
+                        last_cfg.get("input_config"),
+                    )
+                if not tracked_leases and svc_remote:
+                    tracked_leases = self._extract_service_remote_leases(cfg_remote, out_cfg_remote, in_cfg_remote)
+
+                if not is_restart:
+                    self.active_remote_leases.pop(process_id, None)
+                    await self._release_remote_lease_targets(session, process_id, tracked_leases)
+                    resource_lock_manager.release_lock("service", process_id)
+                else:
+                    next_leases = self._extract_service_remote_leases(cfg_remote, out_cfg_remote, in_cfg_remote) if svc_remote else []
+                    stale_leases = [t for t in tracked_leases if t not in next_leases]
+                    if stale_leases:
+                        await self._release_remote_lease_targets(session, process_id, stale_leases)
+                        remaining = [t for t in tracked_leases if t in next_leases]
+                        if remaining:
+                            self.active_remote_leases[process_id] = remaining
+                        else:
+                            self.active_remote_leases.pop(process_id, None)
+                    next_info = resource_lock_manager.extract_resource_info(out_cfg_remote) if svc_remote else None
+                    resource_lock_manager.release_stale_locks(
+                        "service",
+                        process_id,
+                        keep_key=next_info["key"] if next_info else None,
+                    )
         finally:
             self.stopping_processes.discard(process_id)
 
@@ -1551,16 +1769,8 @@ class ProcessManager:
                                                 dependent_pids.append(svc.id)
                         else:
                             cfg = svc.config or {}
-                            inp_c = cfg.get("input_config", {})
-                            out_c = cfg.get("output_config", {})
-                            check_targets = [inp_c, out_c]
-                            if isinstance(inp_c, dict):
-                                if "input1" in inp_c:
-                                    check_targets.append(inp_c.get("input1"))
-                                if "input2" in inp_c:
-                                    check_targets.append(inp_c.get("input2"))
-                            for c in check_targets:
-                                if c and isinstance(c, dict) and c.get("type") in ("pipewire", "pipewire_hub"):
+                            for c in self._iter_pipewire_targets(cfg):
+                                if c.get("type") in ("pipewire", "pipewire_hub"):
                                     cand_id = c.get("provider_service_id") or c.get("pipewire_service_id")
                                     if (cand_id and int(cand_id) == hub_id) or (not cand_id and is_single_hub):
                                         if svc.id not in dependent_pids:
@@ -1598,34 +1808,10 @@ class ProcessManager:
         return None
 
     def _resolve_config_paths(self, input_cfg: dict, output_cfg: dict, filter_cfg: dict):
-        # Resolve input_cfg paths
-        if 'input1' in input_cfg:
-            for key in ['input1', 'input2']:
-                if key in input_cfg and isinstance(input_cfg[key], dict):
-                    inp = input_cfg[key]
-                    if inp.get('storage_id'):
-                        resolved = self._resolve_storage_path(inp.get('storage_id'), inp.get('relative_path'))
-                        if resolved:
-                            inp['path'] = resolved
-        else:
-            if input_cfg.get('storage_id'):
-                resolved = self._resolve_storage_path(input_cfg.get('storage_id'), input_cfg.get('relative_path'))
-                if resolved:
-                    input_cfg['path'] = resolved
-
-        # Resolve output_cfg paths
-        if output_cfg.get('storage_id'):
-            resolved = self._resolve_storage_path(output_cfg.get('storage_id'), output_cfg.get('relative_path'))
-            if resolved:
-                output_cfg['path'] = resolved
-
-        # Resolve filter_cfg overlays paths
-        overlays = filter_cfg.get('overlays', [])
-        for overlay in overlays:
-            if isinstance(overlay, dict) and overlay.get('storage_id'):
-                resolved = self._resolve_storage_path(overlay.get('storage_id'), overlay.get('relative_path'))
-                if resolved:
-                    overlay['path'] = resolved
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        FFmpegCommandBuilder._resolve_config_paths(
+            input_cfg, output_cfg, filter_cfg, db_session_factory=self.db_session_factory
+        )
 
     def _validate_paths(self, input_cfg: dict, output_cfg: dict, filter_cfg: dict):
         inputs = []
@@ -1646,10 +1832,14 @@ class ProcessManager:
 
         out_type = output_cfg.get('type')
         if out_type == 'file':
-            path = output_cfg.get('path')
-            if not path:
-                raise ValueError("Output file path is required")
-            out_dir = os.path.dirname(os.path.abspath(path))
+            resolved_dir = (output_cfg.get('_resolved_dir') or '').strip()
+            if resolved_dir:
+                out_dir = os.path.abspath(resolved_dir)
+            else:
+                path = output_cfg.get('path')
+                if not path:
+                    raise ValueError("Output file path is required")
+                out_dir = os.path.abspath(path) if path.endswith(('/', '\\')) or os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
             if not os.path.exists(out_dir):
                 try:
                     os.makedirs(out_dir, exist_ok=True)
@@ -2418,12 +2608,7 @@ class ProcessManager:
             session.commit()
 
         self.logger.info(f"[Reload #{process_id}] {reload_detail}")
-        if process_id in self.log_buffers:
-            self.log_buffers[process_id].append({
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "level": "INFO",
-                "message": f"[Panel] {reload_detail}",
-            })
+        self._append_log_entry(process_id, "INFO", f"[Panel] {reload_detail}")
         return {"status": "reloaded", "process_id": process_id, "service_type": svc_type, "detail": reload_detail}
 
     def _reap_orphan_pipewire_for_service(self, service_id: int):
@@ -2654,7 +2839,7 @@ class ProcessManager:
                 self.auxiliary_pids[process_id].append(ptp_proc.pid)
 
             ptp_key = f"{process_id}:ptp4l"
-            self.sidecar_log_buffers[ptp_key] = collections.deque(maxlen=100)
+            self._init_sidecar_log_buffer(ptp_key, reset=True)
             asyncio.create_task(
                 self._file_log_tailer(process_id, ptp_log_path, proc=ptp_proc, sidecar_name="ptp4l")
             )
@@ -2735,14 +2920,14 @@ class ProcessManager:
                         ptp_alive = True
                         ptp_key = f"{process_id}:ptp4l"
                         if ptp_key not in self.sidecar_log_buffers:
-                            self.sidecar_log_buffers[ptp_key] = collections.deque(maxlen=100)
+                            self._init_sidecar_log_buffer(ptp_key, reset=True)
                             ptp_log = os.path.join(logs_dir, f"ptp4l_{process_id}.log")
                             asyncio.create_task(self._file_log_tailer(process_id, ptp_log, pid=apid, sidecar_name="ptp4l"))
                     elif "phc2sys" in cmdline and (not iface or f"-s {iface}" in cmdline):
                         phc_alive = True
                         phc_key = f"{process_id}:phc2sys"
                         if phc_key not in self.sidecar_log_buffers:
-                            self.sidecar_log_buffers[phc_key] = collections.deque(maxlen=100)
+                            self._init_sidecar_log_buffer(phc_key, reset=True)
                             phc_log = os.path.join(logs_dir, f"phc2sys_{process_id}.log")
                             asyncio.create_task(self._file_log_tailer(process_id, phc_log, pid=apid, sidecar_name="phc2sys"))
             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -3206,6 +3391,36 @@ class ProcessManager:
         return xvfb_cmd, xset_cmd, xsetroot_cmd, x11vnc_cmd, display_num, vnc_port
 
     @staticmethod
+    def _iter_pipewire_targets(cfg: dict) -> List[dict]:
+        """Collect all PipeWire-eligible endpoint dicts across primary I/O and active ZMQ fallback."""
+        if not isinstance(cfg, dict):
+            return []
+        inp_c = cfg.get("input_config", {})
+        out_c = cfg.get("output_config", {})
+        targets: List[Any] = [inp_c, out_c]
+        if isinstance(inp_c, dict):
+            if "input1" in inp_c:
+                targets.append(inp_c.get("input1"))
+            if "input2" in inp_c:
+                targets.append(inp_c.get("input2"))
+
+        try:
+            from core.zmq_fallback import is_zmq_fallback_enabled
+        except ImportError:
+            from backend.core.zmq_fallback import is_zmq_fallback_enabled
+
+        if is_zmq_fallback_enabled(cfg):
+            fb_c = cfg.get("fallback_input")
+            if isinstance(fb_c, dict):
+                targets.append(fb_c)
+                if "input1" in fb_c:
+                    targets.append(fb_c.get("input1"))
+                if fb_c.get("use_secondary_input") and "input2" in fb_c:
+                    targets.append(fb_c.get("input2"))
+
+        return [t for t in targets if isinstance(t, dict)]
+
+    @staticmethod
     def _is_sound_server_available() -> bool:
         """Checks if a local PulseAudio or PipeWire daemon socket is available."""
         if os.environ.get("PULSE_SERVER"):
@@ -3359,6 +3574,15 @@ class ProcessManager:
         if cache_mode != "disabled":
             cache_dir = self.get_kiosk_cache_dir(media_proc.id, session=session)
             os.makedirs(cache_dir, exist_ok=True)
+        active_prefix = "cr" if engine_id == "chromium" else "ff"
+        try:
+            self.cleanup_kiosk_caches(
+                media_proc.id,
+                keep_prefix=None if cache_mode == "disabled" else active_prefix,
+                session=session,
+            )
+        except Exception as cache_err:
+            self.logger.debug(f"Kiosk cache hygiene notice for service #{media_proc.id}: {cache_err}")
 
         # 4. Launcher Strategy implementation
         if engine_id == "chromium":
@@ -3488,7 +3712,9 @@ class ProcessManager:
                 user_js_lines.extend([
                     'user_pref("browser.cache.disk.enable", true);',
                     f'user_pref("browser.cache.disk.parent_directory", "{cache_dir}");',
+                    'user_pref("browser.cache.disk.smart_size.enabled", false);',
                     'user_pref("browser.cache.disk.capacity", 102400);',
+                    'user_pref("media.cache_size", 51200);',
                 ])
 
             if gpu_accel == "enabled":
@@ -3641,23 +3867,61 @@ class ProcessManager:
             if close_session:
                 session.close()
 
-    def clear_kiosk_cache(self, service_id: int, session=None) -> int:
-        """Purges the kiosk browser cache directory on disk/RAM and returns the freed bytes."""
-        cache_dir = self.get_kiosk_cache_dir(service_id, session=session)
+    def cleanup_kiosk_caches(self, service_id: int, keep_prefix: Optional[str] = None, session=None) -> int:
+        """
+        Reclaim Chromium/Firefox kiosk cache directories across active base paths.
+        When keep_prefix ('cr' or 'ff') is set, only stale sibling engine caches are removed.
+        """
+        from database.models import Service, Storage
+        close_session = False
+        if session is None:
+            session = self.db_session_factory()
+            close_session = True
         freed_bytes = 0
-        if os.path.exists(cache_dir):
-            for root, dirs, files in os.walk(cache_dir):
-                for f in files:
-                    fp = os.path.join(root, f)
-                    try:
-                        freed_bytes += os.path.getsize(fp)
-                    except OSError:
-                        pass
-            try:
-                shutil.rmtree(cache_dir, ignore_errors=True)
-                os.makedirs(cache_dir, exist_ok=True)
-            except Exception as e:
-                self.logger.warning(f"Error purging kiosk cache {cache_dir}: {e}")
+        try:
+            candidate_roots = set()
+            svc = session.get(Service, int(service_id)) if hasattr(session, "get") else session.query(Service).get(int(service_id))
+            if svc:
+                k_cfg = (svc.config or {}).get("kiosk_config", svc.config or {})
+                cache_storage_id = k_cfg.get("cache_storage_id")
+                if cache_storage_id:
+                    st = session.get(Storage, int(cache_storage_id)) if hasattr(session, "get") else session.query(Storage).get(int(cache_storage_id))
+                    if st and st.path:
+                        candidate_roots.add(st.path)
+            def_st = session.query(Storage).filter(Storage.type == "cache", Storage.is_default == True).first()
+            if def_st and def_st.path:
+                candidate_roots.add(def_st.path)
+            candidate_roots.add("/dev/shm/ffmpeg-gui-cache" if os.path.exists("/dev/shm") else os.path.abspath("data/cache"))
+
+            for root_dir in candidate_roots:
+                for prefix in ("cr", "ff"):
+                    if keep_prefix and prefix == keep_prefix:
+                        continue
+                    target = os.path.join(root_dir, f"{prefix}_{int(service_id)}")
+                    if os.path.exists(target):
+                        for r, _dirs, files in os.walk(target):
+                            for fn in files:
+                                try:
+                                    freed_bytes += os.path.getsize(os.path.join(r, fn))
+                                except OSError:
+                                    pass
+                        try:
+                            shutil.rmtree(target, ignore_errors=True)
+                        except Exception as e:
+                            self.logger.warning(f"Error purging kiosk cache {target}: {e}")
+        finally:
+            if close_session:
+                session.close()
+        return freed_bytes
+
+    def clear_kiosk_cache(self, service_id: int, session=None) -> int:
+        """Purges all kiosk browser cache directories (cr_<id> & ff_<id>) and returns freed bytes."""
+        active_cache_dir = self.get_kiosk_cache_dir(service_id, session=session)
+        freed_bytes = self.cleanup_kiosk_caches(service_id, keep_prefix=None, session=session)
+        try:
+            os.makedirs(active_cache_dir, exist_ok=True)
+        except OSError:
+            pass
         return freed_bytes
 
     async def _spawn_x11vnc(
@@ -3998,6 +4262,10 @@ class ProcessManager:
                 "alarm_since": None,
                 "tripped_sensors": [],
                 "active_backup_id": None,
+                "active_input_slot": "primary",
+                "switch_reason": "normal",
+                "last_switch_at": None,
+                "manual_primary_ack": False,
             }
         return self.signal_watchdog_states[process_id]
 
@@ -4014,8 +4282,131 @@ class ProcessManager:
                 "alarm_since": None,
                 "tripped_sensors": [],
                 "active_backup_id": None,
+                "active_input_slot": "primary",
+                "switch_reason": "normal",
+                "last_switch_at": None,
+                "manual_primary_ack": False,
             }
         return dict(st)
+
+    def get_signal_watchdog_state_json(self, process_id: int) -> Dict[str, Any]:
+        """Return a JSON-safe snapshot of live signal watchdog state with ISO UTC timestamps."""
+        st = self.get_signal_watchdog_state(process_id)
+        for key in ("black_since", "recovering_since", "alarm_since", "last_switch_at"):
+            val = st.get(key)
+            if isinstance(val, datetime):
+                st[key] = format_utc_iso(val)
+        return st
+
+    async def switch_service_input(
+        self,
+        process_id: int,
+        target: str,
+        reason: str = "manual_override",
+        confirm_while_alarm: bool = False,
+        db_session=None,
+    ) -> Dict[str, Any]:
+        """
+        Atomically switch active FFmpeg input slot ('primary' | 'fallback') via ZMQ IPC.
+        State is mutated ONLY after FFmpeg confirms ZMQ command success.
+        """
+        if target not in ("primary", "fallback"):
+            raise ValueError(f"Invalid switch target '{target}'")
+
+        is_running = (process_id in self.processes) or (process_id in self.reattached_pids)
+        if not is_running:
+            raise RuntimeError(f"Service #{process_id} is not running")
+
+        def _load_service(sess):
+            from database.models import Service
+            svc_obj = sess.query(Service).get(process_id)
+            if not svc_obj:
+                raise ValueError(f"Service #{process_id} not found")
+            if getattr(svc_obj, "service_type", None) not in (None, "", "ffmpeg_stream"):
+                raise ValueError("Live input switching is only supported for ffmpeg_stream services")
+            cfg = copy.deepcopy(getattr(svc_obj, "config", None) or {})
+            if getattr(svc_obj, "input_config", None) and "input_config" not in cfg:
+                cfg["input_config"] = svc_obj.input_config
+            if getattr(svc_obj, "output_config", None) and "output_config" not in cfg:
+                cfg["output_config"] = svc_obj.output_config
+            return svc_obj, cfg
+
+        if db_session is not None:
+            svc_obj, cfg = _load_service(db_session)
+        else:
+            with self.db_session_factory() as temp_sess:
+                svc_obj, cfg = _load_service(temp_sess)
+
+        try:
+            from core.zmq_fallback import compute_effective_av_flags, is_zmq_fallback_enabled
+            from core.zmq_controller import ZmqFilterController
+        except ImportError:
+            from backend.core.zmq_fallback import compute_effective_av_flags, is_zmq_fallback_enabled
+            from backend.core.zmq_controller import ZmqFilterController
+
+        if not is_zmq_fallback_enabled(cfg):
+            raise ValueError("Service does not have seamless ZMQ input fallback active")
+
+        has_video, has_audio = compute_effective_av_flags(
+            cfg.get("input_config") or {},
+            cfg.get("output_config") or {},
+        )
+        st = self._get_or_init_signal_state(process_id)
+        in_alarm = st.get("state") in ("alarm", "recovering") or bool(st.get("tripped_sensors"))
+
+        if reason == "manual_override" and target == "primary" and in_alarm and not confirm_while_alarm:
+            raise ConfirmSwitchRequiredError(st.get("tripped_sensors") or [])
+
+        res = await asyncio.to_thread(
+            ZmqFilterController.switch_input,
+            process_id,
+            target,
+            has_video,
+            has_audio,
+        )
+
+        st["active_input_slot"] = target
+        st["last_switch_at"] = datetime.utcnow()
+        if reason == "manual_override":
+            if target == "fallback":
+                st["switch_reason"] = "manual_override"
+                st["manual_primary_ack"] = False
+            else:
+                st["switch_reason"] = "normal"
+                st["manual_primary_ack"] = bool(in_alarm)
+        elif reason == "watchdog_alarm":
+            st["switch_reason"] = "watchdog_alarm"
+            st["manual_primary_ack"] = False
+        else:
+            st["switch_reason"] = "normal"
+            st["manual_primary_ack"] = False
+
+        return {
+            "status": "switched",
+            "service_id": process_id,
+            "active_input_slot": st["active_input_slot"],
+            "switch_reason": st["switch_reason"],
+            "latency_ms": res.get("latency_ms"),
+            "signal_watchdog_state": self.get_signal_watchdog_state_json(process_id),
+        }
+
+    def get_watchdog_telemetry(self, process_id: int) -> Dict[str, Any]:
+        """Return persistent-across-restarts watchdog counters, flapping flag, and last trip metadata."""
+        return self.watchdog_telemetry.get_snapshot(process_id)
+
+    def reset_watchdog_telemetry(self, process_id: int) -> Dict[str, Any]:
+        """Clear accumulated watchdog session counters and flapping history for a service."""
+        return self.watchdog_telemetry.reset(process_id)
+
+    def _trigger_signal_self_restart(self, process_id: int, proc: Optional[asyncio.subprocess.Process]) -> None:
+        self.logger.warning(f"Signal Watchdog triggering self-restart for service {process_id}")
+        if hasattr(self, "restart_process"):
+            asyncio.create_task(self.restart_process(process_id))
+        elif proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
 
     async def _release_failover_lease_if_active(self, process_id: int):
         st = self.signal_watchdog_states.get(process_id)
@@ -4113,36 +4504,102 @@ class ProcessManager:
                 NotificationManager().notify_signal_alarm(
                     process_id, media_proc.name, tripped, reaction_mode, backup_name
                 )
+                self._log_watchdog_audit(
+                    "SIGNAL_ALARM",
+                    process_id,
+                    media_proc.name,
+                    f"Sensors tripped: {', '.join(tripped)}; reaction: {reaction_mode}",
+                )
 
                 if reaction_mode == "restart_self":
-                    self.logger.warning(f"Signal Watchdog triggering self-restart for service {process_id}")
-                    if hasattr(self, "restart_process"):
-                        asyncio.create_task(self.restart_process(process_id))
-                    elif proc is not None:
-                        try:
-                            proc.terminate()
-                        except Exception:
-                            pass
-                elif reaction_mode == "activate_backup" and backup_id and int(backup_id) != int(process_id):
-                    is_on_failover_lease = False
-                    with self.dependency_manager.state_lock:
-                        leases = self.dependency_manager.active_leases.get(process_id, set())
-                        is_pinned = process_id in self.dependency_manager.pinned_services
-                        if any(str(l).startswith("failover:") for l in leases) and not is_pinned:
-                            is_on_failover_lease = True
-                    if is_on_failover_lease:
-                        self.logger.warning(
-                            f"Signal Watchdog 1-hop anti-cascade: suppressing backup {backup_id} for {process_id}"
+                    allowed, wait_sec = self.watchdog_telemetry.can_trigger_signal_restart(process_id)
+                    if allowed:
+                        self.watchdog_telemetry.record_signal_trip(
+                            process_id, tripped, reaction_mode, restarted=True
                         )
+                        self._trigger_signal_self_restart(process_id, proc)
                     else:
-                        await self.acquire_lease(
-                            int(backup_id),
-                            consumer_type="failover",
-                            consumer_id=process_id,
-                            allow_auto_start=True,
-                            lease_holder=f"failover:{process_id}",
+                        self.watchdog_telemetry.record_signal_trip(
+                            process_id, tripped, "restart_cooldown", restarted=False
                         )
-                        st["active_backup_id"] = int(backup_id)
+                        self.logger.warning(
+                            f"Signal Watchdog self-restart for service {process_id} suppressed for {wait_sec}s (progressive backoff)."
+                        )
+                else:
+                    self.watchdog_telemetry.record_signal_trip(
+                        process_id, tripped, reaction_mode, restarted=False
+                    )
+                    if reaction_mode == "activate_backup" and backup_id and int(backup_id) != int(process_id):
+                        is_on_failover_lease = False
+                        with self.dependency_manager.state_lock:
+                            leases = self.dependency_manager.active_leases.get(process_id, set())
+                            is_pinned = process_id in self.dependency_manager.pinned_services
+                            if any(str(l).startswith("failover:") for l in leases) and not is_pinned:
+                                is_on_failover_lease = True
+                        if is_on_failover_lease:
+                            self.logger.warning(
+                                f"Signal Watchdog 1-hop anti-cascade: suppressing backup {backup_id} for {process_id}"
+                            )
+                        else:
+                            await self.acquire_lease(
+                                int(backup_id),
+                                consumer_type="failover",
+                                consumer_id=process_id,
+                                allow_auto_start=True,
+                                lease_holder=f"failover:{process_id}",
+                            )
+                            st["active_backup_id"] = int(backup_id)
+                    elif (
+                        reaction_mode == "switch_to_fallback"
+                        and not st.get("manual_primary_ack")
+                        and st.get("active_input_slot", "primary") == "primary"
+                        and st.get("switch_reason", "normal") == "normal"
+                    ):
+                        try:
+                            from core.zmq_fallback import is_zmq_fallback_enabled
+                        except ImportError:
+                            from backend.core.zmq_fallback import is_zmq_fallback_enabled
+                        if is_zmq_fallback_enabled(cfg):
+                            try:
+                                await self.switch_service_input(
+                                    process_id,
+                                    "fallback",
+                                    reason="watchdog_alarm",
+                                    db_session=session,
+                                )
+                                try:
+                                    session.add(ServiceLog(
+                                        service_id=process_id,
+                                        level="INFO",
+                                        message=f"Signal Watchdog switched service {media_proc.name} to FALLBACK via ZMQ",
+                                    ))
+                                    session.commit()
+                                except Exception:
+                                    pass
+                                self._log_watchdog_audit(
+                                    "FALLBACK_SWITCH",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Signal Watchdog switched input to FALLBACK via ZMQ ({', '.join(tripped)})",
+                                )
+                            except Exception as sw_err:
+                                self.logger.error(f"ZMQ auto-failover failed for service {process_id}: {sw_err}")
+                                try:
+                                    session.add(ServiceLog(
+                                        service_id=process_id,
+                                        level="ERROR",
+                                        message=f"ZMQ auto-failover failed for service {media_proc.name}: {sw_err}",
+                                    ))
+                                    session.commit()
+                                except Exception:
+                                    pass
+            elif reaction_mode == "restart_self":
+                allowed, _ = self.watchdog_telemetry.can_trigger_signal_restart(process_id)
+                if allowed:
+                    self.watchdog_telemetry.record_signal_restart_only(
+                        process_id, tripped, reaction_mode
+                    )
+                    self._trigger_signal_self_restart(process_id, proc)
         else:
             if prev_state == "alarm":
                 st["state"] = "recovering"
@@ -4154,7 +4611,39 @@ class ProcessManager:
                     st["state"] = "normal"
                     st["recovering_since"] = None
                     st["alarm_since"] = None
+                    st["manual_primary_ack"] = False
+                    self.watchdog_telemetry.mark_signal_healthy(process_id)
                     await self._release_failover_lease_if_active(process_id)
+                    if reaction_mode == "switch_to_fallback" and st.get("active_input_slot") == "fallback":
+                        if st.get("switch_reason") == "watchdog_alarm":
+                            try:
+                                await self.switch_service_input(
+                                    process_id,
+                                    "primary",
+                                    reason="normal",
+                                    db_session=session,
+                                )
+                                try:
+                                    session.add(ServiceLog(
+                                        service_id=process_id,
+                                        level="INFO",
+                                        message=f"Signal Watchdog failback returned service {media_proc.name} to PRIMARY via ZMQ",
+                                    ))
+                                    session.commit()
+                                except Exception:
+                                    pass
+                                self._log_watchdog_audit(
+                                    "FALLBACK_RECOVERY",
+                                    process_id,
+                                    media_proc.name,
+                                    "Signal Watchdog failback returned input to PRIMARY via ZMQ",
+                                )
+                            except Exception as fb_err:
+                                self.logger.error(f"ZMQ auto-failback failed for service {process_id}: {fb_err}")
+                        elif st.get("switch_reason") == "manual_override":
+                            self.logger.info(
+                                f"Signal Watchdog recovered for service {process_id}, keeping FALLBACK because manual_override is active."
+                            )
                     try:
                         session.add(ServiceLog(
                             service_id=process_id,
@@ -4167,6 +4656,16 @@ class ProcessManager:
                     NotificationManager().notify_signal_recovery(
                         process_id, media_proc.name, reaction_mode, backup_name
                     )
+                    self._log_watchdog_audit(
+                        "SIGNAL_RECOVERY",
+                        process_id,
+                        media_proc.name,
+                        f"Signal Watchdog recovered (reaction: {reaction_mode})",
+                    )
+            elif prev_state == "normal":
+                st["manual_primary_ack"] = False
+                if start_time and (now - start_time).total_seconds() >= SIGNAL_HEALTHY_RESET_SECONDS:
+                    self.watchdog_telemetry.mark_signal_healthy(process_id)
 
     def _handle_log_msg(self, process_id: int, msg: str, status_re):
         lower_msg = msg.lower()
@@ -4176,12 +4675,7 @@ class ProcessManager:
             level = "INFO"
         
         # Append to in-memory deque
-        if process_id in self.log_buffers:
-            self.log_buffers[process_id].append({
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "level": level,
-                "message": msg
-            })
+        self._append_log_entry(process_id, level, msg)
         
         # Update real-time stats if it's a status line
         if status_re:
@@ -4227,14 +4721,7 @@ class ProcessManager:
         else:
             level = "INFO"
 
-        if key not in self.sidecar_log_buffers:
-            self.sidecar_log_buffers[key] = collections.deque(maxlen=100)
-
-        self.sidecar_log_buffers[key].append({
-            "timestamp": datetime.utcnow().isoformat() + "Z",
-            "level": level,
-            "message": msg
-        })
+        self._append_sidecar_log_entry(key, level, msg)
         self.logger.debug(f"[{process_id}:{sidecar_name}] {msg}")
 
     def _get_max_log_file_bytes(self) -> int:
@@ -4759,7 +5246,23 @@ class ProcessManager:
                                 elapsed = (datetime.utcnow() - start_time).total_seconds()
                                 if elapsed > 60:
                                     recovery_notified = True
+                                    try:
+                                        from core.notification_manager import NotificationManager
+                                        nm_rec = NotificationManager()
+                                        had_prior_failure = (
+                                            self.restart_counts.get(process_id, 0) > 0
+                                            or str(process_id) in nm_rec._failed_services
+                                        )
+                                    except Exception:
+                                        had_prior_failure = self.restart_counts.get(process_id, 0) > 0
                                     self.notify_service_recovery(process_id, media_proc.name)
+                                    if had_prior_failure:
+                                        self._log_watchdog_audit(
+                                            "WATCHDOG_RECOVERY",
+                                            process_id,
+                                            media_proc.name,
+                                            f"Service stabilized for {int(elapsed)}s after prior failure/restart",
+                                        )
 
                             # Check for initial activity (e.g. frame > 0 or out_time_us > 0 at least once)
                             if (frame is not None and frame > 0) or (out_time_us is not None and out_time_us > 0):
@@ -4962,6 +5465,13 @@ class ProcessManager:
                 self.logger.info(f"Watchdog for process {process_id} (PID {pid}) exiting cleanly without DB update (replaced or stopped).")
                 return
 
+            seg_watcher = self.segment_watchers.pop(process_id, None)
+            if seg_watcher:
+                try:
+                    await seg_watcher.stop_and_finalize()
+                except Exception as sw_err:
+                    self.logger.warning(f"Watchdog failed finalizing segment watcher for service {process_id}: {sw_err}")
+
             was_unexpected = True
 
             try:
@@ -5066,23 +5576,51 @@ class ProcessManager:
                             resource_lock_manager.release_lock("service", process_id)
 
                         session.commit()
+                        if circuit_breaker_tripped:
+                            cb_leases = self.active_remote_leases.pop(process_id, [])
+                            if cb_leases:
+                                await self._release_remote_lease_targets(session, process_id, cb_leases)
 
                         # Handle notification hook for unexpected exit
                         if was_unexpected:
                             current_restarts = self.restart_counts.get(process_id, 0)
                             if circuit_breaker_tripped:
                                 self.notify_service_crash(process_id, media_proc.name, exit_code=exit_code, is_initial_crash=True)
+                                self._log_watchdog_audit(
+                                    "SERVICE_CRASH",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Unexpected exit (code={exit_code}); circuit breaker tripped after rapid crashes",
+                                )
                             elif not watchdog_enabled or watchdog_retries == 0:
                                 # No watchdog: notify single crash immediately
                                 self.notify_service_crash(process_id, media_proc.name, exit_code=exit_code, is_initial_crash=True)
+                                self._log_watchdog_audit(
+                                    "SERVICE_CRASH",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Unexpected exit (code={exit_code}); auto-restart disabled",
+                                )
                             elif watchdog_retries == -1:
                                 # Infinite retries: notify on initial crash (attempt 0), silence intermediate retries
                                 is_initial = (current_restarts == 0)
                                 self.notify_service_crash(process_id, media_proc.name, exit_code=exit_code, is_initial_crash=is_initial)
+                                if is_initial:
+                                    self._log_watchdog_audit(
+                                        "SERVICE_CRASH",
+                                        process_id,
+                                        media_proc.name,
+                                        f"Unexpected exit (code={exit_code}); initial crash",
+                                    )
                             else:
-                                # Finite retries (N > 0): mute intermediate retries.
-                                # Notification is sent ONLY when max retries is reached below.
-                                pass
+                                # Finite retries (N > 0): record initial crash in audit without spamming intermediate attempts
+                                if current_restarts == 0:
+                                    self._log_watchdog_audit(
+                                        "SERVICE_CRASH",
+                                        process_id,
+                                        media_proc.name,
+                                        f"Unexpected exit (code={exit_code}); starting watchdog retries (max={watchdog_retries})",
+                                    )
 
                         # Handle automatic restart if enabled and unexpected
                         if was_unexpected and watchdog_enabled and not circuit_breaker_tripped:
@@ -5091,6 +5629,7 @@ class ProcessManager:
                             if retries == -1 or current_restarts < retries:
                                 self.restart_counts[process_id] = current_restarts + 1
                                 media_proc.restart_count = self.restart_counts[process_id]
+                                self.watchdog_telemetry.record_process_restart(process_id)
 
                                 base_delay = 5
                                 max_cap = self.get_watchdog_max_backoff()
@@ -5099,6 +5638,13 @@ class ProcessManager:
                                 backoff_delay = min(max_cap, base_delay * (2 ** max(0, self.restart_counts[process_id] - 1))) + jitter
 
                                 self.logger.info(f"Watchdog: unexpectedly exited. Scheduling restart attempt {self.restart_counts[process_id]}/{retries if retries != -1 else 'inf'} in {backoff_delay}s...")
+                                attempt_label = f"{self.restart_counts[process_id]}/{retries if retries != -1 else 'inf'}"
+                                self._log_watchdog_audit(
+                                    "WATCHDOG_RESTART",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Attempt {attempt_label} scheduled in {backoff_delay}s (exit_code={exit_code})",
+                                )
                                 restart_log = ServiceLog(
                                     service_id=process_id,
                                     level='WARNING',
@@ -5134,8 +5680,17 @@ class ProcessManager:
                                 from core.resource_lock_manager import resource_lock_manager
                                 resource_lock_manager.release_lock("service", process_id)
                                 session.commit()
+                                exh_leases = self.active_remote_leases.pop(process_id, [])
+                                if exh_leases:
+                                    await self._release_remote_lease_targets(session, process_id, exh_leases)
                                 # Notify finite retry exhaustion (1 single email when max retries reached!)
                                 self.notify_service_exhausted(process_id, media_proc.name, retries=retries)
+                                self._log_watchdog_audit(
+                                    "WATCHDOG_EXHAUSTED",
+                                    process_id,
+                                    media_proc.name,
+                                    f"Service stopped after exhausting all {retries} watchdog retry attempts",
+                                )
             except Exception as db_err:
                 self.logger.error(f"Watchdog cleanup database error for service {process_id}: {db_err}")
 
@@ -5151,7 +5706,41 @@ class ProcessManager:
                 del self.processes[process_id]
             self.mediamtx_stats_cache.pop(process_id, None)
 
+    def _build_segment_watcher(self, process_id: int, media_proc: Any, cfg: Optional[dict] = None):
+        """Construct a ServiceSegmentWatcher if process outputs to a local file/Media Storage."""
+        raw_cfg = cfg if cfg is not None else (getattr(media_proc, "config", None) or {})
+        val_input = copy.deepcopy(raw_cfg.get("input_config") or getattr(media_proc, "input_config", None) or {})
+        val_output = copy.deepcopy(raw_cfg.get("output_config") or getattr(media_proc, "output_config", None) or {})
+        val_filter = copy.deepcopy(raw_cfg.get("filter_config") or getattr(media_proc, "filter_config", None) or {})
+        val_codec = raw_cfg.get("codec_config") or getattr(media_proc, "codec_config", None) or {}
+        if val_output.get("type") != "file":
+            return None
+
+        self._resolve_config_paths(val_input, val_output, val_filter)
+        from core.authz import is_video_stream_enabled
+        from core.media_recording import (
+            ServiceSegmentWatcher,
+            build_service_segment_pattern,
+            get_segment_list_path,
+        )
+
+        eff_has_video = is_video_stream_enabled(val_input, val_codec)
+        _pat, out_dir, prefix, spec = build_service_segment_pattern(
+            val_output,
+            has_video=eff_has_video,
+        )
+        return ServiceSegmentWatcher(
+            service_id=process_id,
+            db_session_factory=self.db_session_factory,
+            out_dir=out_dir,
+            prefix=prefix,
+            ext=spec["ext"],
+            segment_list_path=get_segment_list_path(process_id),
+            max_segments=int(val_output.get("max_segments") or 0),
+        )
+
     def reattach_process(self, process_id: int, pid: int) -> List[int]:
+        reattach_segment_watcher = None
         with self.db_session_factory() as session:
             from database.models import Service
             media_proc = session.get(Service, process_id) if hasattr(session, "get") else session.query(Service).get(process_id)
@@ -5162,10 +5751,29 @@ class ProcessManager:
             log_path = self.get_process_log_path(process_id, media_proc.log_storage_id, session=session)
             out_cfg = (media_proc.config or {}).get("output_config") or media_proc.output_config
             proc_name = media_proc.name
+            if svc_type not in ("mediamtx_hub", "icecast_server", "pipewire_hub", "desktop", "kiosk_browser"):
+                try:
+                    reattach_segment_watcher = self._build_segment_watcher(process_id, media_proc)
+                except Exception as sw_err:
+                    self.logger.warning(f"Failed building segment watcher for reattached service {process_id}: {sw_err}")
 
         self.processes[process_id] = None
         self.reattached_pids[process_id] = pid
         self.watchdog_tasks[process_id] = asyncio.create_task(self._watchdog(process_id, pid=pid))
+
+        if reattach_segment_watcher is not None:
+            proc_create_time: Optional[float] = None
+            try:
+                proc_create_time = psutil.Process(pid).create_time()
+            except Exception:
+                pass
+            old_watcher = self.segment_watchers.pop(process_id, None)
+            if old_watcher:
+                old_watcher._running = False
+            reattach_segment_watcher.attach_existing(started_at_ts=proc_create_time)
+            reattach_segment_watcher.start()
+            self.segment_watchers[process_id] = reattach_segment_watcher
+            self.logger.info(f"Re-attached ServiceSegmentWatcher for service {process_id} (PID {pid}).")
 
         # Discover and register auxiliary processes (e.g. x11vnc, browser for desktop, or ptp4l/phc2sys for pipewire)
         if svc_type == "desktop":
@@ -5191,7 +5799,7 @@ class ProcessManager:
             self.auxiliary_pids[process_id] = []
 
         if svc_type in ("mediamtx_hub", "icecast_server", "desktop", "pipewire_hub"):
-            self.log_buffers[process_id] = collections.deque(maxlen=100)
+            self._init_log_buffer(process_id, reset=True)
             asyncio.create_task(self._file_log_tailer(process_id, log_path, pid=pid))
 
         if svc_type == "pipewire_hub":

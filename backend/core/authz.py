@@ -146,6 +146,24 @@ def redact_settings_dict(settings_dict: Dict[str, Any], settings_level: str) -> 
     return redacted
 
 
+def sanitize_audit_entry_dict(
+    entry_dict: Dict[str, Any],
+    ctx: "AuthzContext",
+    effective_level: str = "monitor",
+) -> Dict[str, Any]:
+    """Strip IP addresses and mask URL secrets on audit rows for scoped operators."""
+    if ctx.is_owner or ctx.has_domain("settings", "monitor"):
+        return entry_dict
+    sanitized = copy.copy(entry_dict)
+    sanitized["ip_address"] = None
+    if not has_min_level(effective_level, "manage"):
+        if sanitized.get("changes"):
+            sanitized["changes"] = _redact_url_or_string(str(sanitized["changes"]))
+        if sanitized.get("details"):
+            sanitized["details"] = _redact_url_or_string(str(sanitized["details"]))
+    return sanitized
+
+
 def _extract_kiosk_desktop_id(svc: Service) -> Optional[int]:
     if getattr(svc, "service_type", None) != "kiosk_browser":
         return None
@@ -188,6 +206,11 @@ class AuthzContext:
         self.channel = channel
         self.username = username
         self.scopes = scopes or {}
+
+    @property
+    def is_local_owner(self) -> bool:
+        """True only for direct local owner sessions (never over the CloudHub tunnel)."""
+        return bool(self.is_owner and (self.channel or "").lower() != "cloudhub")
 
     @classmethod
     def owner(cls, username: str = "admin", channel: str = "local_gui") -> "AuthzContext":
@@ -409,9 +432,34 @@ class AuthzContext:
                 return True
         return False
 
+    def can_access_audit_logs(self, db: Session) -> bool:
+        """Return whether caller can view at least one permitted slice of audit logs."""
+        if self.is_owner:
+            return True
+        if (
+            self.has_domain("settings", "monitor")
+            or self.has_domain("media", "monitor")
+            or self.has_domain("forge", "monitor")
+        ):
+            return True
+        return self.has_any_process_level(db, "monitor")
+
+    def permitted_audit_scope(self, db: Session) -> Dict[str, Any]:
+        """Resolve row-level audit scoping permissions for services, tasks, and domains."""
+        unrestricted = bool(self.is_owner or self.has_domain("settings", "monitor"))
+        return {
+            "unrestricted": unrestricted,
+            "service_levels": {} if unrestricted else self.resolve_all_service_levels(db),
+            "task_levels": {} if unrestricted else self.resolve_all_task_levels(db),
+            "media_level": "admin" if unrestricted else self.domain_level("media"),
+            "forge_level": "admin" if unrestricted else self.domain_level("forge"),
+            "settings_level": "admin" if unrestricted else self.domain_level("settings"),
+        }
+
     def to_summary_dict(self, db: Session) -> Dict[str, Any]:
         return {
             "is_owner": self.is_owner,
+            "is_local_owner": self.is_local_owner,
             "channel": self.channel,
             "username": self.username,
             "scopes": self.scopes,
@@ -425,7 +473,7 @@ class AuthzContext:
 # =========================================================================
 
 _SERVICE_ACTION_OPERATE_RE = re.compile(
-    r"^/(?:api/)?(?:processes|services)/(\d+)/(?:start|stop|restart|reload|kiosk/clear-cache|pipewire/matrix/reconcile)$"
+    r"^/(?:api/)?(?:processes|services)/(\d+)/(?:start|stop|restart|reload|watchdog-reset|switch-input|notification-mute|kiosk/clear-cache|pipewire/matrix/reconcile)$"
 )
 _SERVICE_LIFECYCLE_ADMIN_RE = re.compile(
     r"^/(?:api/)?(?:processes|services)/(\d+)/(?:clone|export)$"
@@ -463,10 +511,13 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
     Evaluate global route authorization policy.
     Returns None if allowed, or an error string (triggering HTTP 403) if denied.
     """
+    path = request.url.path
+    if path in ("/api/system/daemon-logs", "/api/system/daemon-logs/download"):
+        return None if ctx.is_local_owner else "Local owner session required to access raw daemon logs"
+
     if ctx.is_owner:
         return None
 
-    path = request.url.path
     method = request.method.upper()
 
     # 1. Bootstrap & SPA UI Shell reads
@@ -491,14 +542,23 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
         return None if ctx.has_domain("settings", "admin") else "Settings 'admin' permission required"
     if path == "/settings/restart" or path.startswith("/api/backup/") or path.startswith("/api/settings/security/") or path.startswith("/api/settings/cloudhub/"):
         return None if ctx.has_domain("settings", "admin") else "Settings 'admin' permission required"
+    if path == "/api/peers/remote-nodes" and method == "GET":
+        if (
+            ctx.has_domain("settings", "monitor")
+            or ctx.has_domain("dashboard", "monitor")
+            or ctx.has_any_process_level(db, "monitor")
+        ):
+            return None
+        return "Dashboard, Settings, or Process 'monitor' permission required"
     if path.startswith("/api/peers/"):
         req_lvl = "monitor" if method == "GET" else "admin"
         return None if ctx.has_domain("settings", req_lvl) else f"Settings '{req_lvl}' permission required"
     if path in ("/notifications/test", "/api/notifications/test", "/settings/logo", "/api/settings/logo", "/settings/lcd/probe"):
         return None if ctx.has_domain("settings", "manage") else "Settings 'manage' permission required"
-    if path in ("/api/audit-logs", "/api/audit-logs/download"):
-        req_lvl = "manage" if path.endswith("/download") else "monitor"
-        return None if ctx.has_domain("settings", req_lvl) else f"Settings '{req_lvl}' permission required"
+    if path == "/api/audit-logs":
+        return None if ctx.can_access_audit_logs(db) else "Monitor permission required for audit logs"
+    if path == "/api/audit-logs/download":
+        return None if ctx.has_domain("settings", "manage") else "Settings 'manage' permission required"
     if path.startswith("/api/system/") or path.startswith("/settings/storages") or path.startswith("/api/settings/storages") or path.startswith("/api/settings/ssl/") or path.startswith("/api/settings/software"):
         req_lvl = "monitor" if method == "GET" else "manage"
         return None if ctx.has_domain("settings", req_lvl) else f"Settings '{req_lvl}' permission required"
@@ -533,6 +593,26 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
         ):
             return None if ctx.has_domain("forge", "manage") else "Forge 'manage' permission required"
         return None if ctx.has_domain("forge", "admin") else "Forge 'admin' permission required"
+
+    # 5b. Media Manager
+    if path == "/api/media" or path.startswith("/api/media/"):
+        if re.match(r"^/api/media/assets/\d+/(?:summary|thumb)$", path) and method == "GET":
+            if ctx.has_domain("media", "monitor") or ctx.has_any_process_level(db, "monitor"):
+                return None
+            return "Media 'monitor' or referencing process 'monitor' permission required"
+        if path.startswith("/api/media/uploads"):
+            return None if ctx.has_domain("media", "operate") else "Media 'operate' permission required"
+        if path == "/api/media/folders" and method == "POST":
+            return None if ctx.has_domain("media", "operate") else "Media 'operate' permission required"
+        if path == "/api/media/rescan" and method == "POST":
+            return None if ctx.has_domain("media", "manage") else "Media 'manage' permission required"
+        if method == "PATCH":
+            return None if ctx.has_domain("media", "manage") else "Media 'manage' permission required"
+        if method == "DELETE" or path == "/api/media/assets/purge-missing":
+            return None if ctx.has_domain("media", "admin") else "Media 'admin' permission required"
+        if method == "GET":
+            return None if ctx.has_domain("media", "monitor") else "Media 'monitor' permission required"
+        return None if ctx.has_domain("media", "admin") else "Media 'admin' permission required"
 
     # 6. Services / Processes
     if path in ("/processes", "/api/services") and method == "GET":
@@ -590,6 +670,8 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
     # 7. Scheduled Tasks
     if path == "/tasks" and method == "GET":
         return None  # Filtered & redacted inside route handler
+    if path == "/tasks/cron-preview" and method == "GET":
+        return None if ctx.has_any_process_level(db, "monitor") else "Task 'monitor' permission required"
     if path == "/tasks/preview-cmd" and method == "POST":
         return None if ctx.can_manage_any_task() else "Task 'manage' permission required"
     if path in ("/tasks", "/tasks/export", "/tasks/import"):

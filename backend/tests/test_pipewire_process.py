@@ -1287,6 +1287,222 @@ class TestPipeWireProcess(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args[1], "enp6s0")
             self.assertTrue(kwargs.get("is_restart", False))
 
+    @patch("shutil.which", return_value="/usr/bin/ffmpeg")
+    @patch("asyncio.create_subprocess_exec")
+    async def test_ffmpeg_service_pipewire_fallback_injects_runtime_env(self, mock_exec, mock_which):
+        """Starting ALSA service with active ZMQ PipeWire fallback injects PULSE_SERVER/PIPEWIRE_RUNTIME_DIR (explicit & single-hub)."""
+        mock_exec.return_value = self._create_mock_proc(pid=6161)
+
+        with self.Session() as session:
+            hub = Service(
+                id=510,
+                name="PW Hub 510",
+                service_type="pipewire_hub",
+                status="running",
+                config={"pipewire_config": {"sample_rate": 48000}}
+            )
+            svc_explicit = Service(
+                id=511,
+                name="ALSA + PW Fallback Explicit",
+                service_type="ffmpeg_stream",
+                status="stopped",
+                config={
+                    "input_config": {
+                        "has_video": False,
+                        "has_audio": True,
+                        "input1": {"type": "alsa", "device": "hw:0,0,0"},
+                    },
+                    "signal_watchdog": {
+                        "enabled": True,
+                        "silence_enabled": True,
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "has_video": False,
+                        "has_audio": True,
+                        "input1": {
+                            "type": "pipewire",
+                            "provider_service_id": 510,
+                            "sink_id": "master_bus",
+                        },
+                    },
+                    "codec_config": {"acodec": "libmp3lame", "vcodec": "none"},
+                    "output_config": {"type": "alsa", "device": "hw:1,0"},
+                },
+                allow_auto_stop_deps=False,
+            )
+            svc_single_hub = Service(
+                id=512,
+                name="ALSA + PW Fallback Implicit",
+                service_type="ffmpeg_stream",
+                status="stopped",
+                config={
+                    "input_config": {
+                        "has_video": False,
+                        "has_audio": True,
+                        "input1": {"type": "alsa", "device": "hw:0,1,0"},
+                    },
+                    "signal_watchdog": {
+                        "enabled": True,
+                        "silence_enabled": True,
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "has_video": False,
+                        "has_audio": True,
+                        "input1": {
+                            "type": "pipewire",
+                            "sink_id": "master_bus",
+                        },
+                    },
+                    "codec_config": {"acodec": "libmp3lame", "vcodec": "none"},
+                    "output_config": {"type": "alsa", "device": "hw:1,1"},
+                }
+            )
+            session.add_all([hub, svc_explicit, svc_single_hub])
+            session.commit()
+
+        with patch.object(self.pm, "_watchdog", new_callable=AsyncMock), \
+             patch.object(self.pm, "_log_reader", new_callable=AsyncMock), \
+             patch("core.zmq_controller.probe_ffmpeg_zmq_support", return_value={"zmq": True, "azmq": True, "streamselect": True, "supported": True}):
+
+            await self.pm.start_process(511)
+            env_explicit = mock_exec.call_args[1].get("env", {})
+            self.assertEqual(env_explicit.get("PULSE_SERVER"), "unix:/tmp/ffmpeg-gui/pipewire-510/pulse.sock")
+            self.assertEqual(env_explicit.get("PIPEWIRE_RUNTIME_DIR"), "/tmp/ffmpeg-gui/pipewire-510")
+            self.assertEqual(env_explicit.get("PULSE_RUNTIME_PATH"), "/tmp/ffmpeg-gui/pipewire-510")
+            await self.pm.stop_process(511)
+
+            mock_exec.return_value = self._create_mock_proc(pid=6162)
+            await self.pm.start_process(512)
+            env_implicit = mock_exec.call_args[1].get("env", {})
+            self.assertEqual(env_implicit.get("PULSE_SERVER"), "unix:/tmp/ffmpeg-gui/pipewire-510/pulse.sock")
+            self.assertEqual(env_implicit.get("PIPEWIRE_RUNTIME_DIR"), "/tmp/ffmpeg-gui/pipewire-510")
+            self.assertEqual(env_implicit.get("PULSE_RUNTIME_PATH"), "/tmp/ffmpeg-gui/pipewire-510")
+            await self.pm.stop_process(512)
+
+    @patch("shutil.which", return_value="/usr/bin/ffmpeg")
+    @patch("asyncio.create_subprocess_exec")
+    async def test_ffmpeg_service_ignores_pipewire_fallback_env_when_watchdog_disabled(self, mock_exec, mock_which):
+        """Stale fallback_input pointing to PipeWire must not inject PipeWire env vars when signal_watchdog is disabled."""
+        mock_exec.return_value = self._create_mock_proc(pid=6162)
+
+        with self.Session() as session:
+            hub = Service(
+                id=520,
+                name="PW Hub 520",
+                service_type="pipewire_hub",
+                status="running",
+                config={"pipewire_config": {"sample_rate": 48000}}
+            )
+            svc = Service(
+                id=521,
+                name="ALSA with Paused Watchdog",
+                service_type="ffmpeg_stream",
+                status="stopped",
+                config={
+                    "input_config": {
+                        "has_video": False,
+                        "has_audio": True,
+                        "input1": {"type": "alsa", "device": "hw:0,0,0"},
+                    },
+                    "signal_watchdog": {
+                        "enabled": False,
+                        "silence_enabled": True,
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "has_video": False,
+                        "has_audio": True,
+                        "input1": {
+                            "type": "pipewire",
+                            "provider_service_id": 520,
+                            "sink_id": "master_bus",
+                        },
+                    },
+                    "codec_config": {"acodec": "libmp3lame", "vcodec": "none"},
+                    "output_config": {"type": "alsa", "device": "hw:1,0"},
+                },
+                allow_auto_stop_deps=False,
+            )
+            session.add_all([hub, svc])
+            session.commit()
+
+        clean_os_env = {k: v for k, v in os.environ.items() if k not in ("PULSE_SERVER", "PIPEWIRE_RUNTIME_DIR", "PULSE_RUNTIME_PATH")}
+        with patch.dict(os.environ, clean_os_env, clear=True), \
+             patch.object(self.pm, "_watchdog", new_callable=AsyncMock), \
+             patch.object(self.pm, "_log_reader", new_callable=AsyncMock):
+            await self.pm.start_process(521)
+            env = mock_exec.call_args[1].get("env", {})
+            self.assertNotIn("PULSE_SERVER", env)
+            self.assertNotIn("PIPEWIRE_RUNTIME_DIR", env)
+            self.assertNotIn("PULSE_RUNTIME_PATH", env)
+            await self.pm.stop_process(521)
+
+    async def test_restart_dependent_pipewire_consumers_includes_active_fallback(self):
+        """Restarting a PipeWire Hub cascades to running services using PipeWire inside active ZMQ fallback_input."""
+        with self.Session() as session:
+            hub = Service(
+                id=25,
+                name="PW Hub 25",
+                service_type="pipewire_hub",
+                status="running",
+                config={"pipewire_config": {"virtual_sinks": [{"id": "master_bus"}]}}
+            )
+            svc_active_fb = Service(
+                id=26,
+                name="ALSA + Active PW Fallback",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {"input1": {"type": "alsa", "device": "hw:0,0"}},
+                    "signal_watchdog": {
+                        "enabled": True,
+                        "silence_enabled": True,
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "input1": {"type": "pipewire", "provider_service_id": 25, "sink_id": "master_bus"},
+                    },
+                }
+            )
+            svc_paused_fb = Service(
+                id=27,
+                name="ALSA + Disabled Watchdog PW Fallback",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {"input1": {"type": "alsa", "device": "hw:0,1"}},
+                    "signal_watchdog": {
+                        "enabled": False,
+                        "silence_enabled": True,
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "input1": {"type": "pipewire", "provider_service_id": 25, "sink_id": "master_bus"},
+                    },
+                }
+            )
+            session.add_all([hub, svc_active_fb, svc_paused_fb])
+            session.commit()
+
+        self.pm.reattached_pids[26] = 99926
+        self.pm.reattached_pids[27] = 99927
+
+        sock_path = "/tmp/ffmpeg-gui/pipewire-25/pulse.sock"
+        os.makedirs(os.path.dirname(sock_path), exist_ok=True)
+        with open(sock_path, "w") as f:
+            f.write("")
+        self.cleanup_files.append(sock_path)
+        self.cleanup_dirs.append(os.path.dirname(sock_path))
+
+        with patch("psutil.pid_exists", return_value=True), \
+             patch.object(self.pm, "restart_process", new_callable=AsyncMock) as mock_restart:
+            await self.pm._restart_dependent_pipewire_consumers(25)
+            restarted = [call.args[0] for call in mock_restart.await_args_list]
+            self.assertIn(26, restarted)
+            self.assertNotIn(27, restarted)
+
 
 if __name__ == "__main__":
     unittest.main()

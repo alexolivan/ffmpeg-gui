@@ -1,5 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { DateTime24hPicker } from '../common/DateTime24hPicker';
+import { CronPreviewHint } from '../common/CronPreviewHint';
 
 interface SchedulingFormSectionProps {
   is_active?: boolean;
@@ -74,8 +76,8 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
       </div>
 
       {/* Trigger Mechanism */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-0.5">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+        <div className="md:col-span-5 space-y-0.5">
           <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block mb-0.5">Trigger Mechanism</label>
           <select
             className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
@@ -90,35 +92,45 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
 
         {/* Cron Expression (Recurring) */}
         {schedule_type === 'recurring' && (
-          <div className="space-y-0.5">
-            <label className="text-[9px] uppercase font-bold text-brand-lime tracking-wider block mb-0.5">Cron Expression</label>
+          <div className="md:col-span-7 space-y-0.5">
+            <label className="text-[9px] uppercase font-bold text-brand-lime tracking-wider block mb-0.5">
+              {t('tasks.cronExpressionLabel', 'Cron Expression')}
+            </label>
             <input 
               type="text" required
-              className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none focus:border-brand-lime transition-all text-brand-lime font-mono"
+              className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs outline-none focus:border-brand-lime transition-all text-brand-lime font-mono"
               placeholder="e.g. */15 * * * *"
               value={schedule_cron}
               onChange={e => onChange({ schedule_cron: e.target.value })}
             />
+            <span className="text-[10px] text-[var(--text-secondary)] block">
+              {t('tasks.cronUtcHint', 'Cron schedules follow server local 24h time (DST-aware).')}
+            </span>
+            <CronPreviewHint cronExpression={schedule_cron} />
           </div>
         )}
 
         {/* One-shot DateTime */}
         {schedule_type === 'one_shot' && (
-          <div className="space-y-0.5">
-            <label className="text-[9px] uppercase font-bold text-brand-orange tracking-wider block mb-0.5">Target Date & Time</label>
-            <input 
-              type="datetime-local" required
-              className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none focus:border-brand-orange transition-all text-white"
+          <div className="md:col-span-7 space-y-0.5">
+            <label className="text-[9px] uppercase font-bold text-brand-orange tracking-wider block mb-0.5">
+              {t('tasks.targetDateLabel', 'Target Date & Time')}
+            </label>
+            <DateTime24hPicker
+              required
+              accent="orange"
+              defaultHour={3}
+              defaultMinute={0}
               value={schedule_datetime}
-              onChange={e => onChange({ schedule_datetime: e.target.value })}
+              onChange={(val) => onChange({ schedule_datetime: val })}
             />
           </div>
         )}
       </div>
 
       {/* Task duration limit */}
-      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5">
-        <div className="space-y-0.5">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-white/5">
+        <div className="md:col-span-5 space-y-0.5">
           <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block mb-0.5">Duration Type</label>
           <select
             className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
@@ -132,7 +144,7 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
         </div>
 
         {duration_type === 'timer' && (
-          <div className="space-y-0.5">
+          <div className="md:col-span-7 space-y-0.5">
             <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block mb-0.5">Duration Limit (Seconds)</label>
             <input
               type="number" min="1"
@@ -144,13 +156,15 @@ export const SchedulingFormSection: React.FC<SchedulingFormSectionProps> = ({
         )}
 
         {duration_type === 'end_time' && (
-          <div className="space-y-0.5">
+          <div className="md:col-span-7 space-y-0.5">
             <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block mb-0.5">Target Stop Datetime</label>
-            <input
-              type="datetime-local" required
-              className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none text-white"
+            <DateTime24hPicker
+              required
+              accent="lime"
+              defaultHour={4}
+              defaultMinute={0}
               value={duration_end_time || ''}
-              onChange={e => onChange({ duration_end_time: e.target.value })}
+              onChange={(val) => onChange({ duration_end_time: val })}
             />
           </div>
         )}

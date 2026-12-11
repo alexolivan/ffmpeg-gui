@@ -174,6 +174,7 @@ class AuditLogger:
         changes: Optional[str] = None,
         details: Optional[str] = None,
         structured_diff: Optional[Dict[str, Any]] = None,
+        relay_to_cloudhub: bool = True,
     ) -> AuditLog:
         """
         Record an immutable audit event:
@@ -226,28 +227,28 @@ class AuditLogger:
             logger.error("Failed to persist audit log to SQLite: %s", db_err)
 
         # 3. Stream to CloudHub reverse tunnel if connected
-        try:
+        if relay_to_cloudhub:
             try:
-                from core.cloud_tunnel_client import cloud_tunnel_client
-            except ImportError:
-                from backend.core.cloud_tunnel_client import cloud_tunnel_client
-            event_payload = {
-
-                "timestamp": iso_ts,
-                "channel": channel,
-                "username": username,
-                "ip_address": ip_str,
-                "action": action.upper(),
-                "target_type": target_type,
-                "target_id": t_id_str,
-                "target_name": t_name_str,
-                "changes": changes_str,
-                "details": details_str,
-                "structured_diff": structured_diff,
-            }
-            cloud_tunnel_client.schedule_audit_event(event_payload)
-        except Exception as relay_err:
-            logger.debug("CloudHub audit relay error: %s", relay_err)
+                try:
+                    from core.cloud_tunnel_client import cloud_tunnel_client
+                except ImportError:
+                    from backend.core.cloud_tunnel_client import cloud_tunnel_client
+                event_payload = {
+                    "timestamp": iso_ts,
+                    "channel": channel,
+                    "username": username,
+                    "ip_address": ip_str,
+                    "action": action.upper(),
+                    "target_type": target_type,
+                    "target_id": t_id_str,
+                    "target_name": t_name_str,
+                    "changes": changes_str,
+                    "details": details_str,
+                    "structured_diff": structured_diff,
+                }
+                cloud_tunnel_client.schedule_audit_event(event_payload)
+            except Exception as relay_err:
+                logger.debug("CloudHub audit relay error: %s", relay_err)
 
         return db_entry
 

@@ -9,7 +9,7 @@ This guide details the installation, dependency setup, and upgrade workflow for 
 - **Operating System**: Linux (Ubuntu 20.04+ or Debian 11+ recommended).
 - **Python**: Version 3.10 or higher (with `venv` support).
 - **Node.js**: Version 18 or higher (with `npm`).
-- **Compiler Tools & Libraries**: `gcc`, `make`, `meson`, `ninja-build`, `pkg-config`, `yasm`/`nasm`, and development headers (`libx264-dev`, `libx265-dev`, `libssl-dev`, `libfdk-aac-dev`, `libmp3lame-dev`, `libvorbis-dev`, `libopus-dev`, `libasound2-dev`, `libpulse-dev`, `libdbus-1-dev`, `libudev-dev`, `libsndfile1-dev`, `libxml2-dev`, `libxslt1-dev`) required to compile custom FFmpeg, PipeWire, and Icecast2 binaries.
+- **Compiler Tools & Libraries**: `gcc`, `make`, `meson`, `ninja-build`, `pkg-config`, `yasm`/`nasm`, and development headers (`libx264-dev`, `libx265-dev`, `libssl-dev`, `libfdk-aac-dev`, `libmp3lame-dev`, `libvorbis-dev`, `libopus-dev`, `libasound2-dev`, `libpulse-dev`, `libdbus-1-dev`, `libudev-dev`, `libsndfile1-dev`, `libxml2-dev`, `libxslt1-dev`, `libzmq3-dev`) required to compile custom FFmpeg (including `libzmq` for live input fallback switching), PipeWire, and Icecast2 binaries.
 - **Audio & System Utilities**: `alsa-utils` (provides `amixer`, required for soundcard mixer controls and AudioScience matrix routing), `libasound2-plugins` (installed automatically by `install.sh --system`), `apulse` (PulseAudio emulation wrapper for ALSA), `ethtool` (NIC hardware timestamping and link capabilities inspection), and `linuxptp` (provides `ptp4l` for PTPv2 IEEE 1588-2008 / AES67 network synchronization and master clock orchestration).
 - **ALSA Loopback Kernel Driver (`snd-aloop`)**: Required for capturing Virtual Desktop and Web Kiosk audio into FFmpeg pipelines without PulseAudio/PipeWire. Automatically loaded and persisted by `install.sh --system`.
 - **Optional System Packages**: Standard `icecast2` package (`sudo apt install icecast2`) can be installed directly from Debian/Ubuntu repositories if source compilation via Forge is not desired.
@@ -107,11 +107,10 @@ If running in user-space or configuring manually:
 > [!TIP]
 > If your system requires running more than 8 concurrent Virtual Desktops with isolated audio, increase `pcm_substreams=16` or `32` in `/etc/modprobe.d/snd-aloop.conf`.
 
-### Sound Card Slot Ordering & Intel VT-d (IOMMU) Advisor
+### Sound Card Slot Ordering Advisor
 
 When multiple sound cards are present or when using AudioScience DSP adapters (`snd-asihpi`):
-1. **Sound Card Index Pinning**: ALSA loads sound drivers asynchronously by default, which can cause card numbers (`hw:0`, `hw:1`) to alternate across boots. The panel includes an integrated **ALSA Advisor** in *Hardware & I/O > ALSA Audio* that automatically generates the recommended `/etc/modprobe.d/alsa-base.conf` configuration snippet specifying `options snd slots=...` to ensure deterministic card ordering.
-2. **Intel VT-d DMA Conflict Hazard**: On systems with Intel VT-d enabled in strict translation mode, the Linux IOMMU may block 32-bit DMA transfers to AudioScience DSP adapters (`DMAR: [DMA Read NO_PASID] ... PTE Read access is not set`), causing HPI timeouts (`HPI error 207 / 105`). If flagged by the panel advisor, add `intel_iommu=pt iommu=pt` to `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub` and run `sudo update-grub`.
+1. **Sound Card Index Pinning**: ALSA loads sound drivers asynchronously by default, which can cause card numbers (`hw:0`, `hw:1`) to alternate across boots or drift after hardware swaps. The panel includes an integrated **ALSA Advisor** in *Hardware & I/O > ALSA Audio* that detects unpinned or out-of-sync slot configs and generates the recommended `/etc/modprobe.d/alsa-base.conf` snippet (`options snd slots=...`) to ensure deterministic card ordering.
 
 ---
 
@@ -140,17 +139,17 @@ To run the update:
 # Non-interactive mode (assumes yes to prompts)
 ./update.sh -y
 
-# Update dependencies only (without rebuilding frontend or restarting service)
-./update.sh --dependencies-only
+# Audit and reconcile OS system dependencies only (via install.sh)
+./install.sh --dependencies-only -y
 ```
 
 ### What `update.sh` does:
-1. Verifies network connectivity with air-gap ping fallbacks to prevent update freezes.
-2. Updates the Python virtual environment (`venv`) and installs requirements.
-3. Checks package-lock hash caches to avoid unnecessary `npm install` runs.
-4. Builds minified frontend assets using Vite.
-5. Re-generates systemd configuration capabilities if missing.
-6. Gracefully restarts the `ffmpeg-gui` orchestrator process.
+1. **`[PHASE 0.5/3]` OS Dependency Reconciliation**: Invokes `install.sh --dependencies-only -y` to install newly required system packages (such as `libzmq3-dev`) while skipping redundant checks.
+2. **`[PHASE 1/3]` Python Virtual Environment**: Verifies network connectivity with air-gap timeouts and installs updated `backend/requirements.txt` dependencies (including `pyzmq`).
+3. **`[PHASE 1.2/3]` Database Schema Migrations**: Runs idempotent SQLite schema migrations safely before booting the daemon.
+4. **`[PHASE 1.5/3]` Systemd & Rescue CLI**: Re-generates systemd capabilities/units if missing and installs/updates CLI helpers (`./bin/ffmpeg-gui-admin`, `./bin/ffmpeg-gui-diagnose`, `./bin/ffmpeg-gui-dbquery`).
+5. **`[PHASE 2/3]` Frontend Build**: Uses package-lock hash caching to avoid unnecessary `npm install` runs and builds minified Vite assets.
+6. **`[PHASE 3/3]` Warm Reload**: Gracefully restarts the `ffmpeg-gui` orchestrator process without interrupting active FFmpeg pipelines. Existing Forge builds that lack newly available flags (e.g. `+Flags libzmq`) are automatically flagged as pending recompilation.
 
 ---
 
@@ -170,6 +169,21 @@ If you are locked out of the web interface (due to forgotten passwords, brute-fo
 
 # Reset all security guards and password in one step
 ./bin/ffmpeg-gui-admin reset-all
+```
+
+For read-only host & database inspection over SSH (pure Python stdlib — no `sqlite3` package or virtualenv required, auto-resolves the active database path from `/etc/ffmpeg-gui/ffmpeg-gui.conf` or `/var/lib/ffmpeg-gui/ffmpeg_gui.db`):
+
+```bash
+# High-level diagnostic summary, media assets, services, storages, and active FFmpeg segments
+./bin/ffmpeg-gui-diagnose summary
+./bin/ffmpeg-gui-diagnose media --service-id 17
+./bin/ffmpeg-gui-diagnose services
+./bin/ffmpeg-gui-diagnose storages
+./bin/ffmpeg-gui-diagnose segments
+
+# Direct SQLite queries (read-only by default; supports --tables, --schema, --format json|csv, --write)
+./bin/ffmpeg-gui-dbquery --tables
+./bin/ffmpeg-gui-dbquery "SELECT id, status, filename FROM media_assets ORDER BY id DESC LIMIT 20"
 ```
 
 ---

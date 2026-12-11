@@ -1,10 +1,35 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import ProcessConfigForm from './ProcessConfigForm';
+import { normalizeBroadcastStandard, resolveDefaultDecklinkFormat } from '../utils/broadcastStandard';
 import { ServiceRestartTaskForm } from './modals/ServiceRestartTaskForm';
 import { ForgeBuildTaskForm } from './modals/ForgeBuildTaskForm';
+import { MediaCleanupTaskForm } from './modals/MediaCleanupTaskForm';
 import { TaskTypePickerModal, type TaskCategory } from './modals/TaskTypePickerModal';
 import { formatInputDesc, formatOutputDesc } from '../utils/formatters';
+import { useIoDisplayContext } from '../hooks/useIoDisplayContext';
+import { formatDateTime24h, formatTime24h } from '../utils/dateTimeFormat';
+import { ResourceFilterBar } from './common/ResourceFilterBar';
+import {
+  collectAvailableIoTypes,
+  computeCategoryCounts,
+  DEFAULT_RESOURCE_FILTER_STATE,
+  filterTasks,
+  getTaskCategory,
+  hasActiveResourceFilters,
+  loadFilterState,
+  saveFilterState,
+  type ResourceFilterState,
+} from '../utils/listFilters';
+import {
+  getActiveExecutionSignature,
+  getOrchestratorAction,
+  getOrchestratorActionStyle,
+  hasStaleRunningTaskSnapshot,
+  isMediaCleanupTask,
+  isServiceOrchestratorTask,
+  resolveCardExecutionState,
+} from '../utils/taskOrchestratorHelpers';
 import { 
   ImportIcon, 
   PlusIcon, 
@@ -24,6 +49,7 @@ import { useTelemetry } from '../context/TelemetryContext';
 import {
   canCreateService,
   canCreateTask,
+  getDomainLevel,
   getTaskLevel,
   hasMinLevel,
   type EdgePermissionsSummary,
@@ -33,12 +59,15 @@ interface ScheduledTasksProps {
   API: string;
   taskExecutions: any[]; // Active executions from websocket telemetry
   permissions?: EdgePermissionsSummary | null;
+  settings?: any;
 }
 
-export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecutions, permissions }) => {
+export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecutions, permissions, settings }) => {
   const { t } = useTranslation();
+  const ioDisplayCtx = useIoDisplayContext();
   const [tasks, setTasks] = useState<any[]>([]);
   const [allServices, setAllServices] = useState<any[]>([]);
+  const [mediaStorages, setMediaStorages] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   
@@ -52,6 +81,14 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
   const [logs, setLogs] = useState<any[]>([]);
   const [taskTriggerPending, setTaskTriggerPending] = useState<Record<number, boolean>>({});
   const [execStopPending, setExecStopPending] = useState<Record<number, boolean>>({});
+  const [filterState, setFilterState] = useState<ResourceFilterState>(() =>
+    loadFilterState('ffmpeg_gui_tasks_filter')
+  );
+
+  const handleFilterChange = (next: ResourceFilterState) => {
+    setFilterState(next);
+    saveFilterState('ffmpeg_gui_tasks_filter', next);
+  };
 
   // Logs autoscroll reference
   const logsContainerRef = useRef<HTMLDivElement>(null);
@@ -63,7 +100,8 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
     if (
       task.command?.startsWith('system://') ||
       task.input_config?.type === 'service_restart' ||
-      task.input_config?.type === 'forge_build'
+      task.input_config?.type === 'forge_build' ||
+      task.input_config?.type === 'media_cleanup'
     ) {
       return false;
     }
@@ -86,7 +124,11 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
     }
   };
 
-  const { subscribe } = useTelemetry();
+  const { subscribe, systemTelemetry } = useTelemetry();
+  const hasLiveTelemetry = Boolean(systemTelemetry?.backend_version);
+  const prevExecSigRef = useRef<string | null>(null);
+  const staleSyncCooldownRef = useRef<number>(0);
+  const selectedTaskIdRef = useRef<number | null>(null);
 
   const fetchAllServices = async () => {
     try {
@@ -97,10 +139,51 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
     } catch {}
   };
 
+  const fetchMediaStorages = async () => {
+    if (!hasMinLevel(getDomainLevel(permissions, 'media'), 'monitor')) return;
+    try {
+      const res = await fetch(`${API}/api/media/storages`);
+      if (res.ok) {
+        setMediaStorages(await res.json());
+      }
+    } catch {}
+  };
+
   useEffect(() => {
     fetchTasks();
     fetchAllServices();
+    fetchMediaStorages();
   }, []);
+
+  useEffect(() => {
+    selectedTaskIdRef.current = selectedTaskDetails?.task?.id ?? null;
+  }, [selectedTaskDetails]);
+
+  // Reconcile card metadata cleanly via WebSocket deltas (zero HTTP polling)
+  useEffect(() => {
+    const sig = getActiveExecutionSignature(taskExecutions);
+    if (prevExecSigRef.current === null) {
+      prevExecSigRef.current = sig;
+    } else if (sig !== prevExecSigRef.current) {
+      prevExecSigRef.current = sig;
+      fetchTasks(true);
+      if (selectedTaskIdRef.current !== null) {
+        viewTaskDetails(selectedTaskIdRef.current);
+      }
+      return;
+    }
+
+    if (hasLiveTelemetry && hasStaleRunningTaskSnapshot(tasks, taskExecutions)) {
+      const nowMs = Date.now();
+      if (nowMs - staleSyncCooldownRef.current >= 1500) {
+        staleSyncCooldownRef.current = nowMs;
+        fetchTasks(true);
+        if (selectedTaskIdRef.current !== null) {
+          viewTaskDetails(selectedTaskIdRef.current);
+        }
+      }
+    }
+  }, [taskExecutions, tasks, hasLiveTelemetry]);
 
   // Subscribe to task logs via WebSocket on-demand (Zero HTTP polling)
   useEffect(() => {
@@ -154,12 +237,15 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
   // Handle Save (Create / Update)
   const handleSaveTask = async (payload: any) => {
     const isManual = payload.schedule_type === 'manual';
-    const finalPayload = {
+    const finalPayload: Record<string, any> = {
       ...payload,
       is_active: isManual
         ? true
         : (payload.is_active !== undefined ? payload.is_active : (editingTask ? editingTask.is_active : true))
     };
+    if (editingTask?.config_revision) {
+      finalPayload.expected_revision = editingTask.config_revision;
+    }
     try {
       const url = editingTask ? `${API}/tasks/${editingTask.id}` : `${API}/tasks`;
       const method = editingTask ? 'PUT' : 'POST';
@@ -169,6 +255,14 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
         body: JSON.stringify(finalPayload)
       });
       if (!r.ok) {
+        if (r.status === 409) {
+          throw new Error(
+            t(
+              'common.concurrencyConflict',
+              'This item was modified by another session. Please close and reopen it to load the latest changes before saving.'
+            )
+          );
+        }
         const errData = await r.json();
         throw new Error(errData.detail || 'Failed to save task');
       }
@@ -183,9 +277,12 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
 
   const handleEditClick = (task: any) => {
     setEditingTask(task);
-    const isRestart = task.command === 'system://service_restart' || task.input_config?.type === 'service_restart';
+    const isRestart = isServiceOrchestratorTask(task);
     const isForge = task.command === 'system://forge_build' || task.input_config?.type === 'forge_build';
-    setNewTaskCategory(isRestart ? 'service_restart' : isForge ? 'forge_build' : 'ffmpeg');
+    const isCleanup = isMediaCleanupTask(task);
+    setNewTaskCategory(
+      isRestart ? 'service_restart' : isCleanup ? 'media_cleanup' : isForge ? 'forge_build' : 'ffmpeg'
+    );
     setTaskCreationStep('form');
     setShowAddModal(true);
   };
@@ -208,7 +305,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
     try {
       const r = await fetch(`${API}/tasks/${taskId}/trigger`, { method: 'POST' });
       if (r.ok) {
-        fetchTasks();
+        fetchTasks(true);
         alert('Execution triggered successfully!');
       }
     } catch {} finally {
@@ -226,7 +323,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
       const r = await fetch(`${API}/tasks/executions/${execId}/stop`, { method: 'POST' });
       if (r.ok) {
         alert('Task execution stop signal sent.');
-        fetchTasks();
+        fetchTasks(true);
       }
     } catch {} finally {
       setExecStopPending(prev => {
@@ -260,8 +357,9 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
 
   const handleCloneTask = async (task: any) => {
     try {
-      const isServiceRestart = task.command === 'system://service_restart' || task.input_config?.type === 'service_restart';
+      const isServiceRestart = isServiceOrchestratorTask(task);
       const isForgeBuild = task.command === 'system://forge_build' || task.input_config?.type === 'forge_build';
+      const isMediaCleanup = isMediaCleanupTask(task);
       const res = await fetch(`${API}/tasks`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -269,7 +367,15 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
           name: `${task.name} (Copy)`,
           alias: task.alias ? `${task.alias.slice(0, 7)}_copy`.slice(0, 12) : null,
           is_active: task.schedule_type === 'manual' ? true : false,
-          command: task.command || (isServiceRestart ? 'system://service_restart' : isForgeBuild ? 'system://forge_build' : null),
+          command:
+            task.command ||
+            (isServiceRestart
+              ? 'system://service_restart'
+              : isMediaCleanup
+                ? 'system://media_cleanup'
+                : isForgeBuild
+                  ? 'system://forge_build'
+                  : null),
           input_config: task.input_config,
           output_config: task.output_config || {},
           codec_config: task.codec_config || {},
@@ -356,11 +462,102 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
   const canConvertService = canCreateService(permissions, 'ffmpeg_stream');
   const visibleTasks = tasks.filter(task => hasMinLevel(getTaskLevel(permissions, task), 'monitor'));
 
+  const taskCategoryCounts = useMemo(
+    () => computeCategoryCounts(visibleTasks, getTaskCategory),
+    [visibleTasks]
+  );
+  const { inputTypes: taskInputTypes, outputTypes: taskOutputTypes } = useMemo(
+    () => collectAvailableIoTypes(visibleTasks, (task) => getTaskCategory(task) === 'ffmpeg'),
+    [visibleTasks]
+  );
+  const filteredTasks = useMemo(
+    () => filterTasks(visibleTasks, filterState),
+    [visibleTasks, filterState]
+  );
+  const activeFilteredTasks = filteredTasks.filter(t => t.schedule_type === 'manual' || t.is_active);
+  const pausedFilteredTasks = filteredTasks.filter(t => t.schedule_type !== 'manual' && !t.is_active);
+  const filtersActive = hasActiveResourceFilters(filterState);
+
   // Metrics
   const totalTasks = visibleTasks.length;
   const activeTasks = visibleTasks.filter(t => t.schedule_type === 'manual' || t.is_active).length;
   const recurringTasks = visibleTasks.filter(t => t.schedule_type === 'recurring').length;
   const runningExecutions = taskExecutions.length;
+
+  const getOrchestratorBadgeLabel = (action: string) => {
+    if (action === 'start') return t('tasks.serviceOrchestrator.badgeStart', 'SERVICE START');
+    if (action === 'stop') return t('tasks.serviceOrchestrator.badgeStop', 'SERVICE STOP');
+    return t('tasks.serviceRestart.badge', 'MAINTENANCE RESTART');
+  };
+
+  const renderOrchestratorCardSummary = (task: any) => {
+    const orchAction = getOrchestratorAction(task.input_config);
+    const orchStyle = getOrchestratorActionStyle(orchAction);
+    const restartSids: number[] = Array.isArray(task.input_config?.service_ids) ? task.input_config.service_ids : [];
+    const restartAllPending = orchAction === 'restart' && (task.input_config?.target_mode === 'all_pending_restart' || restartSids.length === 0);
+    return (
+      <p className="truncate text-xs">
+        <span className="text-text-secondary font-medium">
+          {t('tasks.serviceRestart.cardTargetServicesLabel', 'Target Services:')}{' '}
+        </span>
+        <strong className={`${orchStyle.accentTextClass} font-bold font-mono`}>
+          {restartAllPending
+            ? t('tasks.serviceRestart.cardAllPending', 'All Pending Restart Services')
+            : restartSids.length === 1
+              ? t('tasks.serviceRestart.cardServicesCount_one', '1 service')
+              : t('tasks.serviceRestart.cardServicesCount', '{{count}} services', { count: restartSids.length })}
+        </strong>
+        <span className="text-text-secondary text-[11px] ml-1.5 font-medium">
+          ({task.input_config?.stagger_delay_seconds ? t('tasks.serviceRestart.cardStaggerDelay', '{{delay}}s delay', { delay: task.input_config.stagger_delay_seconds }) : t('tasks.serviceRestart.cardConcurrent', 'concurrent')})
+        </span>
+        {orchAction === 'restart' && task.input_config?.only_if_running && (
+          <span className="text-text-secondary text-[11px] ml-1.5 opacity-80">
+            · {t('tasks.serviceRestart.onlyRunningFilter', 'only active')}
+          </span>
+        )}
+        {orchAction === 'restart' && !restartAllPending && task.input_config?.only_if_pending_restart && (
+          <span className="text-brand-orange text-[11px] ml-1.5 font-semibold">
+            · {t('tasks.serviceRestart.onlyPendingBadge', 'only pending restart')}
+          </span>
+        )}
+        {orchAction === 'start' && task.input_config?.reconcile_on_boot && (
+          <span className="text-brand-lime text-[11px] ml-1.5 font-semibold">
+            · {t('tasks.serviceOrchestrator.reconcileOnBootBadge', 'boot reconcile')}
+          </span>
+        )}
+      </p>
+    );
+  };
+
+  const renderMediaCleanupCardSummary = (task: any) => {
+    const cfg = task.input_config || {};
+    const stObj = mediaStorages.find((s: any) => Number(s.id) === Number(cfg.storage_id));
+    const stLabel = stObj ? stObj.name : `Storage #${cfg.storage_id || '?'}`;
+    const rules: string[] = [];
+    if (cfg.max_age_hours) rules.push(`>${cfg.max_age_hours}h`);
+    if (cfg.max_usage_percent) rules.push(`>${cfg.max_usage_percent}%`);
+    if (cfg.purge_missing_records !== false) rules.push(t('tasks.mediaCleanup.cardMissingShort', 'orphans'));
+    return (
+      <p className="truncate text-xs">
+        <span className="text-text-secondary font-medium">
+          {t('tasks.mediaCleanup.cardScopeLabel', 'Scope:')}{' '}
+        </span>
+        <strong className="text-emerald-400 font-bold font-mono">{stLabel}</strong>
+        <span className="text-text-secondary text-[11px] ml-1.5 font-medium">
+          ({cfg.folder_id
+            ? `folder #${cfg.folder_id}${cfg.include_subfolders === false ? ' · flat' : ' · recursive'}`
+            : cfg.scope_cloudhub_only
+              ? '_cloudhub/'
+              : t('tasks.mediaCleanup.cardAllVolume', 'entire volume')})
+        </span>
+        {rules.length > 0 && (
+          <span className="text-text-secondary text-[11px] ml-1.5 font-mono">
+            · {rules.join(' · ')}
+          </span>
+        )}
+      </p>
+    );
+  };
 
   return (
     <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -426,7 +623,54 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
         </div>
       </div>
 
+      {/* FILTER BAR */}
+      {visibleTasks.length > 0 && (
+        <ResourceFilterBar
+          value={filterState}
+          onChange={handleFilterChange}
+          totalCount={visibleTasks.length}
+          filteredCount={filteredTasks.length}
+          ffmpegCategoryValue="ffmpeg"
+          searchPlaceholder={t('filtersBar.searchPlaceholderTasks', 'Search tasks by name, alias, ID, cron, device...')}
+          categories={['ffmpeg', 'service_restart', 'media_cleanup', 'forge_build', 'system'].map((cat) => ({
+            value: cat,
+            label: t(`filtersBar.taskCat_${cat}`, cat),
+            count: taskCategoryCounts[cat] || 0,
+          }))}
+          inputOptions={taskInputTypes.map((io) => ({
+            value: io,
+            label: t(`filtersBar.io_${io}`, io.toUpperCase()),
+          }))}
+          outputOptions={taskOutputTypes.map((io) => ({
+            value: io,
+            label: t(`filtersBar.io_${io}`, io.toUpperCase()),
+          }))}
+          scheduleOptions={[
+            { value: 'recurring', label: t('filtersBar.scheduleRecurring', 'Recurring (Cron)') },
+            { value: 'one_shot', label: t('filtersBar.scheduleOneShot', 'One-Shot') },
+            { value: 'manual', label: t('filtersBar.scheduleManual', 'Manual (On-Demand)') },
+          ]}
+        />
+      )}
+
       {/* TASKS LIST - TWO STACKS (ACTIVE VS DISABLED) */}
+      {!loading && !error && filtersActive && filteredTasks.length === 0 ? (
+        <div className="glass-card p-8 text-center space-y-3">
+          <p className="text-sm font-bold text-[var(--text-primary)]">
+            {t('filtersBar.noResultsTitle', 'No matches for the active filters')}
+          </p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {t('filtersBar.noResultsHint', 'Try relaxing the search query or resetting category/I/O filters.')}
+          </p>
+          <button
+            type="button"
+            onClick={() => handleFilterChange({ ...DEFAULT_RESOURCE_FILTER_STATE })}
+            className="pill-button bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)] hover:border-brand-lime/40 hover:text-brand-lime text-xs py-1.5 px-4 cursor-pointer"
+          >
+            {t('filtersBar.clear', 'Clear filters')}
+          </button>
+        </div>
+      ) : (
       <div className="space-y-6">
         {/* Active & On-Demand Tasks */}
         <div className="glass-card p-4 md:p-5 bg-white/5 border-white/5">
@@ -436,18 +680,21 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
             <div className="py-12 text-center text-text-secondary animate-pulse">{t('common.loading', 'Loading task configurations...')}</div>
           ) : error ? (
             <div className="py-8 text-center text-red-400 font-bold border border-red-500/20 rounded-2xl bg-red-500/5">{error}</div>
-          ) : visibleTasks.filter(t => t.schedule_type === 'manual' || t.is_active).length === 0 ? (
+          ) : activeFilteredTasks.length === 0 ? (
             <div className="py-12 text-center text-white/20 italic border border-dashed border-white/5 rounded-2xl">
               {t('tasks.noActiveTasks', 'No active or on-demand tasks.')}
             </div>
           ) : (
             <div className="divide-y divide-white/5">
-              {visibleTasks.filter(t => t.schedule_type === 'manual' || t.is_active).map(task => {
-                const liveExec = taskExecutions.find((e: any) => e.task_id === task.id && (e.status === 'running' || e.status === 'retrying'));
-                const exec = liveExec || task.last_execution;
-                const isRunning = exec && (exec.status === 'running' || exec.status === 'retrying');
-                const isServiceRestart = task.command === 'system://service_restart' || task.input_config?.type === 'service_restart';
+              {activeFilteredTasks.map(task => {
+                const cardExecState = resolveCardExecutionState(task, taskExecutions, hasLiveTelemetry);
+                const exec: typeof task.last_execution = cardExecState.exec;
+                const isRunning = cardExecState.isRunning;
+                const isServiceRestart = isServiceOrchestratorTask(task);
                 const isForgeBuild = task.command === 'system://forge_build' || task.input_config?.type === 'forge_build';
+                const isMediaCleanup = isMediaCleanupTask(task);
+                const orchAction = isServiceRestart ? getOrchestratorAction(task.input_config) : 'restart';
+                const orchStyle = isServiceRestart ? getOrchestratorActionStyle(orchAction, false) : null;
                 const taskLvl = getTaskLevel(permissions, task);
                 const canOperateTask = hasMinLevel(taskLvl, 'operate');
                 const canManageTask = hasMinLevel(taskLvl, 'manage');
@@ -467,17 +714,19 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                         ? 'border border-brand-lime/30 rounded-xl bg-brand-lime/[0.02] px-3 my-1 shadow-sm shadow-brand-lime/5 hover:bg-brand-lime/[0.05]'
                         : task.is_system 
                           ? 'border border-brand-orange/30 rounded-xl bg-brand-orange/[0.02] px-3 my-1 shadow-sm shadow-brand-orange/5 hover:bg-brand-orange/[0.05]' 
-                          : isServiceRestart
-                            ? 'border border-cyan-500/30 rounded-xl bg-cyan-500/[0.02] px-3 my-1 shadow-sm shadow-cyan-500/5 hover:bg-cyan-500/[0.05]'
-                            : isForgeBuild
-                              ? 'border border-brand-orange/30 rounded-xl bg-brand-orange/[0.02] px-3 my-1 shadow-sm shadow-brand-orange/5 hover:bg-brand-orange/[0.05]'
-                              : 'hover:bg-white/[0.02] rounded-xl'
+                          : orchStyle
+                            ? orchStyle.cardBorderClass
+                            : isMediaCleanup
+                              ? 'border border-emerald-500/30 rounded-xl bg-emerald-500/[0.02] px-3 my-1 shadow-sm shadow-emerald-500/5 hover:bg-emerald-500/[0.05]'
+                              : isForgeBuild
+                                ? 'border border-brand-orange/30 rounded-xl bg-brand-orange/[0.02] px-3 my-1 shadow-sm shadow-brand-orange/5 hover:bg-brand-orange/[0.05]'
+                                : 'hover:bg-white/[0.02] rounded-xl'
                     }`}
                   >
                     <div className="flex-1 space-y-0.5 min-w-0">
                       <div className="flex items-center gap-3 flex-wrap">
                         <div className="flex items-center gap-2 min-w-0">
-                          {!task.is_system && !isServiceRestart && !isForgeBuild && (
+                          {!task.is_system && !isServiceRestart && !isForgeBuild && !isMediaCleanup && (
                             <EngineLogo softwareType="ffmpeg" size={16} API={API} />
                           )}
                           {isForgeBuild && (
@@ -501,10 +750,22 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             {t('tasks.systemBadge', 'SYSTEM')}
                           </span>
                         )}
-                        {isServiceRestart && (
-                          <span className="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
-                            {t('tasks.serviceRestart.badge', 'MAINTENANCE RESTART')}
+                        {isServiceRestart && orchStyle && (
+                          <span className={`text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider ${orchStyle.badgeClass}`}>
+                            {getOrchestratorBadgeLabel(orchAction)}
                           </span>
+                        )}
+                        {isMediaCleanup && (
+                          <>
+                            <span className="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                              {t('tasks.mediaCleanup.badge', 'MEDIA CLEANUP')}
+                            </span>
+                            {task.input_config?.dry_run && (
+                              <span className="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                                {t('tasks.mediaCleanup.dryRunBadge', 'DRY RUN')}
+                              </span>
+                            )}
+                          </>
                         )}
                         {isForgeBuild && (
                           <span className="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
@@ -593,24 +854,9 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             {t('tasks.systemActionLabel', 'System Action:')} <strong className="text-brand-orange font-medium">{t('tasks.systemLogTaskRoutine', 'Log Retention & Cleanup Routine')}</strong>
                           </p>
                         ) : isServiceRestart ? (
-                          <p className="truncate text-xs">
-                            <span className="text-text-secondary font-medium">
-                              {t('tasks.serviceRestart.cardTargetServicesLabel', 'Target Services:')}{' '}
-                            </span>
-                            <strong className="text-cyan-400 font-bold font-mono">
-                              {(task.input_config?.service_ids || []).length === 1
-                                ? t('tasks.serviceRestart.cardServicesCount_one', '1 service')
-                                : t('tasks.serviceRestart.cardServicesCount', '{{count}} services', { count: (task.input_config?.service_ids || []).length })}
-                            </strong>
-                            <span className="text-text-secondary text-[11px] ml-1.5 font-medium">
-                              ({task.input_config?.stagger_delay_seconds ? t('tasks.serviceRestart.cardStaggerDelay', '{{delay}}s delay', { delay: task.input_config.stagger_delay_seconds }) : t('tasks.serviceRestart.cardConcurrent', 'concurrent')})
-                            </span>
-                            {task.input_config?.only_if_running && (
-                              <span className="text-text-secondary text-[11px] ml-1.5 opacity-80">
-                                · {t('tasks.serviceRestart.onlyRunningFilter', 'only active')}
-                              </span>
-                            )}
-                          </p>
+                          renderOrchestratorCardSummary(task)
+                        ) : isMediaCleanup ? (
+                          renderMediaCleanupCardSummary(task)
                         ) : isForgeBuild ? (
                           <p className="truncate text-xs">
                             <span className="text-text-secondary font-medium">
@@ -627,12 +873,20 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           </p>
                         ) : (
                           <>
-                            <p className="truncate">
-                              {t('tasks.inputLabel', 'Input:')} <code className="text-[var(--text-primary)] font-mono">{formatInputDesc(task.input_config)}</code>
-                            </p>
-                            <p className="truncate">
-                              {t('tasks.outputLabel', 'Output:')} <code className="text-[var(--text-primary)] font-mono">{formatOutputDesc(task.output_config)}</code>
-                            </p>
+                            {(() => {
+                              const inLabel = formatInputDesc(task.input_config, ioDisplayCtx);
+                              const outLabel = formatOutputDesc(task.output_config, ioDisplayCtx);
+                              return (
+                                <>
+                                  <p className="truncate" title={inLabel}>
+                                    {t('tasks.inputLabel', 'Input:')} <code className="text-[var(--text-primary)] font-mono">{inLabel}</code>
+                                  </p>
+                                  <p className="truncate" title={outLabel}>
+                                    {t('tasks.outputLabel', 'Output:')} <code className="text-[var(--text-primary)] font-mono">{outLabel}</code>
+                                  </p>
+                                </>
+                              );
+                            })()}
                           </>
                         )}
                         {isRunning ? (
@@ -670,12 +924,12 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             )}
                             {task.schedule_type === 'one_shot' && (
                               <p>
-                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-[var(--text-primary)]">{new Date(task.schedule_datetime).toLocaleString()}</strong>
+                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-[var(--text-primary)] font-mono">{formatDateTime24h(task.schedule_datetime, { includeSeconds: true, includeTz: true })}</strong>
                               </p>
                             )}
                             {task.next_run && (
                               <p>
-                                {t('tasks.nextExecutionLabel', 'Next execution:')} <strong className="text-brand-orange">{new Date(task.next_run).toLocaleString()}</strong>
+                                {t('tasks.nextExecutionLabel', 'Next execution:')} <strong className="text-brand-orange font-mono">{formatDateTime24h(task.next_run, { includeSeconds: true, includeTz: true })}</strong>
                               </p>
                             )}
                             {exec && !isRunning && (
@@ -741,7 +995,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             <ClipboardIcon size={16} />
                           </button>
 
-                          {!isServiceRestart && !isForgeBuild && canConvertService && (
+                          {!isServiceRestart && !isForgeBuild && !isMediaCleanup && canConvertService && (
                             <button 
                               disabled={taskTriggerPending[task.id]}
                               onClick={async () => {
@@ -807,17 +1061,21 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
           
           {loading ? (
             <div className="py-12 text-center text-text-secondary animate-pulse">{t('common.loading', 'Loading task configurations...')}</div>
-          ) : visibleTasks.filter(t => t.schedule_type !== 'manual' && !t.is_active).length === 0 ? (
+          ) : pausedFilteredTasks.length === 0 ? (
             <div className="py-12 text-center text-white/20 italic border border-dashed border-white/5 rounded-2xl">
               {t('tasks.noDisabledTasks', 'No paused scheduled tasks.')}
             </div>
           ) : (
             <div className="divide-y divide-white/5">
-              {visibleTasks.filter(t => t.schedule_type !== 'manual' && !t.is_active).map(task => {
-                const isRunning = task.last_execution && (task.last_execution.status === 'running' || task.last_execution.status === 'retrying');
-                const exec = task.last_execution;
-                const isServiceRestart = task.command === 'system://service_restart' || task.input_config?.type === 'service_restart';
+              {pausedFilteredTasks.map(task => {
+                const cardExecState = resolveCardExecutionState(task, taskExecutions, hasLiveTelemetry);
+                const exec: typeof task.last_execution = cardExecState.exec;
+                const isRunning = cardExecState.isRunning;
+                const isServiceRestart = isServiceOrchestratorTask(task);
                 const isForgeBuild = task.command === 'system://forge_build' || task.input_config?.type === 'forge_build';
+                const isMediaCleanup = isMediaCleanupTask(task);
+                const orchAction = isServiceRestart ? getOrchestratorAction(task.input_config) : 'restart';
+                const orchStyle = isServiceRestart ? getOrchestratorActionStyle(orchAction, true) : null;
                 const taskLvl = getTaskLevel(permissions, task);
                 const canOperateTask = hasMinLevel(taskLvl, 'operate');
                 const canManageTask = hasMinLevel(taskLvl, 'manage');
@@ -837,11 +1095,13 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                         ? 'border border-brand-lime/30 rounded-xl bg-brand-lime/[0.02] px-3 my-1 shadow-sm shadow-brand-lime/5 hover:bg-brand-lime/[0.05]'
                         : task.is_system 
                           ? 'border border-white/10 rounded-xl bg-white/[0.01] px-3 my-1 hover:bg-white/[0.03]'
-                          : isServiceRestart
-                            ? 'border border-cyan-500/20 rounded-xl bg-cyan-500/[0.01] px-3 my-1 hover:bg-cyan-500/[0.03]'
-                            : isForgeBuild
-                              ? 'border border-brand-orange/20 rounded-xl bg-brand-orange/[0.01] px-3 my-1 hover:bg-brand-orange/[0.03]'
-                              : 'hover:bg-white/[0.02] rounded-xl'
+                          : orchStyle
+                            ? orchStyle.cardBorderClass
+                            : isMediaCleanup
+                              ? 'border border-emerald-500/20 rounded-xl bg-emerald-500/[0.01] px-3 my-1 hover:bg-emerald-500/[0.03]'
+                              : isForgeBuild
+                                ? 'border border-brand-orange/20 rounded-xl bg-brand-orange/[0.01] px-3 my-1 hover:bg-brand-orange/[0.03]'
+                                : 'hover:bg-white/[0.02] rounded-xl'
                     }`}
                   >
                     <div className="flex-1 space-y-0.5 min-w-0">
@@ -865,10 +1125,22 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             {t('tasks.systemBadge', 'SYSTEM')}
                           </span>
                         )}
-                        {isServiceRestart && (
-                          <span className="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
-                            {t('tasks.serviceRestart.badge', 'MAINTENANCE RESTART')}
+                        {isServiceRestart && orchStyle && (
+                          <span className={`text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider ${orchStyle.badgeClass}`}>
+                            {getOrchestratorBadgeLabel(orchAction)}
                           </span>
+                        )}
+                        {isMediaCleanup && (
+                          <>
+                            <span className="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                              {t('tasks.mediaCleanup.badge', 'MEDIA CLEANUP')}
+                            </span>
+                            {task.input_config?.dry_run && (
+                              <span className="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                                {t('tasks.mediaCleanup.dryRunBadge', 'DRY RUN')}
+                              </span>
+                            )}
+                          </>
                         )}
                         {isForgeBuild && (
                           <span className="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
@@ -945,24 +1217,9 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             {t('tasks.systemActionLabel', 'System Action:')} <strong className="text-text-secondary font-medium">{t('tasks.systemLogTaskRoutine', 'Log Retention & Cleanup Routine')}</strong>
                           </p>
                         ) : isServiceRestart ? (
-                          <p className="truncate text-xs">
-                            <span className="text-text-secondary font-medium">
-                              {t('tasks.serviceRestart.cardTargetServicesLabel', 'Target Services:')}{' '}
-                            </span>
-                            <strong className="text-cyan-400 font-bold font-mono">
-                              {(task.input_config?.service_ids || []).length === 1
-                                ? t('tasks.serviceRestart.cardServicesCount_one', '1 service')
-                                : t('tasks.serviceRestart.cardServicesCount', '{{count}} services', { count: (task.input_config?.service_ids || []).length })}
-                            </strong>
-                            <span className="text-text-secondary text-[11px] ml-1.5 font-medium">
-                              ({task.input_config?.stagger_delay_seconds ? t('tasks.serviceRestart.cardStaggerDelay', '{{delay}}s delay', { delay: task.input_config.stagger_delay_seconds }) : t('tasks.serviceRestart.cardConcurrent', 'concurrent')})
-                            </span>
-                            {task.input_config?.only_if_running && (
-                              <span className="text-text-secondary text-[11px] ml-1.5 opacity-80">
-                                · {t('tasks.serviceRestart.onlyRunningFilter', 'only active')}
-                              </span>
-                            )}
-                          </p>
+                          renderOrchestratorCardSummary(task)
+                        ) : isMediaCleanup ? (
+                          renderMediaCleanupCardSummary(task)
                         ) : isForgeBuild ? (
                           <p className="truncate text-xs">
                             <span className="text-text-secondary font-medium">
@@ -979,12 +1236,20 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           </p>
                         ) : (
                           <>
-                            <p className="truncate">
-                              {t('tasks.inputLabel', 'Input:')} <code className="text-text-secondary font-mono">{formatInputDesc(task.input_config)}</code>
-                            </p>
-                            <p className="truncate">
-                              {t('tasks.outputLabel', 'Output:')} <code className="text-text-secondary font-mono">{formatOutputDesc(task.output_config)}</code>
-                            </p>
+                            {(() => {
+                              const inLabel = formatInputDesc(task.input_config, ioDisplayCtx);
+                              const outLabel = formatOutputDesc(task.output_config, ioDisplayCtx);
+                              return (
+                                <>
+                                  <p className="truncate" title={inLabel}>
+                                    {t('tasks.inputLabel', 'Input:')} <code className="text-text-secondary font-mono">{inLabel}</code>
+                                  </p>
+                                  <p className="truncate" title={outLabel}>
+                                    {t('tasks.outputLabel', 'Output:')} <code className="text-text-secondary font-mono">{outLabel}</code>
+                                  </p>
+                                </>
+                              );
+                            })()}
                           </>
                         )}
                         {isRunning ? (
@@ -1018,6 +1283,11 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             {task.schedule_type === 'recurring' && (
                               <p>
                                 {t('tasks.cronExpressionLabel', 'Cron Expression:')} <code className="text-text-secondary font-mono">{task.schedule_cron}</code>
+                              </p>
+                            )}
+                            {task.schedule_type === 'one_shot' && task.schedule_datetime && (
+                              <p>
+                                {t('tasks.targetDateLabel', 'Target Date:')} <strong className="text-text-secondary font-mono">{formatDateTime24h(task.schedule_datetime, { includeSeconds: true, includeTz: true })}</strong>
                               </p>
                             )}
                             {exec && !isRunning && (
@@ -1083,7 +1353,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                             <ClipboardIcon size={16} />
                           </button>
 
-                          {!isServiceRestart && !isForgeBuild && canConvertService && (
+                          {!isServiceRestart && !isForgeBuild && !isMediaCleanup && canConvertService && (
                             <button 
                               disabled={taskTriggerPending[task.id]}
                               onClick={async () => {
@@ -1143,6 +1413,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
           )}
         </div>
       </div>
+      )}
 
       {/* TASK DETAIL / HISTORY SIDE/MODAL WINDOW */}
       {selectedTaskDetails && (
@@ -1209,38 +1480,98 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
               })()}
 
               {(() => {
-                const isDetailsRestart = selectedTaskDetails.task.command === 'system://service_restart' || selectedTaskDetails.task.input_config?.type === 'service_restart';
+                const isDetailsRestart = isServiceOrchestratorTask(selectedTaskDetails.task);
                 if (!isDetailsRestart) return null;
                 const inputCfg = selectedTaskDetails.task.input_config || {};
+                const orchAction = getOrchestratorAction(inputCfg);
+                const orchStyle = getOrchestratorActionStyle(orchAction);
+                const sids: number[] = Array.isArray(inputCfg.service_ids) ? inputCfg.service_ids : [];
+                const isAllPendingMode = orchAction === 'restart' && (inputCfg.target_mode === 'all_pending_restart' || sids.length === 0);
                 return (
-                  <div className="p-4 rounded-xl bg-cyan-500/5 border border-cyan-500/20 text-xs space-y-2">
-                    <div className="flex items-center gap-2 text-cyan-400 font-bold uppercase tracking-wider text-[11px]">
-                      <span>↻</span> {t('tasks.serviceRestart.badge', 'MAINTENANCE RESTART')}
+                  <div className="p-4 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] text-xs space-y-2">
+                    <div className={`flex items-center gap-2 ${orchStyle.accentTextClass} font-bold uppercase tracking-wider text-[11px]`}>
+                      <span>↻</span> {getOrchestratorBadgeLabel(orchAction)}
                     </div>
                     <div>
-                      <span className="text-text-secondary">{t('tasks.serviceRestart.sequenceTitle', 'Ordered Restart Sequence')}: </span>
-                      <span className="font-mono text-cyan-400 font-bold">
-                        {Array.isArray(inputCfg.service_ids) && inputCfg.service_ids.length > 0
-                          ? inputCfg.service_ids.map((id: number) => {
+                      <span className="text-text-secondary">
+                        {orchAction === 'start'
+                          ? t('tasks.serviceOrchestrator.sequenceStartTitle', 'Ordered Startup Sequence')
+                          : orchAction === 'stop'
+                            ? t('tasks.serviceOrchestrator.sequenceStopTitle', 'Ordered Shutdown Sequence')
+                            : t('tasks.serviceRestart.sequenceTitle', 'Ordered Restart Sequence')}:{' '}
+                      </span>
+                      <span className={`font-mono ${orchStyle.accentTextClass} font-bold`}>
+                        {isAllPendingMode
+                          ? t('tasks.serviceRestart.cardAllPending', 'All Pending Restart Services')
+                          : sids.map((id: number) => {
                               const s = allServices.find((svc: any) => svc.id === id);
                               return s ? `${s.name} (#${id})` : `Svc #${id}`;
-                            }).join(' → ')
-                          : '—'}
+                            }).join(' → ')}
                       </span>
                     </div>
                     <div className="flex items-center gap-6 flex-wrap">
                       <div>
-                        <span className="text-text-secondary">{t('tasks.serviceRestart.staggerDelay', 'Stagger Delay Between Restarts')}: </span>
+                        <span className="text-text-secondary">{t('tasks.serviceOrchestrator.staggerDelay', 'Stagger Delay Between Operations')}: </span>
                         <strong className="font-mono text-[var(--text-primary)]">
                           {inputCfg.stagger_delay_seconds ?? 5}s
                         </strong>
                       </div>
-                      <div>
-                        <span className="text-text-secondary">{t('tasks.serviceRestart.onlyIfRunning', 'Only restart if currently running')}: </span>
-                        <strong className="text-[var(--text-primary)]">
-                          {inputCfg.only_if_running ? t('common.enabled', 'Active') : t('common.disabled', 'Disabled')}
-                        </strong>
-                      </div>
+                      {orchAction === 'restart' && (
+                        <div>
+                          <span className="text-text-secondary">{t('tasks.serviceRestart.onlyIfRunning', 'Only restart if currently running')}: </span>
+                          <strong className="text-[var(--text-primary)]">
+                            {inputCfg.only_if_running ? t('common.enabled', 'Active') : t('common.disabled', 'Disabled')}
+                          </strong>
+                        </div>
+                      )}
+                      {orchAction === 'restart' && !isAllPendingMode && (
+                        <div>
+                          <span className="text-text-secondary">{t('tasks.serviceRestart.onlyIfPendingRestart', 'Only restart if pending changes')}: </span>
+                          <strong className="text-[var(--text-primary)]">
+                            {inputCfg.only_if_pending_restart ? t('common.enabled', 'Active') : t('common.disabled', 'Disabled')}
+                          </strong>
+                        </div>
+                      )}
+                      {orchAction === 'start' && (
+                        <div>
+                          <span className="text-text-secondary">{t('tasks.serviceOrchestrator.reconcileOnBoot', 'Reconcile Window on Boot')}: </span>
+                          <strong className="text-[var(--text-primary)]">
+                            {inputCfg.reconcile_on_boot ? t('common.enabled', 'Active') : t('common.disabled', 'Disabled')}
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {(() => {
+                if (!isMediaCleanupTask(selectedTaskDetails.task)) return null;
+                const inputCfg = selectedTaskDetails.task.input_config || {};
+                const stObj = mediaStorages.find((s: any) => Number(s.id) === Number(inputCfg.storage_id));
+                return (
+                  <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2">
+                    <div className="flex items-center gap-2 text-emerald-400 font-bold uppercase tracking-wider text-[11px]">
+                      <TrashIcon size={14} /> {t('tasks.mediaCleanup.badge', 'MEDIA CLEANUP')}
+                      {inputCfg.dry_run && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[9px]">
+                          {t('tasks.mediaCleanup.dryRunBadge', 'DRY RUN')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-6 flex-wrap font-mono">
+                      <span>{stObj ? `${stObj.name} (${stObj.path})` : `Storage #${inputCfg.storage_id}`}</span>
+                      <span>
+                        {inputCfg.folder_id
+                          ? `Folder #${inputCfg.folder_id} (${inputCfg.include_subfolders === false ? 'flat' : 'recursive'})`
+                          : inputCfg.scope_cloudhub_only
+                            ? '_cloudhub/ subtree'
+                            : t('tasks.mediaCleanup.cardAllVolume', 'entire volume')}
+                      </span>
+                      <span>origin={inputCfg.origin_filter || 'ffmpeg_output_only'}</span>
+                      {inputCfg.max_age_hours && <span>max_age={inputCfg.max_age_hours}h</span>}
+                      {inputCfg.max_usage_percent && <span>max_usage={inputCfg.max_usage_percent}%</span>}
+                      <span>purge_missing={inputCfg.purge_missing_records !== false ? 'on' : 'off'}</span>
                     </div>
                   </div>
                 );
@@ -1270,8 +1601,8 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               {exec.status}
                             </span>
                           </td>
-                          <td className="py-3 text-xs">{exec.started_at ? new Date(exec.started_at).toLocaleString() : 'N/A'}</td>
-                          <td className="py-3 text-xs">{exec.stopped_at ? new Date(exec.stopped_at).toLocaleString() : 'N/A'}</td>
+                          <td className="py-3 text-xs font-mono">{exec.started_at ? formatDateTime24h(exec.started_at, { includeSeconds: true }) : 'N/A'}</td>
+                          <td className="py-3 text-xs font-mono">{exec.stopped_at ? formatDateTime24h(exec.stopped_at, { includeSeconds: true }) : 'N/A'}</td>
                           <td className="py-3 font-mono text-xs">{exec.exit_code !== null ? exec.exit_code : '-'}</td>
                           <td className="py-3">
                             <div className="flex gap-2">
@@ -1312,10 +1643,15 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
               const taskConfig = (activeExec ? tasks.find(t => t.id === activeExec.task_id) : null) || lastExecTask || selectedTaskDetails?.task;
               const exec = activeExec || lastExecTask?.last_execution || historyExec;
 
-              const isRunning = exec?.status === 'running' || exec?.status === 'retrying';
-              const isServiceRestart = taskConfig?.command === 'system://service_restart' || taskConfig?.input_config?.type === 'service_restart';
+              const isRunning = activeExec
+                ? activeExec.status === 'running' || activeExec.status === 'retrying'
+                : hasLiveTelemetry
+                  ? false
+                  : exec?.status === 'running' || exec?.status === 'retrying';
+              const isServiceRestart = isServiceOrchestratorTask(taskConfig);
               const isForgeBuild = taskConfig?.command === 'system://forge_build' || taskConfig?.input_config?.type === 'forge_build';
-              const isSystemTask = Boolean(taskConfig?.is_system || taskConfig?.command?.startsWith('system://') || isServiceRestart || isForgeBuild);
+              const isMediaCleanup = isMediaCleanupTask(taskConfig);
+              const isSystemTask = Boolean(taskConfig?.is_system || taskConfig?.command?.startsWith('system://') || isServiceRestart || isForgeBuild || isMediaCleanup);
               const hasVideo = !isSystemTask && hasVideoTask(taskConfig);
               const showPreview = isRunning && hasVideo;
               
@@ -1338,7 +1674,9 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                         {showPreview
                           ? t('tasks.livePreviewVideo', 'Live Task Preview (MJPEG)')
                           : isServiceRestart
-                          ? t('tasks.serviceRestart.modalSubtitle', 'Service Maintenance Restart Orchestrator')
+                          ? t('tasks.serviceOrchestrator.modalSubtitle', 'Service Lifecycle Orchestrator (Start / Stop / Restart)')
+                          : isMediaCleanup
+                          ? t('tasks.mediaCleanup.modalSubtitle', 'Media Retention & Catalog Cleanup Routine')
                           : isSystemTask
                           ? t('tasks.systemTaskModalSubtitle', 'System Maintenance Routine & Logs')
                           : t('tasks.taskLogsSubtitle', 'Task Execution Status & Logs')}
@@ -1434,7 +1772,9 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               {t('common.services', 'Services')}
                             </div>
                             <div className="font-bold font-mono text-sm text-cyan-400">
-                              {(taskConfig?.input_config?.service_ids || []).length}
+                              {(taskConfig?.input_config?.target_mode === 'all_pending_restart' || !(taskConfig?.input_config?.service_ids || []).length)
+                                ? t('tasks.serviceRestart.modeAllPendingShort', 'Auto (Pending)')
+                                : (taskConfig?.input_config?.service_ids || []).length}
                             </div>
                           </div>
                           <div className="bg-white/5 border border-white/5 rounded-2xl p-4 text-center">
@@ -1461,12 +1801,12 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                           <div className="p-3 bg-white/[0.02] border border-white/5 rounded-xl flex items-center justify-between text-xs text-text-secondary flex-wrap gap-2 font-mono">
                             {exec.started_at && (
                               <span>
-                                {t('tasks.startedAtLabel', 'Started At')}: <strong className="text-[var(--text-primary)]">{new Date(exec.started_at).toLocaleString()}</strong>
+                                {t('tasks.startedAtLabel', 'Started At')}: <strong className="text-[var(--text-primary)]">{formatDateTime24h(exec.started_at, { includeSeconds: true })}</strong>
                               </span>
                             )}
                             {exec.stopped_at && (
                               <span>
-                                {t('tasks.stoppedAtLabel', 'Stopped At')}: <strong className="text-[var(--text-primary)]">{new Date(exec.stopped_at).toLocaleString()}</strong>
+                                {t('tasks.stoppedAtLabel', 'Stopped At')}: <strong className="text-[var(--text-primary)]">{formatDateTime24h(exec.stopped_at, { includeSeconds: true })}</strong>
                               </span>
                             )}
                             {exec.exit_code !== null && (
@@ -1487,11 +1827,19 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               </h4>
                             </div>
                             <span className="text-[11px] text-text-secondary font-mono">
-                              {(taskConfig?.input_config?.service_ids || []).length} {t('common.services', 'services')} · {taskConfig?.input_config?.stagger_delay_seconds ?? 5}s {t('tasks.serviceRestart.staggerDelayShort', 'delay')}
+                              {(taskConfig?.input_config?.target_mode === 'all_pending_restart' || !(taskConfig?.input_config?.service_ids || []).length)
+                                ? t('tasks.serviceRestart.cardAllPending', 'All Pending Restart Services')
+                                : `${(taskConfig?.input_config?.service_ids || []).length} ${t('common.services', 'services')}`}
+                              {' · '}
+                              {taskConfig?.input_config?.stagger_delay_seconds ?? 5}s {t('tasks.serviceRestart.staggerDelayShort', 'delay')}
                             </span>
                           </div>
 
-                          {(taskConfig?.input_config?.service_ids || []).length === 0 ? (
+                          {(taskConfig?.input_config?.target_mode === 'all_pending_restart' || !(taskConfig?.input_config?.service_ids || []).length) ? (
+                            <div className="py-4 px-3 text-center text-xs text-cyan-400 bg-cyan-500/5 border border-cyan-500/20 rounded-xl">
+                              {t('tasks.serviceRestart.allPendingInfo', 'Automatically detects all services with pending restart changes at runtime and restarts them sequentially by startup order.')}
+                            </div>
+                          ) : (taskConfig?.input_config?.service_ids || []).length === 0 ? (
                             <div className="py-6 text-center text-xs text-text-secondary italic">
                               {t('tasks.serviceRestart.emptySequence', 'No services added yet.')}
                             </div>
@@ -1572,7 +1920,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               {t('tasks.startedAtLabel', 'Started At')}
                             </div>
                             <div className="font-mono text-xs text-[var(--text-primary)]">
-                              {exec?.started_at ? new Date(exec.started_at).toLocaleTimeString() : 'N/A'}
+                              {exec?.started_at ? formatTime24h(exec.started_at, { includeSeconds: true }) : 'N/A'}
                             </div>
                           </div>
                           <div className="bg-white/5 border border-white/5 rounded-2xl p-4 text-center">
@@ -1580,7 +1928,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               {t('tasks.stoppedAtLabel', 'Stopped At')}
                             </div>
                             <div className="font-mono text-xs text-[var(--text-primary)]">
-                              {exec?.stopped_at ? new Date(exec.stopped_at).toLocaleTimeString() : (isRunning ? t('common.running', 'Running...') : 'N/A')}
+                              {exec?.stopped_at ? formatTime24h(exec.stopped_at, { includeSeconds: true }) : (isRunning ? t('common.running', 'Running...') : 'N/A')}
                             </div>
                           </div>
                         </div>
@@ -1666,13 +2014,13 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                               <div className="bg-white/5 border border-white/5 rounded-2xl p-4 text-center">
                                 <div className="text-[10px] uppercase font-bold text-text-secondary mb-1">Started At</div>
                                 <div className="font-mono text-xs text-[var(--text-primary)]">
-                                  {exec?.started_at ? new Date(exec.started_at).toLocaleTimeString() : 'N/A'}
+                                  {exec?.started_at ? formatTime24h(exec.started_at, { includeSeconds: true }) : 'N/A'}
                                 </div>
                               </div>
                               <div className="bg-white/5 border border-white/5 rounded-2xl p-4 text-center">
                                 <div className="text-[10px] uppercase font-bold text-text-secondary mb-1">Stopped At</div>
                                 <div className="font-mono text-xs text-[var(--text-primary)]">
-                                  {exec?.stopped_at ? new Date(exec.stopped_at).toLocaleTimeString() : 'N/A'}
+                                  {exec?.stopped_at ? formatTime24h(exec.stopped_at, { includeSeconds: true }) : 'N/A'}
                                 </div>
                               </div>
                             </div>
@@ -1706,7 +2054,7 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                         ) : (
                           logs.map((log) => (
                             <div key={log.id} className="leading-relaxed whitespace-pre-wrap flex gap-4">
-                              <span className="text-text-secondary select-none">[{new Date(log.timestamp).toLocaleTimeString()}]</span>
+                              <span className="text-text-secondary select-none">[{formatTime24h(log.timestamp, { includeSeconds: true })}]</span>
                               <span className={log.level === 'error' ? 'text-red-400 font-bold' : log.level === 'warning' ? 'text-brand-orange' : 'text-[var(--text-primary)]'}>
                                 {log.message}
                               </span>
@@ -1758,10 +2106,12 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
       )}
 
       {showAddModal && (Boolean(editingTask) || taskCreationStep === 'form') && (() => {
-        const isEditingServiceRestart = editingTask && (editingTask.command === 'system://service_restart' || editingTask.input_config?.type === 'service_restart');
+        const isEditingServiceRestart = editingTask && isServiceOrchestratorTask(editingTask);
         const isEditingForgeBuild = editingTask && (editingTask.command === 'system://forge_build' || editingTask.input_config?.type === 'forge_build');
+        const isEditingMediaCleanup = editingTask && isMediaCleanupTask(editingTask);
         const showServiceRestartForm = (editingTask && isEditingServiceRestart) || (!editingTask && newTaskCategory === 'service_restart');
         const showForgeBuildForm = (editingTask && isEditingForgeBuild) || (!editingTask && newTaskCategory === 'forge_build');
+        const showMediaCleanupForm = (editingTask && isEditingMediaCleanup) || (!editingTask && newTaskCategory === 'media_cleanup');
 
         return (
           <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-50">
@@ -1777,18 +2127,22 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
               </button>
               
               <div className="flex items-center justify-between mb-3 pr-8 flex-shrink-0 gap-3 flex-wrap">
-                <h3 className={`text-base font-bold tracking-wide uppercase ${showForgeBuildForm ? 'text-brand-orange' : showServiceRestartForm ? 'text-cyan-400' : 'text-brand-lime'}`}>
+                <h3 className={`text-base font-bold tracking-wide uppercase ${showForgeBuildForm ? 'text-brand-orange' : showServiceRestartForm ? 'text-cyan-400' : showMediaCleanupForm ? 'text-emerald-400' : 'text-brand-lime'}`}>
                   {editingTask
                     ? (isEditingServiceRestart
-                      ? t('tasks.serviceRestart.titleEdit', 'Edit Service Maintenance Restart Task')
-                      : isEditingForgeBuild
-                        ? t('tasks.forgeBuild.titleEdit', 'Edit Forge Nightly / Deferred Build Task')
-                        : t('tasks.editTask', 'Edit Scheduled Task'))
+                      ? t('tasks.serviceOrchestrator.titleEdit', 'Edit Service Orchestrator Task')
+                      : isEditingMediaCleanup
+                        ? t('tasks.mediaCleanup.titleEdit', 'Edit Media Retention & Cleanup Task')
+                        : isEditingForgeBuild
+                          ? t('tasks.forgeBuild.titleEdit', 'Edit Forge Nightly / Deferred Build Task')
+                          : t('tasks.editTask', 'Edit Scheduled Task'))
                     : (newTaskCategory === 'service_restart'
-                      ? t('tasks.serviceRestart.titleNew', 'New Service Maintenance Restart Task')
-                      : newTaskCategory === 'forge_build'
-                        ? t('tasks.forgeBuild.titleNew', 'New Forge Nightly / Deferred Build Task')
-                        : t('tasks.newTask', 'New Scheduled Task'))}
+                      ? t('tasks.serviceOrchestrator.titleNew', 'New Service Orchestrator Task')
+                      : newTaskCategory === 'media_cleanup'
+                        ? t('tasks.mediaCleanup.titleNew', 'New Media Retention & Cleanup Task')
+                        : newTaskCategory === 'forge_build'
+                          ? t('tasks.forgeBuild.titleNew', 'New Forge Nightly / Deferred Build Task')
+                          : t('tasks.newTask', 'New Scheduled Task'))}
                 </h3>
 
                 {!editingTask && (
@@ -1812,6 +2166,17 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                   }}
                   onSubmit={handleSaveTask}
                 />
+              ) : showMediaCleanupForm ? (
+                <MediaCleanupTaskForm
+                  API={API}
+                  initialConfig={editingTask}
+                  permissions={permissions}
+                  onCancel={() => {
+                    setShowAddModal(false);
+                    setEditingTask(null);
+                  }}
+                  onSubmit={handleSaveTask}
+                />
               ) : showServiceRestartForm ? (
                 <ServiceRestartTaskForm
                   API={API}
@@ -1827,6 +2192,8 @@ export const ScheduledTasks: React.FC<ScheduledTasksProps> = ({ API, taskExecuti
                 <ProcessConfigForm
                   isTask={true}
                   initialConfig={editingTask}
+                  broadcastStandard={normalizeBroadcastStandard(settings?.broadcast_standard)}
+                  defaultDecklinkFormat={resolveDefaultDecklinkFormat(settings)}
                   canChangeStreamMode={editingTask ? hasMinLevel(getTaskLevel(permissions, editingTask), 'admin') : true}
                   onCancel={() => {
                     setShowAddModal(false);

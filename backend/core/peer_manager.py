@@ -38,6 +38,12 @@ class PeerManager:
             db_session = timeout_seconds
             timeout_seconds = 90
         now = time.time()
+        try:
+            from core.resource_lock_manager import resource_lock_manager
+            resource_lock_manager.purge_expired_peer_locks(timeout_seconds=timeout_seconds)
+        except Exception as err:
+            logger.warning(f"Failed to purge expired peer path locks: {err}")
+
         for svc_id in list(self._active_remote_leases.keys()):
             leases = self._active_remote_leases[svc_id]
             for tok in list(leases.keys()):
@@ -77,6 +83,83 @@ class PeerManager:
             results.append(f"peer:{label}")
         return results
 
+    @staticmethod
+    def extract_peer_lease_targets(
+        cfg: Optional[Dict[str, Any]],
+        out_cfg: Optional[Dict[str, Any]],
+        in_cfg: Optional[Dict[str, Any]],
+    ) -> List[Tuple[int, int, Optional[str]]]:
+        """
+        Extracts active `(peer_node_id, peer_service_id, resource_path)` lease targets
+        while ignoring stale/zombie peer metadata on non-peer or manual I/O configurations.
+        """
+        from core.resource_lock_manager import resource_lock_manager
+
+        _PEER_OUTPUT_TYPES = {"srt", "rtsp", "rtmp", "whip", "icecast"}
+        _PEER_INPUT_TYPES = {"srt", "rtsp", "rtmp", "hls", "whip", "icecast", "http_audio"}
+
+        targets: List[Tuple[int, int, Optional[str]]] = []
+        seen = set()
+
+        def _add(p_node: Any, p_svc: Any, r_path: Optional[str]) -> None:
+            if p_node is None or p_svc is None or p_node == "" or p_svc == "":
+                return
+            try:
+                item = (int(p_node), int(p_svc), r_path)
+            except (ValueError, TypeError):
+                return
+            if item not in seen:
+                seen.add(item)
+                targets.append(item)
+
+        if isinstance(out_cfg, dict):
+            out_type = (out_cfg.get("type") or "").lower()
+            is_manual_or_external = (
+                (out_type in ("srt", "rtsp", "rtmp", "whip") and (
+                    out_cfg.get("mediamtx_mode") is False
+                    or out_cfg.get("service_target") == "manual"
+                    or out_cfg.get("mediamtx_target_type") == "external"
+                ))
+                or (out_type == "icecast" and out_cfg.get("icecast_mode") == "remote")
+            )
+            if out_type in _PEER_OUTPUT_TYPES and not is_manual_or_external:
+                p_node = out_cfg.get("peer_node_id")
+                p_svc = out_cfg.get("peer_service_id")
+                if p_node and p_svc:
+                    res_info = resource_lock_manager.extract_resource_info(out_cfg)
+                    res_path = res_info["resource_path"] if res_info else None
+                    _add(p_node, p_svc, res_path)
+
+        input_candidates: List[Dict[str, Any]] = []
+        if isinstance(in_cfg, dict):
+            if "input1" in in_cfg and isinstance(in_cfg.get("input1"), dict):
+                input_candidates.append(in_cfg["input1"])
+            else:
+                input_candidates.append(in_cfg)
+            if in_cfg.get("use_secondary_input") and isinstance(in_cfg.get("input2"), dict):
+                input_candidates.append(in_cfg["input2"])
+
+        if isinstance(cfg, dict):
+            fb = cfg.get("fallback_input")
+            wd = cfg.get("signal_watchdog") or {}
+            if isinstance(fb, dict) and wd.get("enabled") is not False and wd.get("reaction_mode") == "switch_to_fallback":
+                if isinstance(fb.get("input1"), dict):
+                    input_candidates.append(fb["input1"])
+                if fb.get("use_secondary_input") and isinstance(fb.get("input2"), dict):
+                    input_candidates.append(fb["input2"])
+
+        for sub in input_candidates:
+            in_type = (sub.get("type") or "").lower()
+            is_external = (
+                sub.get("service_target") == "manual"
+                or sub.get("mediamtx_target_type") == "external"
+                or sub.get("icecast_target_type") == "external"
+            )
+            if in_type in _PEER_INPUT_TYPES and not is_external:
+                _add(sub.get("peer_node_id"), sub.get("peer_service_id"), None)
+
+        return targets
+
     def send_all_active_remote_heartbeats(self, db_session) -> None:
         """
         Sends HEARTBEAT RPC for all locally running services and tasks
@@ -84,7 +167,6 @@ class PeerManager:
         Includes resource_path to auto-restore remote publisher locks.
         """
         from database.models import Service, ScheduledTask
-        from core.resource_lock_manager import resource_lock_manager
         active_leases = set()
 
         try:
@@ -92,16 +174,9 @@ class PeerManager:
             for s in running_services:
                 cfg = s.config or {}
                 out_cfg = cfg.get("output_config", {}) or (s.output_config or {})
-                inp_cfg = cfg.get("input_config", {}) or (s.input_config or {})
-                p_node = out_cfg.get("peer_node_id") or inp_cfg.get("peer_node_id")
-                p_svc = out_cfg.get("peer_service_id") or inp_cfg.get("peer_service_id")
-                if p_node and p_svc:
-                    try:
-                        res_info = resource_lock_manager.extract_resource_info(out_cfg)
-                        res_path = res_info["resource_path"] if res_info else None
-                        active_leases.add((int(p_node), int(p_svc), res_path))
-                    except (ValueError, TypeError):
-                        pass
+                in_cfg = cfg.get("input_config", {}) or (s.input_config or {})
+                for item in self.extract_peer_lease_targets(cfg, out_cfg, in_cfg):
+                    active_leases.add(item)
         except Exception as e:
             logger.warning(f"Failed to query running services for peer heartbeat: {e}")
 
@@ -109,16 +184,9 @@ class PeerManager:
             running_tasks = db_session.query(ScheduledTask).filter(ScheduledTask.status == "running").all()
             for t in running_tasks:
                 out_cfg = t.output_config or {}
-                inp_cfg = t.input_config or {}
-                p_node = out_cfg.get("peer_node_id") or inp_cfg.get("peer_node_id")
-                p_svc = out_cfg.get("peer_service_id") or inp_cfg.get("peer_service_id")
-                if p_node and p_svc:
-                    try:
-                        res_info = resource_lock_manager.extract_resource_info(out_cfg)
-                        res_path = res_info["resource_path"] if res_info else None
-                        active_leases.add((int(p_node), int(p_svc), res_path))
-                    except (ValueError, TypeError):
-                        pass
+                in_cfg = t.input_config or {}
+                for item in self.extract_peer_lease_targets(None, out_cfg, in_cfg):
+                    active_leases.add(item)
         except Exception as e:
             logger.debug(f"Failed to query running tasks for peer heartbeat: {e}")
 
@@ -290,6 +358,7 @@ class PeerManager:
 
         elif action == "GET_RESOURCE_LOCKS":
             from core.resource_lock_manager import resource_lock_manager
+            self.purge_expired_leases()
             raw_svc_id = req.get("service_id")
             all_locks = resource_lock_manager.get_active_locks()
             if raw_svc_id is not None:
@@ -307,6 +376,7 @@ class PeerManager:
             res_payload = {"status": "OK", "locks": filtered_locks}
 
         elif action == "ACQUIRE_LEASE":
+            self.purge_expired_leases()
             raw_svc_id = req.get("service_id")
             resource_path = req.get("resource_path")
             try:
@@ -405,19 +475,25 @@ class PeerManager:
 
         elif action == "RELEASE_LEASE":
             raw_svc_id = req.get("service_id")
+            resource_path = req.get("resource_path")
             try:
                 svc_id = int(raw_svc_id)
             except (ValueError, TypeError):
                 svc_id = raw_svc_id
-            if svc_id in self._active_remote_leases:
+
+            remaining_path_locks = False
+            try:
+                from core.resource_lock_manager import resource_lock_manager
+                resource_lock_manager.release_peer_locks(token_id, service_id=svc_id, resource_path=resource_path)
+                if resource_path is not None:
+                    remaining_path_locks = resource_lock_manager.has_peer_locks(token_id, service_id=svc_id)
+            except Exception as err:
+                logger.warning(f"Failed to release peer locks on RELEASE_LEASE: {err}")
+
+            if svc_id in self._active_remote_leases and (resource_path is None or not remaining_path_locks):
                 self._active_remote_leases[svc_id].pop(token_id, None)
                 if not self._active_remote_leases[svc_id]:
                     del self._active_remote_leases[svc_id]
-            try:
-                from core.resource_lock_manager import resource_lock_manager
-                resource_lock_manager.release_peer_locks(token_id, service_id=svc_id, resource_path=req.get("resource_path"))
-            except Exception as err:
-                logger.warning(f"Failed to release peer locks on RELEASE_LEASE: {err}")
             res_payload = {"status": "LEASE_RELEASED"}
 
         else:

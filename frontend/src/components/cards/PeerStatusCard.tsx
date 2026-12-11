@@ -15,9 +15,14 @@ export interface PeerTelemetryItem {
 interface PeerStatusCardProps {
   peers?: PeerTelemetryItem[];
   onRefreshAll?: () => void;
+  canSync?: boolean;
 }
 
-export const PeerStatusCard: React.FC<PeerStatusCardProps> = ({ peers = [], onRefreshAll }) => {
+export const PeerStatusCard: React.FC<PeerStatusCardProps> = ({
+  peers = [],
+  onRefreshAll,
+  canSync = true,
+}) => {
   const { t } = useTranslation();
   const [syncingId, setSyncingId] = useState<number | null>(null);
 
@@ -110,15 +115,17 @@ export const PeerStatusCard: React.FC<PeerStatusCardProps> = ({ peers = [], onRe
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  disabled={isSyncing}
-                  onClick={() => handleSync(peer.id)}
-                  title={t('dashboard.peerStatus.syncTooltip', 'Refresh connection & catalog')}
-                  className="p-1 rounded bg-[var(--bg-card)] border border-[var(--glass-border)] text-[var(--text-secondary)] hover:text-cyan-300 hover:border-cyan-500/40 transition-colors disabled:opacity-50"
-                >
-                  <span className={`inline-block text-xs ${isSyncing ? 'animate-spin' : ''}`}>↻</span>
-                </button>
+                {canSync && (
+                  <button
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={() => handleSync(peer.id)}
+                    title={t('dashboard.peerStatus.syncTooltip', 'Refresh connection & catalog')}
+                    className="p-1 rounded bg-[var(--bg-card)] border border-[var(--glass-border)] text-[var(--text-secondary)] hover:text-cyan-300 hover:border-cyan-500/40 transition-colors disabled:opacity-50"
+                  >
+                    <span className={`inline-block text-xs ${isSyncing ? 'animate-spin' : ''}`}>↻</span>
+                  </button>
+                )}
               </div>
             </div>
           );

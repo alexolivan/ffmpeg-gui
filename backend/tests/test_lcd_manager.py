@@ -96,3 +96,55 @@ def test_peer_led_profile_states():
     assert evaluate_peer_color("warn") == "yellow"
     assert evaluate_peer_color("ok") == "green"
 
+
+def test_manager_start_failure_keeps_disconnected():
+    import serial
+    with patch("serial.Serial", side_effect=serial.SerialException("No such file: /dev/ttyACM0")):
+        mgr = LCDManager(None, None, None, port="/dev/ttyACM0")
+        assert mgr.is_connected is False
+        mgr.start()
+        assert mgr._running is False
+        assert mgr.is_connected is False
+        assert mgr._read_task is None
+        assert mgr._refresh_task is None
+        assert mgr._dim_task is None
+        assert mgr._led_task is None
+        assert mgr._db_poll_task is None
+
+
+@pytest.mark.asyncio
+@patch("serial.Serial")
+async def test_manager_is_connected_lifecycle(mock_serial):
+    mock_ser = MagicMock()
+    mock_ser.is_open = True
+    mock_serial.return_value = mock_ser
+
+    mgr = LCDManager(None, None, None, port="/dev/ttyACM0")
+    assert mgr.is_connected is False
+    mgr.start()
+    assert mgr._running is True
+    assert mgr.is_connected is True
+    mgr.stop()
+    assert mgr._running is False
+    assert mgr.is_connected is False
+    assert mgr.driver.ser is None
+
+
+@pytest.mark.asyncio
+async def test_read_loop_marks_disconnected_on_serial_exception():
+    import serial
+    from unittest.mock import PropertyMock
+
+    mgr = LCDManager(None, None, None, port="/dev/ttyACM0")
+    mock_ser = MagicMock()
+    mock_ser.is_open = True
+    type(mock_ser).in_waiting = PropertyMock(side_effect=serial.SerialException("Device disconnected"))
+    mgr.driver.ser = mock_ser
+    mgr._running = True
+    mgr._locator_active = True
+
+    await mgr._read_loop()
+    assert mgr._running is False
+    assert mgr.is_connected is False
+    assert mgr.locator_active is False
+

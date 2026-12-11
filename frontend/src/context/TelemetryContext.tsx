@@ -278,6 +278,8 @@ export const useTelemetry = (): TelemetryContextType => {
   return ctx;
 };
 
+export const useOptionalTelemetry = (): TelemetryContextType | null => useContext(TelemetryContext);
+
 export const useTelemetrySubscription = (
   topic: string,
   id: number | undefined,

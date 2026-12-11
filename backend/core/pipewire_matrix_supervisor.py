@@ -250,31 +250,63 @@ class PipeWireMatrixSupervisor:
                         if "input2" in inp_cfg:
                             check_inputs.append(inp_cfg.get("input2"))
 
-                    for inp in check_inputs:
-                        if isinstance(inp, dict) and inp.get("type") in ("pipewire", "pipewire_hub"):
-                            cand_id = inp.get("provider_service_id") or inp.get("pipewire_service_id")
-                            if (cand_id and int(cand_id) == self.hub_id) or (not cand_id and is_single_hub):
-                                sink_id = inp.get("sink_id") or inp.get("device") or default_sink
-                                clean_sink = sink_id.replace(".monitor", "")
-                                consumer_node = f"ffmpeg_service_{svc.id}"
-                                sink_label = sink_name_map.get(clean_sink, clean_sink)
-                                description = f"{sink_label}.monitor → {svc_label}"
-                                desired.append(
-                                    DesiredLink(
-                                        source_id=f"{clean_sink}.monitor",
-                                        target_id=consumer_node,
-                                        source_ports=[f"{clean_sink}:monitor_FL", f"{clean_sink}:monitor_FR"],
-                                        target_ports=[f"{consumer_node}:input_FL", f"{consumer_node}:input_FR"],
-                                        link_type="monitor_capture",
-                                        description=description,
-                                        source_entity_type="sink",
-                                        target_entity_type="service",
-                                        target_entity_id=svc.id,
-                                        source_label=f"{sink_label}.monitor",
-                                        target_label=svc_label,
-                                        target_aliases=[f"ffmpeg_service_{svc.id}", f"ffmpeg_proc_{svc.id}", f"ffmpeg_{svc.id}", svc.name, "ffmpeg"]
-                                    )
+                    ingest_groups = [
+                        (
+                            check_inputs,
+                            f"ffmpeg_service_{svc.id}",
+                            svc_label,
+                            [f"ffmpeg_service_{svc.id}", f"ffmpeg_proc_{svc.id}", f"ffmpeg_{svc.id}", svc.name, "ffmpeg"],
+                        )
+                    ]
+
+                    try:
+                        from core.zmq_fallback import is_zmq_fallback_enabled
+                    except ImportError:
+                        from backend.core.zmq_fallback import is_zmq_fallback_enabled
+
+                    if is_zmq_fallback_enabled(cfg):
+                        fb_cfg = cfg.get("fallback_input") or {}
+                        if isinstance(fb_cfg, dict):
+                            fb_inputs = [fb_cfg]
+                            if "input1" in fb_cfg:
+                                fb_inputs.append(fb_cfg.get("input1"))
+                            if fb_cfg.get("use_secondary_input") and "input2" in fb_cfg:
+                                fb_inputs.append(fb_cfg.get("input2"))
+                            fb_node = f"ffmpeg_service_{svc.id}_fallback"
+                            ingest_groups.append(
+                                (
+                                    fb_inputs,
+                                    fb_node,
+                                    f"{svc_label} (Fallback)",
+                                    [fb_node, f"{svc.name} (Fallback)"],
                                 )
+                            )
+
+                    for group_inputs, consumer_node, consumer_label, target_aliases in ingest_groups:
+                        for inp in group_inputs:
+                            if isinstance(inp, dict) and inp.get("type") in ("pipewire", "pipewire_hub"):
+                                cand_id = inp.get("provider_service_id") or inp.get("pipewire_service_id")
+                                if (cand_id and int(cand_id) == self.hub_id) or (not cand_id and is_single_hub):
+                                    sink_id = inp.get("sink_id") or inp.get("device") or default_sink
+                                    clean_sink = sink_id.replace(".monitor", "")
+                                    sink_label = sink_name_map.get(clean_sink, clean_sink)
+                                    description = f"{sink_label}.monitor → {consumer_label}"
+                                    desired.append(
+                                        DesiredLink(
+                                            source_id=f"{clean_sink}.monitor",
+                                            target_id=consumer_node,
+                                            source_ports=[f"{clean_sink}:monitor_FL", f"{clean_sink}:monitor_FR"],
+                                            target_ports=[f"{consumer_node}:input_FL", f"{consumer_node}:input_FR"],
+                                            link_type="monitor_capture",
+                                            description=description,
+                                            source_entity_type="sink",
+                                            target_entity_type="service",
+                                            target_entity_id=svc.id,
+                                            source_label=f"{sink_label}.monitor",
+                                            target_label=consumer_label,
+                                            target_aliases=target_aliases
+                                        )
+                                    )
 
                     # B. Publish to PipeWire (FFmpeg outputs sound to virtual sink)
                     if isinstance(out_cfg, dict) and out_cfg.get("type") in ("pipewire", "pipewire_hub"):
@@ -673,10 +705,15 @@ class PipeWireMatrixSupervisor:
 
             # Watchdog for running FFmpeg services: if alive in OS but missing from PipeWire graph
             if dl.target_entity_type == "service" and dl.target_entity_id:
+                track_key: Any = (
+                    f"{dl.target_entity_id}_fallback"
+                    if isinstance(dl.target_id, str) and dl.target_id.endswith("_fallback")
+                    else dl.target_entity_id
+                )
                 if dst_ready:
-                    self._missing_node_counts.pop(dl.target_entity_id, None)
+                    self._missing_node_counts.pop(track_key, None)
                 else:
-                    self._check_and_trigger_consumer_reconnect(dl.target_entity_id, "consumer")
+                    self._check_and_trigger_consumer_reconnect(dl.target_entity_id, "consumer", tracker_key=track_key)
             elif dl.source_entity_type == "service" and dl.source_entity_id:
                 if src_ready:
                     self._missing_node_counts.pop(dl.source_entity_id, None)
@@ -692,22 +729,23 @@ class PipeWireMatrixSupervisor:
             "routes": routes_telemetry
         })
 
-    def _check_and_trigger_consumer_reconnect(self, svc_id: int, role: str):
+    def _check_and_trigger_consumer_reconnect(self, svc_id: int, role: str, tracker_key: Optional[Any] = None):
         """
         Detects if a running service or kiosk is missing its PipeWire audio port/node
         (e.g. after a PipeWire restart or severed Pulse socket) and triggers reconnect.
         """
         if not self.pm:
             return
+        track_key = tracker_key if tracker_key is not None else svc_id
         target_pid = getattr(self.pm, "reattached_pids", {}).get(svc_id)
         proc = getattr(self.pm, "processes", {}).get(svc_id)
         is_alive = (proc is not None and getattr(proc, "returncode", None) is None) or (bool(target_pid) and psutil.pid_exists(target_pid))
         if not is_alive:
-            self._missing_node_counts.pop(svc_id, None)
+            self._missing_node_counts.pop(track_key, None)
             return
 
-        count = self._missing_node_counts.get(svc_id, 0) + 1
-        self._missing_node_counts[svc_id] = count
+        count = self._missing_node_counts.get(track_key, 0) + 1
+        self._missing_node_counts[track_key] = count
 
         try:
             loop = asyncio.get_running_loop()
@@ -720,7 +758,7 @@ class PipeWireMatrixSupervisor:
         # After >= 4 consecutive ticks (~6 seconds) and >= 30 seconds cooldown
         if count >= 4 and (now_t - last_t > 30.0):
             self._last_reconnect_attempt[svc_id] = now_t
-            self._missing_node_counts[svc_id] = 0
+            self._missing_node_counts[track_key] = 0
             logger.info(
                 f"[PipeWireSupervisor #{self.hub_id}] Active {role} service #{svc_id} missing "
                 f"from PipeWire graph after {count * 1.5:.1f}s. Requesting reconnection restart..."

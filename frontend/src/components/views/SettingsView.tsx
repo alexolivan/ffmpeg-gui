@@ -10,13 +10,20 @@ import { BruteForceProtectionCard } from './settings/BruteForceProtectionCard';
 import { FirewallPortMatrixCard } from './settings/FirewallPortMatrixCard';
 import { CloudHubSettingsCard } from './settings/CloudHubSettingsCard';
 import { MetricsExporterSettingsCard } from './settings/MetricsExporterSettingsCard';
-import { AuditLogCard } from './settings/AuditLogCard';
 
 import { NetworkInterfaceSelector } from '../common/NetworkInterfaceSelector';
 import { AliasField } from '../common/AliasField';
 import { SearchableSelect } from '../common/SearchableSelect';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { canAccessDomain, getDomainLevel, type EdgePermissionsSummary } from '../../utils/permissions';
+import {
+  DECKLINK_PRESETS_50HZ,
+  DECKLINK_PRESETS_60HZ,
+  getRecommendedDecklinkFormat,
+  normalizeBroadcastStandard,
+  resolveDefaultDecklinkFormat,
+  type BroadcastStandard,
+} from '../../utils/broadcastStandard';
 
 const STORAGE_TYPES = ['build', 'media', 'hls', 'logs', 'sdk', 'preview', 'cache'] as const;
 
@@ -122,7 +129,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const settingsLevel = getDomainLevel(permissions, 'settings');
   const canManageSettings = canAccessDomain(permissions, 'settings', 'manage');
   const isAdminSettings = canAccessDomain(permissions, 'settings', 'admin');
-  const [activeTab, setActiveTab] = useState<'general' | 'software' | 'lcd' | 'storage' | 'network' | 'security' | 'backup' | 'audit'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'software' | 'lcd' | 'storage' | 'network' | 'security' | 'backup'>('general');
 
   useEffect(() => {
     if (!isAdminSettings && (activeTab === 'security' || activeTab === 'backup')) {
@@ -163,9 +170,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const hasLcdHardware = capabilities ? !!(
     capabilities?.lcd?.available ||
-    systemTelemetry?.lcd?.connected ||
-    settings?.lcd_enabled
+    systemTelemetry?.lcd?.connected
   ) : true;
+  const hasDecklinkHardware = Boolean(capabilities?.decklink?.available);
 
   useEffect(() => {
     if (activeTab === 'lcd' && !hasLcdHardware) {
@@ -608,6 +615,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [theme, setTheme] = useState<string>(settings?.theme || localStorage.getItem('app_theme') || 'studio-dark');
   const [language, setLanguage] = useState(settings.language || 'en');
+  const [broadcastStandard, setBroadcastStandard] = useState<BroadcastStandard>(() =>
+    normalizeBroadcastStandard(settings?.broadcast_standard)
+  );
+  const [defaultDecklinkFormat, setDefaultDecklinkFormat] = useState<string>(() =>
+    resolveDefaultDecklinkFormat(settings)
+  );
   const [nodeName, setNodeName] = useState(settings.node_name || '');
   const [logoText, setLogoText] = useState(settings.logo_text || '');
   const [lcdAlias, setLcdAlias] = useState(settings.lcd_alias || 'NODE-01');
@@ -644,9 +657,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setLoggingCompressionEnabled(settings.logging_compression_enabled || false);
     setLoggingRetentionDays(settings.logging_retention_days || 7);
     setLoggingTimestampTz(settings.logging_timestamp_tz || 'utc');
+    setBroadcastStandard(normalizeBroadcastStandard(settings.broadcast_standard));
+    setDefaultDecklinkFormat(resolveDefaultDecklinkFormat(settings));
   }, [
     settings.theme,
     settings.language,
+    settings.broadcast_standard,
+    settings.default_decklink_format,
     settings.node_name,
     settings.logo_text,
     settings.lcd_alias,
@@ -666,6 +683,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTheme(themeKey);
     document.documentElement.setAttribute('data-theme', themeKey);
     localStorage.setItem('app_theme', themeKey);
+  };
+
+  const handleSelectBroadcastStandard = (nextStd: BroadcastStandard) => {
+    setBroadcastStandard(nextStd);
+    const prevRecommended = getRecommendedDecklinkFormat(nextStd === '60hz' ? '50hz' : '60hz');
+    if (defaultDecklinkFormat === prevRecommended) {
+      setDefaultDecklinkFormat(getRecommendedDecklinkFormat(nextStd));
+    }
   };
 
   const [lcdEnabled, setLcdEnabled] = useState(settings.lcd_enabled || false);
@@ -734,6 +759,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const hasChanges = 
     theme !== (settings.theme || 'studio-dark') ||
     language !== (settings.language || 'en') ||
+    broadcastStandard !== normalizeBroadcastStandard(settings.broadcast_standard) ||
+    defaultDecklinkFormat !== resolveDefaultDecklinkFormat(settings) ||
     nodeName !== (settings.node_name || '') || 
     logoText !== (settings.logo_text || '') ||
     lcdAlias !== (settings.lcd_alias || 'NODE-01') ||
@@ -814,6 +841,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ...settings,
         theme,
         language,
+        broadcast_standard: broadcastStandard,
+        default_decklink_format: defaultDecklinkFormat,
         node_name: nodeName,
         logo_text: logoText,
         lcd_alias: lcdAlias,
@@ -1123,18 +1152,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </>
         )}
-        <button
-          type="button"
-          onClick={() => setActiveTab('audit')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all whitespace-nowrap shrink-0 ${
-            activeTab === 'audit'
-              ? 'bg-brand-lime/15 text-brand-lime border border-brand-lime/30 shadow-sm'
-              : 'text-text-secondary hover:bg-[var(--input-bg)] hover:text-[var(--text-primary)] border border-transparent'
-          }`}
-        >
-          <span className="text-sm">🛡️</span>
-          {t('settings.tabs.audit', 'AUDIT LOG')}
-        </button>
       </div>
 
 
@@ -1264,6 +1281,95 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   })}
                 </div>
               </div>
+            </div>
+
+            {/* TAB 1: General -> Broadcast Video Standard Card */}
+            <div className="glass-card p-4 !rounded-2xl space-y-4 animate-in fade-in duration-300">
+              <div className="flex items-center gap-1.5 border-b border-[var(--glass-border)] pb-2 mb-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-brand-orange" />
+                <h4 className="text-brand-orange font-bold text-xs uppercase tracking-wider">
+                  {t('settings.broadcastStandard.title', 'BROADCAST VIDEO STANDARD')}
+                </h4>
+              </div>
+
+              <p className="text-xs text-text-secondary">
+                {t(
+                  'settings.broadcastStandard.description',
+                  'Select the regional broadcast standard used as the default for new Virtual Desktops, test generators, and DeckLink capture/playout sources (existing services are not modified).'
+                )}
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {[
+                  {
+                    code: '50hz' as BroadcastStandard,
+                    badge: '50 Hz',
+                    title: t('settings.broadcastStandard.palTitle', 'Europe / PAL / EBU'),
+                    subtitle: t('settings.broadcastStandard.palDesc', '25 fps / 50 fps · 50i (Hi50)'),
+                  },
+                  {
+                    code: '60hz' as BroadcastStandard,
+                    badge: '60 Hz',
+                    title: t('settings.broadcastStandard.ntscTitle', 'Americas / NTSC / ATSC'),
+                    subtitle: t('settings.broadcastStandard.ntscDesc', '29.97 / 30 / 59.94 / 60 fps · 59.94i (Hi59)'),
+                  },
+                ].map((opt) => {
+                  const active = broadcastStandard === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => handleSelectBroadcastStandard(opt.code)}
+                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 transition-all cursor-pointer text-left ${
+                        active
+                          ? 'border-brand-lime bg-brand-lime/10 text-[var(--text-primary)] font-bold shadow-md'
+                          : 'border-[var(--glass-border)] bg-[var(--input-bg)] text-text-secondary hover:border-brand-lime/40 hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-xs font-bold text-[var(--text-primary)]">{opt.title}</div>
+                        <div className="text-[10px] font-mono text-text-secondary">{opt.subtitle}</div>
+                      </div>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-dark)] border border-[var(--glass-border)] text-brand-lime font-bold shrink-0">
+                        {opt.badge}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {hasDecklinkHardware && (
+                <div className="pt-2 border-t border-[var(--glass-border)] space-y-1.5">
+                  <label
+                    htmlFor="settings-default-decklink-format"
+                    className="text-[10px] uppercase font-bold text-text-secondary tracking-wider block"
+                  >
+                    {t('settings.broadcastStandard.defaultDecklinkFormat', 'Default DeckLink Video Format')}
+                  </label>
+                  <select
+                    id="settings-default-decklink-format"
+                    value={defaultDecklinkFormat}
+                    onChange={(e) => setDefaultDecklinkFormat(e.target.value)}
+                    className="w-full md:w-2/3 bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime font-mono"
+                  >
+                    {(broadcastStandard === '50hz'
+                      ? [...DECKLINK_PRESETS_50HZ, ...DECKLINK_PRESETS_60HZ]
+                      : [...DECKLINK_PRESETS_60HZ, ...DECKLINK_PRESETS_50HZ]
+                    ).map((preset) => (
+                      <option key={preset.code} value={preset.code}>
+                        {preset.label}
+                      </option>
+                    ))}
+                    <option value="">{t('sources.defaultAutoSdk', 'Default / Auto (SDK)')}</option>
+                  </select>
+                  <p className="text-[10px] text-text-secondary">
+                    {t(
+                      'settings.broadcastStandard.defaultDecklinkHint',
+                      'Pre-selected on new DeckLink inputs and outputs. Explicit formats are strongly recommended because SDK auto-detection is often unreliable in broadcast workflows.'
+                    )}
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* TAB 1: General -> Watchdog & Startup Settings Card */}
@@ -2999,9 +3105,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* TAB 5: Backup & Restore */}
         {isAdminSettings && activeTab === 'backup' && <BackupRestoreCard API={API} />}
-
-        {/* TAB 9: Operational Audit Log */}
-        {activeTab === 'audit' && <AuditLogCard API={API} />}
       </div>
 
 

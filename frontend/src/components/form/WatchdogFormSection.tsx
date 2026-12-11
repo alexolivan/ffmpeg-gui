@@ -1,8 +1,10 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { SearchableSelect } from '../common/SearchableSelect';
+import type { ZmqFallbackEligibility } from '../../utils/zmqFallback';
 
 export interface SignalWatchdogConfig {
+  enabled?: boolean;
   silence_enabled: boolean;
   silence_threshold_db: number;
   silence_duration: number;
@@ -15,11 +17,13 @@ export interface SignalWatchdogConfig {
   freeze_duration: number;
   condition_logic: 'or' | 'and';
   recovery_delay: number;
-  reaction_mode: 'alert_only' | 'restart_self' | 'activate_backup';
+  reaction_mode: 'alert_only' | 'restart_self' | 'activate_backup' | 'switch_to_fallback';
   backup_service_id: number | null;
+  apply_overlays_to_fallback?: boolean;
 }
 
 export const DEFAULT_SIGNAL_WATCHDOG: SignalWatchdogConfig = {
+  enabled: true,
   silence_enabled: false,
   silence_threshold_db: -50,
   silence_duration: 10,
@@ -34,6 +38,7 @@ export const DEFAULT_SIGNAL_WATCHDOG: SignalWatchdogConfig = {
   recovery_delay: 15,
   reaction_mode: 'alert_only',
   backup_service_id: null,
+  apply_overlays_to_fallback: false,
 };
 
 interface WatchdogFormSectionProps {
@@ -60,6 +65,9 @@ interface WatchdogFormSectionProps {
     config?: any;
   }>;
   currentProcessId?: number | null;
+  zmqEligibility?: ZmqFallbackEligibility | null;
+  hasConfiguredFallback?: boolean;
+  onClearFallback?: () => void;
 }
 
 export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
@@ -80,9 +88,13 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
   isHardwareVideoCodec,
   availableServices,
   currentProcessId,
+  zmqEligibility,
+  hasConfiguredFallback = false,
+  onClearFallback,
 }) => {
   const { t } = useTranslation();
   const sw = { ...DEFAULT_SIGNAL_WATCHDOG, ...(signal_watchdog || {}) };
+  const swMasterEnabled = sw.enabled !== false;
 
   const audioDisabled = !hasAudio || isAudioCopy;
   const videoDisabled = !hasVideo || isVideoCopy;
@@ -92,6 +104,35 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
     Number(Boolean(sw.freeze_enabled && !videoDisabled));
   const anySensorEnabled = enabledSensorCount > 0;
   const singleSensorOnly = enabledSensorCount <= 1;
+
+  const handleSensorToggle = (
+    field: 'silence_enabled' | 'black_enabled' | 'freeze_enabled',
+    checked: boolean
+  ) => {
+    if (checked) {
+      onSignalWatchdogChange({ [field]: true, enabled: true });
+      return;
+    }
+    const remainingSensors =
+      (field !== 'silence_enabled' ? Number(Boolean(sw.silence_enabled && !audioDisabled)) : 0) +
+      (field !== 'black_enabled' ? Number(Boolean(sw.black_enabled && !videoDisabled)) : 0) +
+      (field !== 'freeze_enabled' ? Number(Boolean(sw.freeze_enabled && !videoDisabled)) : 0);
+
+    if (remainingSensors === 0 && sw.reaction_mode === 'switch_to_fallback') {
+      const confirmed = window.confirm(
+        t(
+          'watchdog.confirmDisableLastSensorFallback',
+          'Disabling the last signal sensor will deactivate Seamless ZMQ Fallback and clear its configured fallback source. Do you want to continue?'
+        )
+      );
+      if (!confirmed) return;
+      onClearFallback?.();
+      onSignalWatchdogChange({ [field]: false, reaction_mode: 'alert_only' });
+      return;
+    }
+
+    onSignalWatchdogChange({ [field]: false });
+  };
 
   const backupCandidates = (availableServices || []).filter(
     svc => svc.id !== currentProcessId && (!svc.service_type || svc.service_type === 'ffmpeg_stream')
@@ -267,15 +308,38 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
 
       {/* 2. In-Band Signal Watchdog */}
       <div className="p-3 bg-[var(--input-bg)] rounded-xl border border-[var(--glass-border)] space-y-3">
-        <div>
-          <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-            {t('watchdog.signalSectionTitle', 'In-Band Signal Watchdog')}
-          </h4>
-          <p className="text-[10px] text-[var(--text-secondary)] mt-0.5">
-            {t('watchdog.signalSectionDesc', 'Real-time audio/video content anomaly detection via FFmpeg pass-through filters.')}
-          </p>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+              {t('watchdog.signalSectionTitle', 'In-Band Signal Watchdog')}
+            </h4>
+            <p className="text-[10px] text-[var(--text-secondary)] mt-0.5">
+              {t('watchdog.signalSectionDesc', 'Real-time audio/video content anomaly detection via FFmpeg pass-through filters.')}
+            </p>
+          </div>
+          {(anySensorEnabled || !swMasterEnabled) && (
+            <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5" title={t('watchdog.signalMasterSwitchHint', 'Disable signal monitoring and fallback without erasing saved settings')}>
+              <input
+                type="checkbox"
+                checked={swMasterEnabled}
+                onChange={e => onSignalWatchdogChange({ enabled: e.target.checked })}
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-[var(--track-bg)] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
+            </label>
+          )}
         </div>
 
+        {!swMasterEnabled && anySensorEnabled && (
+          <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)]">
+            {t('watchdog.signalPausedNotice', 'In-Band Signal Watchdog is disabled. Your sensor parameters and fallback source stay saved, while FFmpeg runs without signal detectors or fallback inputs (requires restarting the service to apply).')}
+          </div>
+        )}
+
+        <fieldset
+          disabled={!swMasterEnabled}
+          className={`space-y-3 border-0 p-0 m-0 min-w-0 transition-opacity ${!swMasterEnabled ? 'opacity-50 pointer-events-none select-none' : ''}`}
+        >
         {(isAudioCopy || isVideoCopy) && (
           <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
             {t('watchdog.streamCopyWarning', 'In-band signal sensors are unavailable while the corresponding stream is set to Stream Copy (passthrough).')}
@@ -293,10 +357,10 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 type="checkbox"
                 disabled={audioDisabled}
                 checked={sw.silence_enabled && !audioDisabled}
-                onChange={e => onSignalWatchdogChange({ silence_enabled: e.target.checked })}
+                onChange={e => handleSensorToggle('silence_enabled', e.target.checked)}
                 className="sr-only peer"
               />
-              <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
+              <div className={`w-9 h-5 bg-[var(--track-bg)] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all ${swMasterEnabled ? 'peer-checked:bg-brand-lime' : 'peer-checked:bg-[var(--text-secondary)]/40'}`}></div>
             </label>
           </div>
           {sw.silence_enabled && !audioDisabled && (
@@ -342,10 +406,10 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 type="checkbox"
                 disabled={videoDisabled}
                 checked={sw.black_enabled && !videoDisabled}
-                onChange={e => onSignalWatchdogChange({ black_enabled: e.target.checked })}
+                onChange={e => handleSensorToggle('black_enabled', e.target.checked)}
                 className="sr-only peer"
               />
-              <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
+              <div className={`w-9 h-5 bg-[var(--track-bg)] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all ${swMasterEnabled ? 'peer-checked:bg-brand-lime' : 'peer-checked:bg-[var(--text-secondary)]/40'}`}></div>
             </label>
           </div>
           {sw.black_enabled && !videoDisabled && (
@@ -406,10 +470,10 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 type="checkbox"
                 disabled={videoDisabled}
                 checked={sw.freeze_enabled && !videoDisabled}
-                onChange={e => onSignalWatchdogChange({ freeze_enabled: e.target.checked })}
+                onChange={e => handleSensorToggle('freeze_enabled', e.target.checked)}
                 className="sr-only peer"
               />
-              <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-lime"></div>
+              <div className={`w-9 h-5 bg-[var(--track-bg)] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all ${swMasterEnabled ? 'peer-checked:bg-brand-lime' : 'peer-checked:bg-[var(--text-secondary)]/40'}`}></div>
             </label>
           </div>
           {sw.freeze_enabled && !videoDisabled && (
@@ -498,16 +562,31 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 </label>
                 <select
                   value={sw.reaction_mode}
-                  onChange={e =>
-                    onSignalWatchdogChange({
-                      reaction_mode: e.target.value as 'alert_only' | 'restart_self' | 'activate_backup',
-                    })
-                  }
+                  onChange={e => {
+                    const nextMode = e.target.value as 'alert_only' | 'restart_self' | 'activate_backup' | 'switch_to_fallback';
+                    if (sw.reaction_mode === 'switch_to_fallback' && nextMode !== 'switch_to_fallback' && hasConfiguredFallback) {
+                      const confirmed = window.confirm(
+                        t(
+                          'watchdog.confirmClearFallback',
+                          'Changing the failover reaction mode will remove the configured fallback input. Do you want to continue?'
+                        )
+                      );
+                      if (!confirmed) return;
+                      onClearFallback?.();
+                    }
+                    onSignalWatchdogChange({ reaction_mode: nextMode });
+                  }}
                   className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime"
                 >
                   <option value="alert_only">{t('watchdog.reactionAlertOnly', 'Alert Only (Log, Badge, Email & Metrics)')}</option>
                   <option value="restart_self">{t('watchdog.reactionRestartSelf', 'Restart This Service')}</option>
                   <option value="activate_backup">{t('watchdog.reactionActivateBackup', 'Activate Backup Service (Failover Lease)')}</option>
+                  <option
+                    value="switch_to_fallback"
+                    disabled={zmqEligibility ? !zmqEligibility.eligible : false}
+                  >
+                    {t('watchdog.reactionSwitchToFallback', 'Seamless Input Fallback (ZMQ Live Switch)')}
+                  </option>
                 </select>
               </div>
 
@@ -554,8 +633,39 @@ export const WatchdogFormSection: React.FC<WatchdogFormSectionProps> = ({
                 </div>
               )}
             </div>
+
+            {sw.reaction_mode === 'switch_to_fallback' && (!hasConfiguredFallback || hasVideo) && (
+              <div className="space-y-2.5">
+                {!hasConfiguredFallback && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)]">
+                    {t('watchdog.fallbackMissingNotice', 'Configure a continuity source in the Fallback tab before saving.')}
+                  </div>
+                )}
+                {hasVideo && (
+                  <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(sw.apply_overlays_to_fallback)}
+                      onChange={e => onSignalWatchdogChange({ apply_overlays_to_fallback: e.target.checked })}
+                      className="rounded border-[var(--glass-border)] accent-brand-lime"
+                    />
+                    <span>{t('watchdog.applyOverlaysToFallback', 'Keep service overlays/logos visible on the fallback signal')}</span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            {zmqEligibility && !zmqEligibility.eligible && zmqEligibility.reason && (
+              <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)] space-y-1">
+                <div className="font-bold text-amber-400">
+                  {t('watchdog.fallbackUnavailableTitle', 'Why Seamless ZMQ Input Fallback is disabled here')}
+                </div>
+                <p className="text-[var(--text-secondary)] leading-relaxed">{zmqEligibility.reason}</p>
+              </div>
+            )}
           </div>
         )}
+        </fieldset>
       </div>
     </div>
   );

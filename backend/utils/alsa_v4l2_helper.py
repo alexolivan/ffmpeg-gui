@@ -4,7 +4,7 @@ import shutil
 import glob
 import logging
 import asyncio
-from typing import List, Dict
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("alsa_v4l2_helper")
 
@@ -215,6 +215,58 @@ async def get_v4l2_devices() -> List[dict]:
 
     return devices
 
+def _read_alsa_subdevice_status(sub_dir: str) -> Dict[str, Any]:
+    """Read `/proc/asound/.../subZ/status` to detect active kernel PCM locks."""
+    status_file = os.path.join(sub_dir, "status")
+    default_status: Dict[str, Any] = {
+        "busy": False,
+        "state": "closed",
+        "owner_pid": None,
+        "owner_comm": None,
+    }
+    if not os.path.exists(status_file):
+        return default_status
+
+    try:
+        with open(status_file, "r", errors="replace") as f:
+            content = f.read().strip()
+    except Exception:
+        return default_status
+
+    if not content or content.lower() == "closed":
+        return default_status
+
+    state_match = re.search(r"^\s*state:\s*(\S+)", content, re.MULTILINE | re.IGNORECASE)
+    pid_match = re.search(r"^\s*owner_pid\s*:\s*(\d+)", content, re.MULTILINE | re.IGNORECASE)
+
+    if not state_match and not pid_match:
+        return default_status
+
+    state_val = state_match.group(1) if state_match else None
+    if state_val and state_val.lower() == "closed" and not pid_match:
+        return default_status
+
+    owner_pid: Optional[int] = int(pid_match.group(1)) if pid_match else None
+    owner_comm: Optional[str] = None
+    if owner_pid is not None:
+        comm_path = f"/proc/{owner_pid}/comm"
+        if os.path.exists(comm_path):
+            try:
+                with open(comm_path, "r", errors="replace") as f_comm:
+                    comm_val = f_comm.read().strip()
+                    if comm_val:
+                        owner_comm = comm_val
+            except Exception:
+                pass
+
+    return {
+        "busy": True,
+        "state": state_val or "open",
+        "owner_pid": owner_pid,
+        "owner_comm": owner_comm,
+    }
+
+
 def _get_alsa_devices_from_proc(stream_type: str = "capture") -> List[dict]:
     """
     Directly parse /proc/asound/cards and /proc/asound/pcm* to detect cards and subdevices.
@@ -299,31 +351,50 @@ def _get_alsa_devices_from_proc(stream_type: str = "capture") -> List[dict]:
                 side_label = "Playback" if dev_idx == 0 else "Capture"
                 sub_list = sub_indices if sub_indices else [0]
                 for sub in sub_list:
+                    sub_status = _read_alsa_subdevice_status(os.path.join(pcm_dir, f"sub{sub}"))
                     card_info["devices"].append({
                         "device": f"hw:{card_idx},{dev_idx},{sub}",
                         "name": f"ALSA Loopback - {side_label} Subdevice {sub} (hw:{card_idx},{dev_idx},{sub})",
+                        "card_index": card_idx,
+                        "card_alsa_id": card_info["card_id"],
                         "device_index": dev_idx,
                         "subdevice_index": sub,
-                        "channels": 2
+                        "channels": 2,
+                        "busy": sub_status["busy"],
+                        "owner_pid": sub_status["owner_pid"],
+                        "owner_comm": sub_status["owner_comm"],
                     })
             else:
                 friendly_name = f"{card_info['name']} - {pcm_name}"
                 if len(sub_indices) > 1:
                     for sub in sub_indices:
+                        sub_status = _read_alsa_subdevice_status(os.path.join(pcm_dir, f"sub{sub}"))
                         card_info["devices"].append({
                             "device": f"hw:{card_idx},{dev_idx},{sub}",
                             "name": f"{friendly_name} (Subdevice #{sub})",
+                            "card_index": card_idx,
+                            "card_alsa_id": card_info["card_id"],
                             "device_index": dev_idx,
                             "subdevice_index": sub,
-                            "channels": 2
+                            "channels": 2,
+                            "busy": sub_status["busy"],
+                            "owner_pid": sub_status["owner_pid"],
+                            "owner_comm": sub_status["owner_comm"],
                         })
                 else:
+                    sub_num = sub_indices[0] if sub_indices else 0
+                    sub_status = _read_alsa_subdevice_status(os.path.join(pcm_dir, f"sub{sub_num}"))
                     card_info["devices"].append({
                         "device": f"hw:{card_idx},{dev_idx}",
                         "name": friendly_name,
+                        "card_index": card_idx,
+                        "card_alsa_id": card_info["card_id"],
                         "device_index": dev_idx,
                         "subdevice_index": 0 if sub_indices else None,
-                        "channels": 2
+                        "channels": 2,
+                        "busy": sub_status["busy"],
+                        "owner_pid": sub_status["owner_pid"],
+                        "owner_comm": sub_status["owner_comm"],
                     })
 
     return [c for c in cards_map.values() if len(c["devices"]) > 0]
@@ -335,6 +406,7 @@ async def get_alsa_devices_hierarchical(stream_type: str = "capture") -> List[di
     [
       {
         "card_id": 0,
+        "card_alsa_id": "PCH",
         "card_name": "HDA Intel PCH",
         "card_label": "HDA Intel PCH [Card 0]",
         "devices": [
@@ -350,6 +422,7 @@ async def get_alsa_devices_hierarchical(stream_type: str = "capture") -> List[di
         for c in proc_cards:
             results.append({
                 "card_id": c["card_index"],
+                "card_alsa_id": c["card_id"],
                 "card_name": c["name"],
                 "card_label": f"{c['name']} [Card {c['card_index']}]",
                 "devices": c["devices"]

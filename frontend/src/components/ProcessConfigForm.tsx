@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import InputSourcePanel from './source/InputSourcePanel';
 import type { InputSourceConfig } from './source/InputSourcePanel';
@@ -6,6 +6,7 @@ import VideoCodecPanel from './codec/VideoCodecPanel';
 import AudioCodecPanel from './codec/AudioCodecPanel';
 import { getDefaultParams, VIDEO_CODECS, AUDIO_CODECS, getAvailableVideoCodecs, getAvailableAudioCodecs, isRawHardwareAudioSource, isRawHardwareVideoSource, isPcmPassthroughViable } from './codec/codecRegistry';
 import type { SystemCapabilities } from './codec/codecRegistry';
+import type { BroadcastStandard } from '../utils/broadcastStandard';
 import DestinationPanel from './destination/DestinationPanel';
 import type { OutputConfig } from './destination/DestinationPanel';
 import { ResourcePipelineDiagram } from './codec/ResourcePipelineDiagram';
@@ -20,6 +21,19 @@ import { SourceIcon, GearIcon, KnobsIcon, DestinationIcon, ShieldIcon, ToolsIcon
 import { AliasField } from './common/AliasField';
 import { SearchableSelect } from './common/SearchableSelect';
 import { findNextAvailableOutputPort, findOutputPortCollision } from '../utils/outputPortCollision';
+import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../utils/dateTimeFormat';
+import {
+  resolveCompatibleAudioCodecForFileContainer,
+  resolveEffectiveFileContainer,
+} from '../utils/codecRecipeEvaluator';
+import { isValidWallclockSegmentDuration } from '../utils/mediaHelpers';
+import {
+  evaluateZmqFallbackEligibility,
+  getAllowedFallbackTypes,
+  getAllowedFallbackSecondaryAudioTypes,
+  isSignalWatchdogEnabled,
+  isZmqFallbackActive,
+} from '../utils/zmqFallback';
 
 const VIDEO_ALLOWED_TYPES = ['file', 'desktop', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'v4l2', 'lavfi_video', 'rtmp', 'hls'];
 const AUDIO_ALLOWED_TYPES = ['file', 'srt', 'ndi', 'udp', 'rtp', 'decklink', 'alsa', 'lavfi_audio', 'http_audio', 'rtmp', 'hls', 'pipewire'];
@@ -34,6 +48,11 @@ interface ProcessConfig {
 
   input1: InputSourceConfig;
   input2: InputSourceConfig;
+  fallback_input?: {
+    use_secondary_input: boolean;
+    input1: InputSourceConfig;
+    input2?: InputSourceConfig;
+  } | null;
 
   video_codec_id: string;
   video_codec_params: Record<string, string | number | boolean>;
@@ -126,6 +145,8 @@ interface ProcessConfigFormProps {
   isTask?: boolean;
   canChangeStreamMode?: boolean;
   validationErrors?: Record<string, string>;
+  broadcastStandard?: BroadcastStandard;
+  defaultDecklinkFormat?: string;
 }
 
 const EMPTY_ARRAY: any[] = [];
@@ -138,6 +159,8 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
   isTask = false,
   canChangeStreamMode = true,
   validationErrors: propsValidationErrors,
+  broadcastStandard = '50hz',
+  defaultDecklinkFormat = '',
 }) => {
   const { t } = useTranslation();
   const [availableBuilds, setAvailableBuilds] = useState<any[]>([]);
@@ -288,19 +311,40 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
         errors.icecast_mount = 'Icecast mountpoint is required';
       }
     } else if (out.type === 'file') {
-      const hasStorage = Boolean(out.storage_id);
-      const fPath = (out.path || '').trim();
-      if (hasStorage) {
-        if (!(out.relative_path || '').trim()) {
-          errors.relative_path = 'Relative file path is required';
+      if (!isTask && out.align_to_clock) {
+        const segDur = Number(out.segment_duration_seconds ?? 1800);
+        if (!isValidWallclockSegmentDuration(segDur)) {
+          errors.segment_duration_seconds = t(
+            'destinations.wallclockDurationError',
+            'Wallclock alignment requires a segment duration that evenly divides 1 hour (60s–3600s, e.g. 5m, 10m, 15m, 20m, 30m, 60m).'
+          );
+        }
+      }
+      const isManagedOut =
+        out.media_source_mode === 'managed' ||
+        (out.media_source_mode !== 'manual' && Boolean(out.media_folder_id));
+      if (isManagedOut) {
+        if (!out.media_folder_id) {
+          errors.media_folder_id = t('destinations.mediaFolderRequired', 'Target media folder is required');
+        }
+        if (out.filename_prefix !== undefined && !String(out.filename_prefix).trim()) {
+          errors.filename_prefix = t('destinations.filenamePrefixRequired', 'Filename prefix is required');
         }
       } else {
-        if (!fPath) {
-          errors.path = 'Output file path is required';
+        const hasStorage = Boolean(out.storage_id);
+        const fPath = (out.path || '').trim();
+        if (hasStorage) {
+          if (!(out.relative_path || '').trim()) {
+            errors.relative_path = 'Relative file path is required';
+          }
         } else {
-          const collision = checkFilePathCollision(fPath);
-          if (collision) {
-            warnings.path = `Output file path collision: already in use by active configuration "${collision.name}"`;
+          if (!fPath) {
+            errors.path = 'Output file path is required';
+          } else {
+            const collision = checkFilePathCollision(fPath);
+            if (collision) {
+              warnings.path = `Output file path collision: already in use by active configuration "${collision.name}"`;
+            }
           }
         }
       }
@@ -333,6 +377,31 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
       }
     }
 
+    if (config.schedule_type === 'one_shot' && !localDatetimeInputToUtcIso(config.schedule_datetime)) {
+      errors.schedule_datetime = t('tasks.invalidScheduleDateTime', 'Enter a valid target date (year 2024–2099) and 24-hour time.');
+    }
+    if (config.schedule_type && config.schedule_type !== 'manual' && config.duration_type === 'end_time' && !localDatetimeInputToUtcIso(config.duration_end_time)) {
+      errors.duration_end_time = t('tasks.invalidScheduleDateTime', 'Enter a valid target date (year 2024–2099) and 24-hour time.');
+    }
+
+    if (!isTask && isSignalWatchdogEnabled(config.signal_watchdog) && config.signal_watchdog?.reaction_mode === 'switch_to_fallback') {
+      if (!zmqEligibility.eligible) {
+        errors.fallback = zmqEligibility.reason || t('watchdog.fallbackIneligible', 'Seamless ZMQ fallback is not compatible with the current configuration.');
+      } else if (!config.fallback_input?.input1?.type) {
+        errors.fallback = t('watchdog.fallbackRequired', 'Please configure a fallback input source.');
+      } else if (config.fallback_input.input1.type === 'file' && !String(config.fallback_input.input1.path || '').trim()) {
+        errors.fallback = t('watchdog.fallbackFilePathRequired', 'Fallback file path is required.');
+      } else if (config.fallback_input.use_secondary_input && config.fallback_input.input2?.type === 'file' && !String(config.fallback_input.input2.path || '').trim()) {
+        errors.fallback2 = t('watchdog.fallbackFilePathRequired', 'Fallback file path is required.');
+      } else if (zmqEligibility.silentStatus === 'blocked_by_silence') {
+        errors.fallback = t('watchdog.fallbackBlockedBySilence', 'Cannot save a silent fallback while the Silence Detection sensor is enabled.');
+      } else if (zmqEligibility.selfCollision) {
+        errors.fallback = t('watchdog.fallbackSelfCollision', 'Fallback cannot reuse the same physical input device as the primary source ({{device}}).', {
+          device: zmqEligibility.selfCollision,
+        });
+      }
+    }
+
     setLocalValidationErrors(errors);
     setLocalValidationWarnings(warnings);
     return Object.keys(errors).length === 0;
@@ -344,6 +413,7 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
   const getInitialState = (): ProcessConfig => {
     if (initialConfig) {
       const inputCfg = initialConfig.input_config || {};
+      const fbCfg = initialConfig.fallback_input ?? initialConfig.config?.fallback_input ?? null;
       const codecCfg = initialConfig.codec_config || {};
       const filterCfg = initialConfig.filter_config || {};
       const outputCfg = initialConfig.output_config || {};
@@ -360,6 +430,15 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
         use_secondary_input: !!inputCfg.use_secondary_input,
         input1: inputCfg.input1 || { type: 'srt', host: '', port: getNextAvailablePort(9000), mode: 'listener' },
         input2: inputCfg.input2 || { type: 'file', path: '' },
+        fallback_input: fbCfg && fbCfg.input1 ? {
+          use_secondary_input: !!fbCfg.use_secondary_input,
+          input1: fbCfg.input1,
+          input2: fbCfg.input2 || { type: 'pipewire' },
+        } : {
+          use_secondary_input: false,
+          input1: { type: 'file', path: '' },
+          input2: { type: 'pipewire' },
+        },
         video_codec_id: vCodecDef.id,
         video_codec_params: { ...getDefaultParams(vCodecDef), ...(codecCfg.video_params || {}) },
         audio_codec_id: aCodecDef.id,
@@ -462,10 +541,10 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
         },
         schedule_type: initialConfig.schedule_type || 'manual',
         schedule_cron: initialConfig.schedule_cron || '*/30 * * * *',
-        schedule_datetime: initialConfig.schedule_datetime ? initialConfig.schedule_datetime.substring(0, 16) : '',
+        schedule_datetime: utcIsoToLocalDatetimeInput(initialConfig.schedule_datetime),
         duration_type: initialConfig.duration_type || 'input_dependent',
         duration_seconds: initialConfig.duration_seconds ?? 60,
-        duration_end_time: initialConfig.duration_end_time ? initialConfig.duration_end_time.substring(0, 16) : '',
+        duration_end_time: utcIsoToLocalDatetimeInput(initialConfig.duration_end_time),
         retry_max: initialConfig.retry_policy?.max_retries ?? 3,
         retry_delay: initialConfig.retry_policy?.retry_delay ?? 10,
         network_timeout: initialConfig.network_timeout ?? 15,
@@ -485,6 +564,11 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
       use_secondary_input: false,
       input1: { type: 'srt', host: '', port: getNextAvailablePort(9000), mode: 'listener' },
       input2: { type: 'file', path: '' },
+      fallback_input: {
+        use_secondary_input: false,
+        input1: { type: 'file', path: '' },
+        input2: { type: 'pipewire' },
+      },
       video_codec_id: defaultVideoCodec.id,
       video_codec_params: getDefaultParams(defaultVideoCodec),
       audio_codec_id: defaultAudioCodec.id,
@@ -635,8 +719,52 @@ const hasNDICodecIncompatibility = isNDIOutput && (
     (config.has_audio && config.audio_codec_id !== 'pcm_s16le')
   );
 
+  const effectiveFileContainer = useMemo(
+    () =>
+      config.output.type === 'file'
+        ? resolveEffectiveFileContainer(config.output.container, config.has_video, isTask)
+        : undefined,
+    [config.output.type, config.output.container, config.has_video, isTask]
+  );
+
+  const fileAudioCodecSuggestion = useMemo(() => {
+    if (config.output.type !== 'file' || !config.has_audio || !effectiveFileContainer) {
+      return null;
+    }
+    const effInputType = config.use_secondary_input ? config.input2.type : config.input1.type;
+    const availAudioIds = getAvailableAudioCodecs(
+      selectedBuildOptions,
+      'file',
+      systemCapabilities || undefined,
+      effInputType
+    ).map((c) => c.id);
+    return resolveCompatibleAudioCodecForFileContainer(
+      effectiveFileContainer,
+      config.audio_codec_id,
+      availAudioIds
+    );
+  }, [
+    config.output.type,
+    config.has_audio,
+    config.audio_codec_id,
+    config.use_secondary_input,
+    config.input1.type,
+    config.input2.type,
+    effectiveFileContainer,
+    selectedBuildOptions,
+    systemCapabilities,
+  ]);
+
   const selectedBuild = availableBuilds.find(b => b.id === config.ffmpeg_build_id);
   const activeBuild = selectedBuild || availableBuilds.find(b => b.is_default);
+  const selectedDecklinkSdkVersion: string | null = activeBuild?.sdk_paths?.decklink || null;
+  const selectedBuildHasDecklink: boolean | null = activeBuild
+    ? Boolean(
+        activeBuild.build_options?.decklink ||
+        activeBuild.sdk_paths?.decklink ||
+        String(activeBuild.version_output || '').toLowerCase().includes('--enable-decklink')
+      )
+    : null;
   const isFfmpeg9Plus = Boolean(activeBuild && (() => {
     const tag = activeBuild.ffmpeg_version || activeBuild.version_tag || '';
     const tagMatch = tag.match(/(?:^|[^\d])n?(\d+)(?:\.(\d+)|$)/);
@@ -707,6 +835,18 @@ const hasNDICodecIncompatibility = isNDIOutput && (
         input1: config.input1,
         ...(config.use_secondary_input ? { input2: config.input2 } : {}),
       },
+      ...(!isTask ? {
+        fallback_input: (
+          config.fallback_input?.input1?.type &&
+          (config.fallback_input.input1.type !== 'file' || String(config.fallback_input.input1.path || '').trim() !== '')
+        ) ? {
+          use_secondary_input: Boolean(config.fallback_input.use_secondary_input && config.has_video && config.has_audio),
+          input1: config.fallback_input.input1,
+          ...(config.fallback_input.use_secondary_input && config.has_video && config.has_audio && config.fallback_input.input2
+            ? { input2: config.fallback_input.input2 }
+            : {}),
+        } : null,
+      } : {}),
       codec_config: {
         ...(config.has_video ? {
           vcodec: config.video_codec_id,
@@ -736,10 +876,10 @@ const hasNDICodecIncompatibility = isNDIOutput && (
         is_active: config.is_active !== undefined ? config.is_active : true,
         schedule_type: config.schedule_type,
         schedule_cron: config.schedule_type === 'recurring' ? config.schedule_cron : null,
-        schedule_datetime: config.schedule_type === 'one_shot' && config.schedule_datetime ? new Date(config.schedule_datetime).toISOString() : null,
+        schedule_datetime: config.schedule_type === 'one_shot' ? localDatetimeInputToUtcIso(config.schedule_datetime) : null,
         duration_type: config.duration_type,
         duration_seconds: config.duration_type === 'timer' ? Number(config.duration_seconds) : null,
-        duration_end_time: config.duration_type === 'end_time' && config.duration_end_time ? new Date(config.duration_end_time).toISOString() : null,
+        duration_end_time: config.duration_type === 'end_time' ? localDatetimeInputToUtcIso(config.duration_end_time) : null,
         retry_policy: {
           max_retries: Number(config.retry_max),
           retry_delay: Number(config.retry_delay)
@@ -1001,7 +1141,30 @@ const hasNDICodecIncompatibility = isNDIOutput && (
     }
 
     if (oldType === newType) {
-      setConfig(prev => ({ ...prev, output }));
+      setConfig(prev => {
+        const next: ProcessConfig = { ...prev, output };
+        if (newType === 'file' && prev.has_audio) {
+          const effInputType = prev.use_secondary_input ? prev.input2.type : prev.input1.type;
+          const availAudio = getAvailableAudioCodecs(
+            selectedBuildOptions,
+            'file',
+            systemCapabilities || undefined,
+            effInputType
+          );
+          const effContainer = resolveEffectiveFileContainer(output.container, prev.has_video, isTask);
+          const suggestedAcodec = resolveCompatibleAudioCodecForFileContainer(
+            effContainer,
+            prev.audio_codec_id,
+            availAudio.map(c => c.id)
+          );
+          if (suggestedAcodec) {
+            const codecDef = availAudio.find(c => c.id === suggestedAcodec) || AUDIO_CODECS.find(c => c.id === suggestedAcodec);
+            next.audio_codec_id = suggestedAcodec;
+            next.audio_codec_params = codecDef ? getDefaultParams(codecDef) : {};
+          }
+        }
+        return next;
+      });
       return;
     }
 
@@ -1022,6 +1185,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
       (finalOutput as any).name = '';
     } else if (newType === 'file') {
       finalOutput.path = '';
+      finalOutput.container = resolveEffectiveFileContainer(finalOutput.container, finalHasVideo, isTask);
     } else if (newType === 'hls') {
       finalOutput.path = '';
       (finalOutput as any).hls_stream_name = '';
@@ -1091,16 +1255,31 @@ const hasNDICodecIncompatibility = isNDIOutput && (
       });
     } else {
       const isPcmViable = isPcmPassthroughViable(effectiveInputType, newType);
+      const suggestedFileAcodec =
+        newType === 'file' && finalHasAudio && !isPcmViable
+          ? resolveCompatibleAudioCodecForFileContainer(
+              finalOutput.container,
+              config.audio_codec_id,
+              availableAudio.map(c => c.id)
+            )
+          : null;
+      const suggestedCodecDef = suggestedFileAcodec
+        ? availableAudio.find(c => c.id === suggestedFileAcodec) || AUDIO_CODECS.find(c => c.id === suggestedFileAcodec)
+        : null;
       setConfig(prev => ({ 
         ...prev, 
         output: finalOutput,
         has_video: finalHasVideo,
         has_audio: finalHasAudio,
-        audio_codec_id: isPcmViable ? 'copy' : prev.audio_codec_id,
-        audio_codec_params: isPcmViable ? {} : prev.audio_codec_params,
+        audio_codec_id: isPcmViable
+          ? 'copy'
+          : (suggestedFileAcodec || prev.audio_codec_id),
+        audio_codec_params: isPcmViable
+          ? {}
+          : (suggestedCodecDef ? getDefaultParams(suggestedCodecDef) : prev.audio_codec_params),
       }));
     }
-  }, [config.output.type, config.video_codec_id, config.audio_codec_id, config.has_video, config.has_audio, selectedBuildOptions, systemCapabilities, getNextAvailablePort, canChangeStreamMode, t]);
+  }, [config.output.type, config.video_codec_id, config.audio_codec_id, config.has_video, config.has_audio, config.use_secondary_input, config.input1.type, config.input2.type, isTask, selectedBuildOptions, systemCapabilities, getNextAvailablePort, canChangeStreamMode, t]);
 
   const handleLifecycleOrSchedulingChange = useCallback((updates: any) => {
     setConfig(prev => ({
@@ -1251,10 +1430,66 @@ const hasNDICodecIncompatibility = isNDIOutput && (
     });
   }, []);
 
+  const zmqEligibility = useMemo(() => evaluateZmqFallbackEligibility({
+    input1: config.input1,
+    input2: config.input2,
+    useSecondaryInput: config.use_secondary_input,
+    output: config.output,
+    filters: config.filters,
+    hasVideo: config.has_video,
+    hasAudio: config.has_audio,
+    videoCodecId: config.video_codec_id,
+    audioCodecId: config.audio_codec_id,
+    signalWatchdog: config.signal_watchdog,
+    fallbackInput: config.fallback_input,
+    selectedBuild: activeBuild,
+    systemCapabilities,
+    isTask,
+    t,
+  }), [
+    config.input1,
+    config.input2,
+    config.use_secondary_input,
+    config.output,
+    config.filters,
+    config.has_video,
+    config.has_audio,
+    config.video_codec_id,
+    config.audio_codec_id,
+    config.signal_watchdog,
+    config.fallback_input,
+    activeBuild,
+    systemCapabilities,
+    isTask,
+    t,
+  ]);
+
+  const hasConfiguredFallback = Boolean(
+    config.fallback_input?.input1?.type &&
+    (config.fallback_input.input1.type !== 'file' || String(config.fallback_input.input1.path || '').trim() !== '')
+  );
+
+  const hasAnyWatchdogSensor = Boolean(
+    (config.signal_watchdog?.silence_enabled && config.has_audio && config.audio_codec_id !== 'copy') ||
+    ((config.signal_watchdog?.black_enabled || config.signal_watchdog?.freeze_enabled) &&
+      config.has_video &&
+      config.video_codec_id !== 'copy')
+  );
+
+  const showFallbackTab =
+    !isTask && hasAnyWatchdogSensor && config.signal_watchdog?.reaction_mode === 'switch_to_fallback';
+
+  useEffect(() => {
+    if (!showFallbackTab && activeSection === 'fallback') {
+      setActiveSection('inputs');
+    }
+  }, [showFallbackTab, activeSection]);
+
   const sections = [
     { id: 'system', label: t('form.sections.general', 'General'), icon: <ShieldIcon size={14} /> },
     ...(!isTask ? [{ id: 'watchdog', label: t('form.sections.watchdog', 'Watchdog'), icon: <ShieldIcon size={14} /> }] : []),
     { id: 'inputs', label: t('form.sections.input', 'Input'), icon: <SourceIcon size={14} /> },
+    ...(showFallbackTab ? [{ id: 'fallback', label: t('form.sections.fallback', 'Fallback'), icon: <SourceIcon size={14} /> }] : []),
     { id: 'output', label: t('form.sections.output', 'Output'), icon: <DestinationIcon size={14} /> },
     { id: 'encoding', label: t('form.sections.codecs', 'Codecs'), icon: <GearIcon size={14} /> },
     { id: 'filters', label: t('form.sections.filters', 'Filters'), icon: <KnobsIcon size={14} /> },
@@ -1502,6 +1737,42 @@ const hasNDICodecIncompatibility = isNDIOutput && (
         </div>
       )}
 
+      {fileAudioCodecSuggestion && (
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-300 mb-3 animate-in fade-in slide-in-from-top-1 duration-200">
+          <div className="flex items-start gap-2.5">
+            <span className="text-sm mt-0.5 text-amber-400">
+              <ShieldIcon size={14} />
+            </span>
+            <div>
+              <strong>{t('forge.incompatibleCodecTitle', 'Configuración de códec incompatible:')}</strong>{' '}
+              {t(
+                'forge.fileAudioIncompatNotice',
+                'El códec de audio actual ({{current}}) no es compatible con el contenedor {{container}}. Cámbialo a {{suggested}} o usa Stream Copy si la fuente ya está codificada en un formato compatible.',
+                {
+                  current: config.audio_codec_id,
+                  container: (effectiveFileContainer || '').toUpperCase(),
+                  suggested: fileAudioCodecSuggestion,
+                }
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const codecDef = AUDIO_CODECS.find(c => c.id === fileAudioCodecSuggestion);
+              setConfig(prev => ({
+                ...prev,
+                audio_codec_id: fileAudioCodecSuggestion,
+                audio_codec_params: codecDef ? getDefaultParams(codecDef) : {},
+              }));
+            }}
+            className="flex-shrink-0 flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-black font-black px-3 py-1.5 rounded-lg transition-colors cursor-pointer text-xs"
+          >
+            <ToolsIcon size={14} /> {t('forge.autoFixCompatible', 'Ajustar a compatible')}
+          </button>
+        </div>
+      )}
+
       {/* PCM Passthrough Recommendation Banner */}
       {(() => {
         const effectiveAudioInput = config.use_secondary_input ? config.input2?.type : config.input1?.type;
@@ -1643,8 +1914,16 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 systemCapabilities={systemCapabilities}
                 onSyncAlsaAudio={handleSyncAlsaAudio}
                 ffmpegBuildId={config.ffmpeg_build_id}
+                selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                selectedBuildHasDecklink={selectedBuildHasDecklink}
                 idPrefix="input1"
                 storages={storages}
+                currentProcessId={initialConfig?.id}
+                isTask={isTask}
+                scheduleType={config.schedule_type}
+                scheduleCron={config.schedule_cron}
+                broadcastStandard={broadcastStandard}
+                defaultDecklinkFormat={defaultDecklinkFormat}
               />
             </div>
 
@@ -1681,8 +1960,16 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   onChange={handleInput2Change}
                   systemCapabilities={systemCapabilities}
                   ffmpegBuildId={config.ffmpeg_build_id}
+                  selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                  selectedBuildHasDecklink={selectedBuildHasDecklink}
                   idPrefix="input2"
                   storages={storages}
+                  currentProcessId={initialConfig?.id}
+                  isTask={isTask}
+                  scheduleType={config.schedule_type}
+                  scheduleCron={config.schedule_cron}
+                  broadcastStandard={broadcastStandard}
+                  defaultDecklinkFormat={defaultDecklinkFormat}
                 />
               </div>
             )}
@@ -1728,6 +2015,143 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* ═══ FALLBACK INPUT SECTION ═══ */}
+        {showFallbackTab && activeSection === 'fallback' && (
+          <div className="space-y-4 animate-in fade-in duration-300">
+            {zmqEligibility.targetFormatLabel && config.has_video && (
+              <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-[var(--text-primary)] flex items-center justify-between gap-2">
+                <span>
+                  {t('watchdog.fallbackFormatAlignment', 'Fallback stream will be automatically aligned to the primary pipeline geometry:')}
+                </span>
+                <span className="font-mono font-bold text-cyan-400 shrink-0">
+                  {zmqEligibility.targetFormatLabel}
+                </span>
+              </div>
+            )}
+
+            {config.signal_watchdog?.enabled === false && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-[var(--text-primary)]">
+                {t('watchdog.signalPausedNotice', 'In-Band Signal Watchdog is disabled. Your sensor parameters and fallback source stay saved, while FFmpeg runs without signal detectors or fallback inputs (requires restarting the service to apply).')}
+              </div>
+            )}
+
+            <fieldset
+              disabled={config.signal_watchdog?.enabled === false}
+              className={`space-y-4 border-0 p-0 m-0 min-w-0 transition-opacity ${config.signal_watchdog?.enabled === false ? 'opacity-50 pointer-events-none select-none' : ''}`}
+            >
+            {zmqEligibility.silentStatus === 'blocked_by_silence' && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-400">
+                {t('watchdog.fallbackBlockedBySilence', 'Cannot save a silent fallback while the Silence Detection sensor is enabled.')}
+              </div>
+            )}
+
+            {zmqEligibility.silentStatus === 'info_muted' && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-[var(--text-primary)]">
+                {t('watchdog.fallbackInfoMuted', 'Selected fallback provides no audio track. Since Silence Detection is off, FFmpeg will inject a silent track (anullsrc) automatically to maintain A+V continuity.')}
+              </div>
+            )}
+
+            {zmqEligibility.selfCollision && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-400">
+                {t('watchdog.fallbackSelfCollision', 'Fallback cannot reuse the same physical input device as the primary source ({{device}}).', {
+                  device: zmqEligibility.selfCollision,
+                })}
+              </div>
+            )}
+
+            <div className="glass-card p-4 !rounded-2xl">
+              <InputSourcePanel
+                label={t('watchdog.fallbackInput1Label', 'Fallback Source (Emergency Continuity)')}
+                accentColor="#22d3ee"
+                config={config.fallback_input?.input1 || { type: 'file', path: '' }}
+                allowedTypes={getAllowedFallbackTypes(config.has_video, config.has_audio)}
+                onChange={(nextIn1) =>
+                  setConfig(prev => ({
+                    ...prev,
+                    fallback_input: {
+                      use_secondary_input: prev.fallback_input?.use_secondary_input ?? false,
+                      input1: nextIn1,
+                      input2: prev.fallback_input?.input2 || { type: 'pipewire' },
+                    },
+                  }))
+                }
+                systemCapabilities={systemCapabilities}
+                ffmpegBuildId={config.ffmpeg_build_id}
+                selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                selectedBuildHasDecklink={selectedBuildHasDecklink}
+                idPrefix="fallback_input1"
+                storages={storages}
+                currentProcessId={initialConfig?.id}
+                isTask={isTask}
+                scheduleType={config.schedule_type}
+                scheduleCron={config.schedule_cron}
+                broadcastStandard={broadcastStandard}
+                defaultDecklinkFormat={defaultDecklinkFormat}
+              />
+            </div>
+
+            {config.has_video && config.has_audio && (
+              <div className="flex items-center gap-3 px-2">
+                <label htmlFor="process-fallback-use-secondary" className="flex items-center gap-3 cursor-pointer group">
+                  <input
+                    type="checkbox"
+                    id="process-fallback-use-secondary"
+                    checked={Boolean(config.fallback_input?.use_secondary_input)}
+                    onChange={e =>
+                      setConfig(prev => ({
+                        ...prev,
+                        fallback_input: {
+                          use_secondary_input: e.target.checked,
+                          input1: prev.fallback_input?.input1 || { type: 'file', path: '' },
+                          input2: prev.fallback_input?.input2 || { type: 'pipewire' },
+                        },
+                      }))
+                    }
+                    className="w-4 h-4 accent-cyan-400"
+                  />
+                  <span className="text-xs font-bold uppercase tracking-wider text-text-secondary group-hover:text-[var(--text-primary)] transition-colors">
+                    {t('watchdog.fallbackUseSecondaryAudio', 'Use separate audio source for Fallback (e.g. still image + PipeWire audio)')}
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {config.has_video && config.has_audio && config.fallback_input?.use_secondary_input && (
+              <div className="glass-card p-4 !rounded-2xl animate-in fade-in slide-in-from-top-2 duration-300">
+                <InputSourcePanel
+                  label={t('watchdog.fallbackInput2Label', 'Fallback Secondary Audio Source')}
+                  accentColor="#60a5fa"
+                  config={config.fallback_input?.input2 || { type: 'pipewire' }}
+                  allowedTypes={getAllowedFallbackSecondaryAudioTypes()}
+                  onChange={(nextIn2) =>
+                    setConfig(prev => ({
+                      ...prev,
+                      fallback_input: {
+                        use_secondary_input: true,
+                        input1: prev.fallback_input?.input1 || { type: 'file', path: '' },
+                        input2: nextIn2,
+                      },
+                    }))
+                  }
+                  systemCapabilities={systemCapabilities}
+                  ffmpegBuildId={config.ffmpeg_build_id}
+                  selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                  selectedBuildHasDecklink={selectedBuildHasDecklink}
+                  idPrefix="fallback_input2"
+                  storages={storages}
+                  currentProcessId={initialConfig?.id}
+                  isTask={isTask}
+                  scheduleType={config.schedule_type}
+                  scheduleCron={config.schedule_cron}
+                  broadcastStandard={broadcastStandard}
+                  defaultDecklinkFormat={defaultDecklinkFormat}
+                />
+              </div>
+            )}
+            </fieldset>
           </div>
         )}
 
@@ -1808,6 +2232,8 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 hasAudio={config.has_audio}
                 onChange={handleOutputChange}
                 systemCapabilities={systemCapabilities}
+                selectedDecklinkSdkVersion={selectedDecklinkSdkVersion}
+                selectedBuildHasDecklink={selectedBuildHasDecklink}
                 validationErrors={validationErrors}
                 validationWarnings={localValidationWarnings}
                 storages={storages}
@@ -1819,6 +2245,12 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 }}
                 currentProcessId={initialConfig?.id}
                 isTask={isTask}
+                scheduleType={config.schedule_type}
+                scheduleCron={config.schedule_cron}
+                durationType={config.duration_type}
+                durationSeconds={config.duration_seconds}
+                broadcastStandard={broadcastStandard}
+                defaultDecklinkFormat={defaultDecklinkFormat}
               />
             </div>
           </div>
@@ -1845,6 +2277,14 @@ const hasNDICodecIncompatibility = isNDIOutput && (
               isHardwareVideoCodec={['h264_vaapi', 'hevc_vaapi', 'h264_nvenc', 'hevc_nvenc', 'h264_qsv', 'hevc_qsv'].includes(config.video_codec_id)}
               availableServices={existingConfigs.filter((x: any) => !x.is_task)}
               currentProcessId={initialConfig?.id ?? null}
+              zmqEligibility={zmqEligibility}
+              hasConfiguredFallback={hasConfiguredFallback}
+              onClearFallback={() =>
+                setConfig(prev => ({
+                  ...prev,
+                  fallback_input: { use_secondary_input: false, input1: { type: 'file', path: '' }, input2: { type: 'pipewire' } },
+                }))
+              }
             />
           </div>
         )}
@@ -1863,12 +2303,13 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 }
                 codecId={config.video_codec_id}
                 audioCodecId={config.audio_codec_id}
-                hasCpuFilters={!!((config.filters.overlays && config.filters.overlays.length > 0) || (!isTask && (config.signal_watchdog?.black_enabled || config.signal_watchdog?.freeze_enabled)))}
+                hasCpuFilters={!!((config.filters.overlays && config.filters.overlays.length > 0) || (!isTask && config.signal_watchdog?.enabled !== false && (config.signal_watchdog?.black_enabled || config.signal_watchdog?.freeze_enabled)))}
                 inputType={config.input1.type}
                 outputType={config.output.type}
                 filters={config.filters}
                 hasVideo={config.has_video}
                 hasAudio={config.has_audio}
+                hasZmqFallback={!isTask && isZmqFallbackActive(config.signal_watchdog, config.fallback_input)}
               />
             )}
 
@@ -1905,6 +2346,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
               <AdvancedFlagsFormSection
                 inputType={config.input1.type}
                 outputType={config.output.type}
+                isTask={isTask}
                 realtime={config.filters.advanced.realtime}
                 stream_loop={config.filters.advanced.stream_loop}
                 threads={config.filters.advanced.threads}

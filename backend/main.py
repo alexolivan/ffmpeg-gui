@@ -4,6 +4,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 import os
+import hashlib
 import secrets
 import re
 import json
@@ -15,25 +16,33 @@ import socket
 import shlex
 import platform
 import configparser
+import datetime
 import threading
 from PIL import Image
-from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, Response
+from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, Response, PlainTextResponse
+from sqlalchemy import func, or_, and_
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, validator
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Tuple, Literal
 from database.db import init_db, get_db, SessionLocal
 from database.models import FfmpegBuild, SoftwareBuild, Service as MediaProcess, ServiceLog as ProcessLog, ScheduledTask, TaskExecution, TaskExecutionLog, Storage, PeerInboundKey, PeerRemoteNode, SystemSettings, AuditLog
 from core.audit_logger import audit_logger, calculate_dict_delta
 from core.peer_manager import peer_manager
 from core.peer_crypto import PeerCrypto
-from core.process_manager import ProcessManager
+from core.process_manager import ProcessManager, ConfirmSwitchRequiredError
 from core.preview_manager import PreviewManager
 from core.build_manager import BuildManager
 from core.sdk_manager import SdkManager
 from core.patch_manager import PatchManager
-from core.notification_manager import NotificationManager
+from core.notification_manager import NotificationManager, parse_service_notification_mute
 notification_manager = NotificationManager()
 from core.auth_manager import auth_manager
+from utils.datetime_utils import (
+    normalize_to_naive_utc,
+    parse_iso_to_naive_utc,
+    validate_schedule_year,
+    format_utc_iso,
+)
 try:
     from core.authz import (
         AuthzContext,
@@ -44,6 +53,7 @@ try:
         redact_service_dict,
         redact_task_dict,
         redact_settings_dict,
+        sanitize_audit_entry_dict,
         _extract_kiosk_desktop_id,
         _extract_desktop_pipewire_id,
     )
@@ -57,6 +67,7 @@ except ImportError:
         redact_service_dict,
         redact_task_dict,
         redact_settings_dict,
+        sanitize_audit_entry_dict,
         _extract_kiosk_desktop_id,
         _extract_desktop_pipewire_id,
     )
@@ -225,6 +236,9 @@ def get_real_client_ip(request: Request) -> str:
 
 app = FastAPI(title="FFMPEG Orchestrator API")
 
+from api.media_routes import router as media_router
+app.include_router(media_router)
+
 is_reload_mode: bool = False
 _startup_lock = threading.Lock()
 _startup_initialized = False
@@ -234,6 +248,35 @@ _shutdown_initialized = False
 def set_reload_mode(val: bool = True):
     global is_reload_mode
     is_reload_mode = val
+
+
+def _get_runtime_watchdog_payload(process_id: int) -> dict:
+    """Return JSON-safe signal watchdog state and accumulated session watchdog telemetry."""
+    if hasattr(process_manager, "get_signal_watchdog_state_json"):
+        sig_state = process_manager.get_signal_watchdog_state_json(process_id)
+    elif hasattr(process_manager, "get_signal_watchdog_state"):
+        sig_state = process_manager.get_signal_watchdog_state(process_id)
+    else:
+        sig_state = {"state": "normal"}
+
+    if hasattr(process_manager, "get_watchdog_telemetry"):
+        wd_tel = process_manager.get_watchdog_telemetry(process_id)
+    else:
+        wd_tel = {
+            "counters": {"process": 0, "silence": 0, "black": 0, "freeze": 0},
+            "total_trips": 0,
+            "recent_restarts": 0,
+            "window_minutes": 10,
+            "is_flapping": False,
+            "flapping_threshold": 3,
+            "consecutive_signal_restarts": 0,
+            "signal_restart_backoff_seconds": 0,
+            "last_trip": None,
+        }
+    return {
+        "signal_watchdog_state": sig_state,
+        "watchdog_telemetry": wd_tel,
+    }
 
 app.add_middleware(NginxAccessLogMiddleware)
 
@@ -307,9 +350,9 @@ class AuthBarrierMiddleware(BaseHTTPMiddleware):
         if not authenticated_ok:
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
-        # 5. Enforce CloudHub capability claims on restricted tunnel sessions
+        # 5. Enforce CloudHub capability claims and local-owner restrictions
         ctx = AuthzContext.from_request(request)
-        if not ctx.is_owner:
+        if not ctx.is_local_owner:
             with SessionLocal() as db_authz:
                 deny_reason = authorize_http_request(request, ctx, db_authz)
             if deny_reason:
@@ -418,6 +461,8 @@ class ProcessCreate(BaseModel):
     is_shared_with_peers: Optional[bool] = False
     allow_peer_lease: Optional[bool] = False
     signal_watchdog: Optional[dict] = None
+    fallback_input: Optional[dict] = None
+    expected_revision: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -432,6 +477,44 @@ class ProcessCreate(BaseModel):
         if not re.match(r"^[a-zA-Z0-9\s\-_]+$", v):
             raise ValueError("Alias must contain only alphanumeric characters, spaces, dashes, or underscores")
         return v
+
+def compute_service_revision(proc: MediaProcess) -> str:
+    """Compute a deterministic config revision hash for optimistic concurrency control."""
+    payload = {
+        "name": proc.name,
+        "service_type": getattr(proc, "service_type", "ffmpeg_stream") or "ffmpeg_stream",
+        "alias": proc.alias,
+        "is_shared_with_peers": bool(getattr(proc, "is_shared_with_peers", False)),
+        "allow_peer_lease": bool(getattr(proc, "allow_peer_lease", False)),
+        "config": proc.config or {},
+    }
+    raw = json.dumps(payload, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_task_revision(task: ScheduledTask) -> str:
+    """Compute a deterministic config revision hash for ScheduledTask optimistic updates."""
+    payload = {
+        "name": task.name,
+        "alias": task.alias,
+        "is_active": bool(task.is_active),
+        "command": task.command,
+        "input_config": task.input_config or {},
+        "output_config": task.output_config or {},
+        "codec_config": task.codec_config or {},
+        "filter_config": task.filter_config or {},
+        "ffmpeg_build_id": task.ffmpeg_build_id,
+        "schedule_type": task.schedule_type,
+        "schedule_cron": task.schedule_cron,
+        "schedule_datetime": format_utc_iso(task.schedule_datetime),
+        "duration_type": task.duration_type,
+        "duration_seconds": task.duration_seconds,
+        "duration_end_time": format_utc_iso(task.duration_end_time),
+        "retry_policy": task.retry_policy,
+    }
+    raw = json.dumps(payload, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
 
 class ProcessUpdate(BaseModel):
     name: Optional[str] = None
@@ -459,6 +542,8 @@ class ProcessUpdate(BaseModel):
     is_shared_with_peers: Optional[bool] = None
     allow_peer_lease: Optional[bool] = None
     signal_watchdog: Optional[dict] = None
+    fallback_input: Optional[dict] = None
+    expected_revision: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -655,6 +740,8 @@ class SettingsResponse(BaseModel):
     metrics_exporter_token: Optional[str] = None
     metrics_exporter_allowed_ips: Optional[str] = None
     primary_ip: Optional[str] = None
+    broadcast_standard: str = "50hz"
+    default_decklink_format: Optional[str] = "Hi50"
 
 class SettingsUpdate(BaseModel):
     node_name: Optional[str] = None
@@ -664,6 +751,8 @@ class SettingsUpdate(BaseModel):
     logo_path: Optional[str] = None
     accent_color: Optional[str] = None
     auto_reload_ssl_services: Optional[bool] = None
+    broadcast_standard: Optional[str] = None
+    default_decklink_format: Optional[str] = None
     lcd_enabled: Optional[bool] = None
     language: Optional[str] = None
     theme: Optional[str] = None
@@ -1143,6 +1232,15 @@ def make_settings_response(settings, current_request_port: Optional[int] = None)
     if discovery_beacon_enabled is None:
         discovery_beacon_enabled = True
     res["discovery_beacon_enabled"] = bool(discovery_beacon_enabled)
+    b_std = str(getattr(settings, "broadcast_standard", None) or "50hz").strip().lower()
+    if b_std not in ("50hz", "60hz"):
+        b_std = "50hz"
+    res["broadcast_standard"] = b_std
+    dl_fmt = getattr(settings, "default_decklink_format", None)
+    if dl_fmt is None:
+        res["default_decklink_format"] = "Hi59" if b_std == "60hz" else "Hi50"
+    else:
+        res["default_decklink_format"] = str(dl_fmt).strip()
 
     # Resolve primary LAN IP for node identification & scraper targets
     primary_ip = None
@@ -1611,6 +1709,13 @@ def update_settings(settings_in: SettingsUpdate, request: Request, db: Session =
             settings.logo_path = settings_in.logo_path
     if settings_in.accent_color is not None: settings.accent_color = settings_in.accent_color
     if settings_in.auto_reload_ssl_services is not None: settings.auto_reload_ssl_services = settings_in.auto_reload_ssl_services
+    if settings_in.broadcast_standard is not None:
+        b_std_clean = str(settings_in.broadcast_standard).strip().lower()
+        if b_std_clean not in ("50hz", "60hz"):
+            raise HTTPException(status_code=400, detail="broadcast_standard must be '50hz' or '60hz'")
+        settings.broadcast_standard = b_std_clean
+    if settings_in.default_decklink_format is not None:
+        settings.default_decklink_format = str(settings_in.default_decklink_format).strip()
     
     lcd_core_changed = (
         (settings_in.lcd_enabled is not None and settings_in.lcd_enabled != settings.lcd_enabled) or
@@ -1715,7 +1820,7 @@ def update_settings(settings_in: SettingsUpdate, request: Request, db: Session =
             except Exception:
                 pass
     else:
-        if lcd_manager and lcd_manager._running:
+        if _is_lcd_connected(lcd_manager):
             if settings_in.lcd_brightness is not None:
                 lcd_manager.active_brightness = settings_in.lcd_brightness
                 try:
@@ -1762,7 +1867,22 @@ def execute_system_restart():
 
 
 @app.post("/settings/restart")
-def restart_panel(background_tasks: BackgroundTasks):
+def restart_panel(request: Request, background_tasks: BackgroundTasks):
+    actor_info = audit_logger.extract_actor_info(request)
+    try:
+        audit_logger.log(
+            action="SYSTEM_RESTART_REQUESTED",
+            target_type="system",
+            target_id="daemon",
+            target_name="ffmpeg-gui",
+            channel=actor_info["channel"],
+            username=actor_info["username"],
+            ip_address=actor_info["ip_address"],
+            details="Panel warm restart requested via API",
+            relay_to_cloudhub=False,
+        )
+    except Exception as audit_err:
+        logger.debug(f"Audit log failed for restart_panel: {audit_err}")
     background_tasks.add_task(execute_system_restart)
     return {"status": "ok", "message": "Panel is restarting"}
 
@@ -1801,6 +1921,10 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
             if sys_settings.gui_password: gen_dict["gui_password"] = sys_settings.gui_password
             if sys_settings.accent_color: gen_dict["accent_color"] = sys_settings.accent_color
             if sys_settings.logo_path: gen_dict["logo_path"] = sys_settings.logo_path
+            if getattr(sys_settings, "broadcast_standard", None):
+                gen_dict["broadcast_standard"] = sys_settings.broadcast_standard
+            if getattr(sys_settings, "default_decklink_format", None) is not None:
+                gen_dict["default_decklink_format"] = sys_settings.default_decklink_format
         sections["gui_general"] = gen_dict
 
     # 2. Network & SSL
@@ -2034,10 +2158,10 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
                 "ffmpeg_build_id": t.ffmpeg_build_id,
                 "schedule_type": t.schedule_type,
                 "schedule_cron": t.schedule_cron,
-                "schedule_datetime": t.schedule_datetime.isoformat() if t.schedule_datetime else None,
+                "schedule_datetime": format_utc_iso(t.schedule_datetime),
                 "duration_type": t.duration_type,
                 "duration_seconds": t.duration_seconds,
-                "duration_end_time": t.duration_end_time.isoformat() if t.duration_end_time else None,
+                "duration_end_time": format_utc_iso(t.duration_end_time),
                 "is_active": t.is_active,
                 "retry_policy": t.retry_policy,
                 "allow_auto_start_deps": getattr(t, "allow_auto_start_deps", True),
@@ -2187,6 +2311,10 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
             sys_settings.accent_color = str(gen_sec["accent_color"])
         if "logo_path" in gen_sec and gen_sec["logo_path"] is not None:
             sys_settings.logo_path = str(gen_sec["logo_path"])
+        if "broadcast_standard" in gen_sec and gen_sec["broadcast_standard"] in ("50hz", "60hz"):
+            sys_settings.broadcast_standard = str(gen_sec["broadcast_standard"])
+        if "default_decklink_format" in gen_sec and gen_sec["default_decklink_format"] is not None:
+            sys_settings.default_decklink_format = str(gen_sec["default_decklink_format"]).strip()
         imported_summary["gui_general"] = True
 
     if "gui_network_ssl" in sections and isinstance(sections["gui_network_ssl"], dict):
@@ -2268,7 +2396,7 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
 
         # Update active lcd_manager if running
         global lcd_manager
-        if lcd_manager and lcd_manager._running:
+        if _is_lcd_connected(lcd_manager):
             if sys_settings.lcd_brightness is not None:
                 lcd_manager.active_brightness = sys_settings.lcd_brightness
             if sys_settings.lcd_dim_brightness is not None:
@@ -2533,13 +2661,13 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
                 sched_dt = None
                 if t_data.get("schedule_datetime"):
                     try:
-                        sched_dt = datetime.datetime.fromisoformat(t_data["schedule_datetime"])
+                        sched_dt = parse_iso_to_naive_utc(t_data["schedule_datetime"])
                     except Exception:
                         pass
                 dur_end = None
                 if t_data.get("duration_end_time"):
                     try:
-                        dur_end = datetime.datetime.fromisoformat(t_data["duration_end_time"])
+                        dur_end = parse_iso_to_naive_utc(t_data["duration_end_time"])
                     except Exception:
                         pass
 
@@ -2786,6 +2914,20 @@ def login(req: LoginRequest, response: Response, request: Request, db: Session =
     blocked, remaining = security_guard.is_blocked(client_ip)
     if blocked:
         logger.warning(f"[security] Blocked login attempt from banned IP {client_ip} ({remaining}s remaining)")
+        try:
+            audit_logger.log(
+                action="AUTH_LOGIN_FAILED",
+                target_type="auth",
+                target_id="local_gui",
+                target_name="Local Admin",
+                channel="local_gui",
+                username="admin",
+                ip_address=client_ip,
+                details=f"Blocked login attempt from banned IP ({remaining}s remaining)",
+                relay_to_cloudhub=False,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=429,
             detail=f"Too many failed login attempts. IP temporarily locked out for {remaining} seconds.",
@@ -2802,11 +2944,44 @@ def login(req: LoginRequest, response: Response, request: Request, db: Session =
         token = auth_manager.create_session(settings.gui_password)
         is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
         auth_manager.set_session_cookie(response, token, is_https=is_https)
+        try:
+            audit_logger.log(
+                action="AUTH_LOGIN",
+                target_type="auth",
+                target_id="local_gui",
+                target_name="Local Admin",
+                channel="local_gui",
+                username="admin",
+                ip_address=client_ip,
+                details="Local GUI login succeeded",
+                relay_to_cloudhub=False,
+            )
+        except Exception:
+            pass
         return {"authenticated": True, "token": token}
 
     # Record failed attempt in RAM
     is_now_blocked, attempt_count, lockout_sec = security_guard.record_failure(client_ip)
     logger.warning(f"[security] Failed GUI login attempt from {client_ip} (attempt {attempt_count})")
+    try:
+        fail_detail = (
+            f"Failed GUI login attempt #{attempt_count} (IP locked out for {lockout_sec}s)"
+            if is_now_blocked
+            else f"Failed GUI login attempt #{attempt_count}"
+        )
+        audit_logger.log(
+            action="AUTH_LOGIN_FAILED",
+            target_type="auth",
+            target_id="local_gui",
+            target_name="Local Admin",
+            channel="local_gui",
+            username="admin",
+            ip_address=client_ip,
+            details=fail_detail,
+            relay_to_cloudhub=False,
+        )
+    except Exception:
+        pass
     if is_now_blocked:
         logger.warning(f"[security] IP {client_ip} has been locked out for {lockout_sec}s due to repeated failed logins")
         raise HTTPException(
@@ -2820,8 +2995,23 @@ def login(req: LoginRequest, response: Response, request: Request, db: Session =
 
 @app.post("/logout")
 @app.post("/api/auth/logout")
-def logout(response: Response):
+def logout(response: Response, request: Request):
     auth_manager.clear_session_cookie(response)
+    try:
+        client_ip = get_real_client_ip(request)
+        audit_logger.log(
+            action="AUTH_LOGOUT",
+            target_type="auth",
+            target_id="local_gui",
+            target_name="Local Admin",
+            channel="local_gui",
+            username="admin",
+            ip_address=client_ip,
+            details="Local GUI session ended",
+            relay_to_cloudhub=False,
+        )
+    except Exception:
+        pass
     return {"authenticated": False}
 
 
@@ -3289,22 +3479,21 @@ def get_system_capabilities():
     # DeckLink
     import glob
     decklink_cards = []
+    decklink_driver_ver = None
     decklink_nodes = glob.glob("/dev/blackmagic/io*") + glob.glob("/dev/blackmagic/dv*") + glob.glob("/dev/bm*")
     try:
-        from core.decklink_manager import decklink_manager
+        from core.decklink_manager import decklink_manager, DecklinkManager
+        decklink_driver_ver = decklink_manager.get_desktopvideo_version()
         with SessionLocal() as db_session:
             devices = decklink_manager.list_devices_sync(db_session)
         if devices:
-            seen_models = {}
-            for d in devices:
-                m = d.get("model_name") or d.get("display_name") or "DeckLink Device"
-                seen_models[m] = seen_models.get(m, 0) + 1
-            
-            for m, count in seen_models.items():
-                if count > 1:
-                    decklink_cards.append(f"{m} ({count} sub-devices)")
+            for card in DecklinkManager.group_physical_cards(devices):
+                label = card.get("card_label") or "DeckLink Device"
+                sub_count = int(card.get("sub_device_count") or 0)
+                if sub_count > 1:
+                    decklink_cards.append(f"{label} ({sub_count} sub-devices)")
                 else:
-                    decklink_cards.append(m)
+                    decklink_cards.append(label)
     except Exception as e:
         logger.warning(f"Error querying DeckLink devices for system_info: {e}")
 
@@ -3333,7 +3522,7 @@ def get_system_capabilities():
             is_cf_desc = "crystalfontz" in desc or "crystalfontz" in mfg or "cfa" in desc or "cfa" in mfg
             
             # If LCD manager is actively running on this port
-            if lcd_manager and lcd_manager._running and lcd_manager.port == port_info.device:
+            if _is_lcd_connected(lcd_manager) and lcd_manager.port == port_info.device:
                 detected_lcd_ports.append(f"{port_info.device} (Active)")
             elif is_cf_vid or is_cf_desc or Cfa635Driver.probe(port_info.device):
                 detected_lcd_ports.append(port_info.device)
@@ -3341,9 +3530,12 @@ def get_system_capabilities():
         if detected_lcd_ports:
             lcd_available = True
             lcd_details = f"Detected LCD display device(s): {', '.join(detected_lcd_ports)}"
-        elif settings.lcd_enabled:
-            lcd_available = True
-            lcd_details = f"LCD enabled on configured port: {settings.lcd_port}"
+        else:
+            with SessionLocal() as db_session:
+                sys_settings = db_session.query(SystemSettings).first()
+                if sys_settings and sys_settings.lcd_enabled:
+                    lcd_available = False
+                    lcd_details = f"Configured LCD port {sys_settings.lcd_port} not detected"
     except Exception as e:
         logger.debug(f"Error checking LCD hardware for capabilities: {e}")
 
@@ -3411,6 +3603,15 @@ def get_system_capabilities():
         nvenc_caps["encoders"] = nv_encs
         nvenc_caps["decoders"] = nv_decs
 
+    # ZMQ live input fallback capabilities
+    try:
+        from core.zmq_controller import is_pyzmq_available, probe_ffmpeg_zmq_support
+    except ImportError:
+        from backend.core.zmq_controller import is_pyzmq_available, probe_ffmpeg_zmq_support
+    sys_ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    sys_zmq_probe = probe_ffmpeg_zmq_support(sys_ffmpeg_bin)
+    eff_zmq_probe = probe_ffmpeg_zmq_support(ffmpeg_bin) if ffmpeg_exists else sys_zmq_probe
+
     return {
         "vaapi": {
             "available": vaapi_available,
@@ -3441,7 +3642,12 @@ def get_system_capabilities():
             "cards": alsa_cards,
             "advisor": alsa_manager.get_alsa_advisor_diagnostics().get("summary", {})
         },
-        "decklink": {"available": decklink_available, "details": decklink_details, "cards": decklink_cards},
+        "decklink": {
+            "available": decklink_available,
+            "details": decklink_details,
+            "cards": decklink_cards,
+            "driver_version": decklink_driver_ver,
+        },
         "magewell": {
             "available": magewell_available,
             "status": magewell_status,
@@ -3455,6 +3661,11 @@ def get_system_capabilities():
             "filters": supported_filters,
             "encoders": supported_encoders,
             "decoders": supported_decoders
+        },
+        "zmq": {
+            "pyzmq_available": is_pyzmq_available(),
+            "system_ffmpeg_supported": bool(sys_zmq_probe.get("supported")),
+            "effective_ffmpeg_supported": bool(eff_zmq_probe.get("supported")),
         }
     }
 
@@ -3520,12 +3731,42 @@ async def get_alsa_playback_devices_hierarchical_route():
 
 
 
+_DECKLINK_HANDLE_ENTRY_RE = re.compile(
+    r"^\s*([0-9a-fA-F]+:[0-9a-fA-F]{1,8}:[0-9a-fA-F]{1,8})\s+\[([^\]]+)\]"
+)
+
+
+def _parse_ffmpeg_decklink_entries(output: str) -> List[tuple]:
+    """Parse FFmpeg -sources/-sinks decklink output into (hardware_handle_or_None, display_name) tuples."""
+    entries: List[tuple] = []
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        handle_match = _DECKLINK_HANDLE_ENTRY_RE.match(line)
+        if handle_match:
+            handle = handle_match.group(1).strip()
+            item_clean = handle_match.group(2).strip()
+            if item_clean and not any(p in item_clean for p in ("decklink", "in#", "out#", "@")):
+                entries.append((handle, item_clean))
+            continue
+
+        brackets = re.findall(r"\[([^\]]+)\]", line)
+        for item in brackets:
+            item_clean = item.strip()
+            if item_clean and not any(p in item_clean for p in ("decklink", "in#", "out#", "@")):
+                entries.append((None, item_clean))
+    return entries
+
+
 @app.get("/decklink/devices")
 async def get_decklink_devices():
-    import re
+    from collections import Counter
+    from core.decklink_manager import DecklinkManager
+
     ffmpeg_bin = get_effective_ffmpeg_path()
-    inputs = []
-    outputs = []
+    raw_inputs: List[tuple] = []
+    raw_outputs: List[tuple] = []
 
     # 1. Query inputs
     try:
@@ -3536,18 +3777,11 @@ async def get_decklink_devices():
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
         output = stdout.decode('utf-8', errors='replace') + stderr.decode('utf-8', errors='replace')
-        
-        for line in output.splitlines():
-            line = line.strip()
-            brackets = re.findall(r'\[([^\]]+)\]', line)
-            for item in brackets:
-                item_clean = item.strip()
-                if not any(p in item_clean for p in ("decklink", "in#", "out#", "@")):
-                    inputs.append(item_clean)
+        raw_inputs = _parse_ffmpeg_decklink_entries(output)
     except Exception as e:
         logger.warning(f"Error querying decklink sources: {e}")
 
-    if not inputs:
+    if not raw_inputs:
         try:
             proc = await asyncio.create_subprocess_exec(
                 ffmpeg_bin, "-f", "decklink", "-list_devices", "1", "-i", "dummy",
@@ -3556,7 +3790,7 @@ async def get_decklink_devices():
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
             output = stderr.decode('utf-8', errors='replace')
-            
+
             in_input_devices = False
             for line in output.splitlines():
                 line = line.strip()
@@ -3566,11 +3800,11 @@ async def get_decklink_devices():
                 elif "devices:" in line:
                     in_input_devices = False
                     continue
-                
+
                 if in_input_devices and not any(k in line for k in ("Error", "opening", "Failed")):
                     match = re.search(r"'(.*?)'", line)
                     if match:
-                        inputs.append(match.group(1))
+                        raw_inputs.append((None, match.group(1).strip()))
         except Exception as e:
             logger.warning(f"Error fallback querying decklink sources: {e}")
 
@@ -3583,18 +3817,11 @@ async def get_decklink_devices():
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
         output = stdout.decode('utf-8', errors='replace') + stderr.decode('utf-8', errors='replace')
-        
-        for line in output.splitlines():
-            line = line.strip()
-            brackets = re.findall(r'\[([^\]]+)\]', line)
-            for item in brackets:
-                item_clean = item.strip()
-                if not any(p in item_clean for p in ("decklink", "in#", "out#", "@")):
-                    outputs.append(item_clean)
+        raw_outputs = _parse_ffmpeg_decklink_entries(output)
     except Exception as e:
         logger.warning(f"Error querying decklink sinks: {e}")
 
-    if not outputs:
+    if not raw_outputs:
         try:
             proc = await asyncio.create_subprocess_exec(
                 ffmpeg_bin, "-f", "lavfi", "-t", "1", "-i", "nullsrc", "-f", "decklink", "-list_devices", "1", "dummy",
@@ -3603,7 +3830,7 @@ async def get_decklink_devices():
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
             output = stderr.decode('utf-8', errors='replace')
-            
+
             in_output_devices = False
             for line in output.splitlines():
                 line = line.strip()
@@ -3613,17 +3840,124 @@ async def get_decklink_devices():
                 elif "devices:" in line:
                     in_output_devices = False
                     continue
-                
+
                 if in_output_devices and not any(k in line for k in ("Error", "opening", "Failed")):
                     match = re.search(r"'(.*?)'", line)
                     if match:
-                        outputs.append(match.group(1))
+                        raw_outputs.append((None, match.group(1).strip()))
         except Exception as e:
             logger.warning(f"Error fallback querying decklink sinks: {e}")
 
+    dl_devices: List[Dict[str, Any]] = []
+    try:
+        dl_devices = DecklinkManager.enrich_device_metadata(await decklink_manager.get_devices())
+    except (Exception, StopIteration):
+        dl_devices = []
+
+    dl_by_name: Dict[str, List[Dict[str, Any]]] = {}
+    for dev in dl_devices:
+        dn_l = str(dev.get("display_name") or "").strip().lower()
+        if dn_l:
+            dl_by_name.setdefault(dn_l, []).append(dev)
+
+    in_name_counts = Counter(dn.lower() for _, dn in raw_inputs if dn)
+    out_name_counts = Counter(dn.lower() for _, dn in raw_outputs if dn)
+    dup_names = {dn for dn, cnt in in_name_counts.items() if cnt > 1} | {
+        dn for dn, cnt in out_name_counts.items() if cnt > 1
+    } | {
+        str(d.get("display_name") or "").strip().lower()
+        for d in dl_devices
+        if d.get("has_duplicate_name")
+    }
+
+    device_details: Dict[str, Dict[str, Any]] = {}
+
+    def _build_option_list(raw_entries: List[tuple]) -> List[str]:
+        options: List[str] = []
+        seen_opts = set()
+        occ_counts: Dict[str, int] = {}
+
+        for handle, display_name in raw_entries:
+            dn_l = display_name.lower()
+            occ = occ_counts.get(dn_l, 0) + 1
+            occ_counts[dn_l] = occ
+
+            dl_dev = None
+            if handle and dl_devices:
+                dl_dev = DecklinkManager.resolve_device_for_spec(handle, dl_devices)
+            if dl_dev is None and dl_by_name.get(dn_l):
+                candidates = dl_by_name[dn_l]
+                if occ - 1 < len(candidates):
+                    dl_dev = candidates[occ - 1]
+
+            is_dup = dn_l in dup_names
+            option_value = handle if (is_dup and handle) else display_name
+            if option_value not in seen_opts:
+                seen_opts.add(option_value)
+                options.append(option_value)
+
+            card_idx = (dl_dev.get("card_index") if dl_dev else None) or (occ if is_dup else None)
+            detail: Dict[str, Any] = dict(device_details.get(option_value) or {})
+            detail.update({
+                "display_name": display_name,
+                "device_handle": handle,
+                "card_index": card_idx,
+                "card_label": (dl_dev.get("card_label") if dl_dev else None) or (f"Card #{occ}" if is_dup else None),
+                "is_duplicate_name": is_dup,
+                "legacy_alias": display_name if (option_value != display_name and occ == 1) else detail.get("legacy_alias"),
+            })
+            if dl_dev:
+                detail.update({
+                    "duplex_mode": dl_dev.get("duplex_mode"),
+                    "profile_code": dl_dev.get("profile_code"),
+                    "is_inactive": bool(dl_dev.get("is_inactive")),
+                    "supports_capture": bool(dl_dev.get("supports_capture", True)),
+                    "supports_playback": bool(dl_dev.get("supports_playback", True)),
+                    "connector_mapping": dl_dev.get("connector_mapping"),
+                    "sub_device_index": dl_dev.get("sub_device_index"),
+                    "num_sub_devices": dl_dev.get("num_sub_devices"),
+                })
+            device_details[option_value] = detail
+
+        return options
+
+    inputs = _build_option_list(raw_inputs)
+    outputs = _build_option_list(raw_outputs)
+
+    # Fallback details when decklink-ctl succeeded without FFmpeg entries
+    if dl_devices and not device_details:
+        for dev in dl_devices:
+            d_name = str(dev.get("display_name") or "").strip()
+            if not d_name:
+                continue
+            pers_id = DecklinkManager._safe_int(dev.get("persistent_id"))
+            topo_id = DecklinkManager._safe_int(dev.get("topological_id")) or 0
+            handle = f"81:{pers_id:08x}:{topo_id:08x}" if pers_id else None
+            is_dup = bool(dev.get("has_duplicate_name"))
+            detail_key = handle if (is_dup and handle) else d_name
+            if detail_key in device_details:
+                continue
+            device_details[detail_key] = {
+                "display_name": d_name,
+                "device_handle": handle,
+                "card_index": dev.get("card_index"),
+                "card_label": dev.get("card_label"),
+                "is_duplicate_name": is_dup,
+                "legacy_alias": d_name if (detail_key != d_name and dev.get("card_index") == 1) else None,
+                "duplex_mode": dev.get("duplex_mode"),
+                "profile_code": dev.get("profile_code"),
+                "is_inactive": bool(dev.get("is_inactive")),
+                "supports_capture": bool(dev.get("supports_capture", True)),
+                "supports_playback": bool(dev.get("supports_playback", True)),
+                "connector_mapping": dev.get("connector_mapping"),
+                "sub_device_index": dev.get("sub_device_index"),
+                "num_sub_devices": dev.get("num_sub_devices"),
+            }
+
     return {
-        "inputs": list(dict.fromkeys(inputs)),
-        "outputs": list(dict.fromkeys(outputs))
+        "inputs": inputs,
+        "outputs": outputs,
+        "device_details": device_details,
     }
 
 
@@ -3664,10 +3998,84 @@ async def get_decklink_formats(device: str):
     return formats
 
 
+def _output_lacks_ndi_support(output: str) -> bool:
+    """Detect whether FFmpeg scan output indicates the selected binary lacks libndi_newtek."""
+    low = (output or "").lower()
+    return (
+        "unknown input format" in low
+        or "unknown demuxer" in low
+        or "requested input format" in low
+        or "unrecognized option 'find_sources'" in low
+    )
+
+
+def _parse_ndi_sources_output(output: str) -> List[str]:
+    """Extract unique NDI source names from FFmpeg libndi_newtek scan output."""
+    sources: List[str] = []
+    for line in (output or "").splitlines():
+        if "[libndi_newtek" in line:
+            quotes = re.findall(r"'([^']+)'", line)
+            if quotes:
+                name = quotes[0]
+                if name not in sources:
+                    sources.append(name)
+                    logger.info(f"Detected NDI source: {name}")
+    return sources
+
+
+async def _run_ndi_scan_subprocess(ffmpeg_bin: str) -> Tuple[Optional[int], str]:
+    """Execute FFmpeg NDI network discovery with a 3-second mDNS/NDI wait window."""
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg_bin, "-f", "libndi_newtek", "-find_sources", "1", "-wait_sources", "3", "-i", "dummy",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=12.0)
+        output = stdout.decode("utf-8", errors="replace") + stderr.decode("utf-8", errors="replace")
+    except asyncio.TimeoutExpired:
+        logger.warning("NDI sources scan timed out. Killing subprocess.")
+        proc.kill()
+        stdout, stderr = await proc.communicate()
+        output = stdout.decode("utf-8", errors="replace") + stderr.decode("utf-8", errors="replace")
+    return proc.returncode, output
+
+
+def _find_ndi_capable_ffmpeg_build(exclude_binary: Optional[str] = None) -> Optional[Tuple[int, str, str]]:
+    """Find a ready FFmpeg build compiled with libndi_newtek as scan fallback."""
+    from database.models import FfmpegBuild
+    from database.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        candidates = (
+            db.query(FfmpegBuild)
+            .filter(FfmpegBuild.status == "ready")
+            .order_by(FfmpegBuild.is_default.desc(), FfmpegBuild.id.asc())
+            .all()
+        )
+        excl_norm = os.path.normpath(exclude_binary) if exclude_binary else None
+        for cand in candidates:
+            if getattr(cand, "software_type", "ffmpeg") not in (None, "ffmpeg"):
+                continue
+            cand_bin = getattr(cand, "ffmpeg_binary", None)
+            if not cand_bin or not os.path.exists(cand_bin):
+                continue
+            if excl_norm and os.path.normpath(cand_bin) == excl_norm:
+                continue
+            opts = getattr(cand, "build_options", None) or {}
+            ver_out = (getattr(cand, "version_output", None) or "").lower()
+            if bool(opts.get("ndi")) or "libndi_newtek" in ver_out:
+                return int(cand.id), str(cand.name), cand_bin
+    except Exception as e:
+        logger.warning(f"Error looking up NDI-capable FFmpeg build: {e}")
+    finally:
+        db.close()
+    return None
+
+
 @app.get("/ndi/sources")
 async def get_ndi_sources(build_id: Optional[int] = None):
-    import re
-    import os
     from database.models import FfmpegBuild
     from database.db import SessionLocal
 
@@ -3687,36 +4095,35 @@ async def get_ndi_sources(build_id: Optional[int] = None):
     if not ffmpeg_bin:
         ffmpeg_bin = get_effective_ffmpeg_path()
 
-    sources = []
+    sources: List[str] = []
+    output = ""
     logger.info(f"Scanning NDI sources using binary: {ffmpeg_bin} (build_id query param: {build_id})")
     try:
-        proc = await asyncio.create_subprocess_exec(
-            ffmpeg_bin, "-f", "libndi_newtek", "-find_sources", "1", "-i", "dummy",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10.0)
-            output = stdout.decode('utf-8', errors='replace') + stderr.decode('utf-8', errors='replace')
-        except asyncio.TimeoutExpired:
-            logger.warning("NDI sources scan timed out. Killing subprocess.")
-            proc.kill()
-            stdout, stderr = await proc.communicate()
-            output = stdout.decode('utf-8', errors='replace') + stderr.decode('utf-8', errors='replace')
-
-        logger.info(f"NDI scan finished with return code {proc.returncode}")
+        rc, output = await _run_ndi_scan_subprocess(ffmpeg_bin)
+        logger.info(f"NDI scan finished with return code {rc}")
         logger.info(f"NDI scan raw output:\n{output}")
-
-        for line in output.splitlines():
-            if "[libndi_newtek" in line:
-                quotes = re.findall(r"'([^']+)'", line)
-                if quotes:
-                    name = quotes[0]
-                    if name not in sources:
-                        sources.append(name)
-                        logger.info(f"Detected NDI source: {name}")
+        sources = _parse_ndi_sources_output(output)
     except Exception as e:
         logger.error(f"Error scanning NDI sources: {e}")
+
+    if not sources and _output_lacks_ndi_support(output):
+        fallback = _find_ndi_capable_ffmpeg_build(exclude_binary=ffmpeg_bin)
+        if fallback is None:
+            return {"sources": [], "warning": "no_ndi_build"}
+        fb_id, fb_name, fb_bin = fallback
+        logger.info(f"Primary build lacks NDI; retrying NDI scan with fallback build #{fb_id} ({fb_name}): {fb_bin}")
+        try:
+            fb_rc, fb_output = await _run_ndi_scan_subprocess(fb_bin)
+            logger.info(f"Fallback NDI scan finished with return code {fb_rc}")
+            sources = _parse_ndi_sources_output(fb_output)
+        except Exception as fb_err:
+            logger.error(f"Fallback NDI scan error: {fb_err}")
+        return {
+            "sources": sources,
+            "warning": "fallback_ndi_build",
+            "fallback_build_id": fb_id,
+            "fallback_build_name": fb_name,
+        }
 
     return {"sources": sources}
 
@@ -4162,6 +4569,7 @@ async def telemetry_broadcast_loop():
                         "watchdog_max_memory_duration": p.watchdog_max_memory_duration,
                         "pending_changes": p.pending_changes,
                         "pending_change_mode": p.pending_change_mode,
+                        "notification_mute": parse_service_notification_mute(p.config),
                         "allow_auto_start_deps": getattr(p, 'allow_auto_start_deps', True),
                         "allow_auto_stop_deps": getattr(p, 'allow_auto_stop_deps', True),
                         "active_leases": p_leases,
@@ -4184,6 +4592,7 @@ async def telemetry_broadcast_loop():
                         "has_rrd_outlier": has_outlier,
                         "ptp_role": ptp_role,
                         "ptp_time_stamping": ptp_ts,
+                        **_get_runtime_watchdog_payload(p.id),
                     })
 
                 active_executions = db.query(TaskExecution).filter(TaskExecution.status.in_(["running", "pending"])).all()
@@ -4238,7 +4647,7 @@ async def telemetry_broadcast_loop():
                         "is_system": t.is_system,
                         "schedule_type": t.schedule_type,
                         "schedule_cron": t.schedule_cron,
-                        "next_run": t.next_run.isoformat() + ("Z" if not t.next_run.isoformat().endswith("Z") else "") if t.next_run else None,
+                        "next_run": format_utc_iso(t.next_run),
                     } for t in upcoming_tasks
                 ]
 
@@ -4313,6 +4722,8 @@ async def telemetry_broadcast_loop():
                 except Exception:
                     logging_recovered = False
 
+            local_tz, _ = CronHelper.get_server_timezone()
+            now_local = datetime.datetime.now(local_tz)
             system_data = {
                 "cpu": sys_cpu,
                 "ram_used": int(sys_ram.used / (1024 * 1024)), # MB
@@ -4321,6 +4732,9 @@ async def telemetry_broadcast_loop():
                 "host_os_arch": f"{platform.system()} {platform.machine()}",
                 "backend_version": backend_version,
                 "schema_version": schema_version,
+                "server_timezone": CronHelper.get_server_timezone_info(),
+                "server_time_local": now_local.strftime("%H:%M:%S"),
+                "server_time_iso": now_local.isoformat(timespec="seconds"),
                 "git_branch": git_meta.get("branch"),
                 "git_commit": git_meta.get("commit"),
                 "is_release": git_meta.get("is_release"),
@@ -4328,9 +4742,9 @@ async def telemetry_broadcast_loop():
                 "latest_release": updates.get("latest_release"),
                 "release_url": updates.get("release_url"),
                 "lcd": {
-                    "connected": lcd_manager is not None and lcd_manager._running,
-                    "port": lcd_manager.port if lcd_manager else None,
-                    "locator_active": bool(lcd_manager.locator_active if (lcd_manager and lcd_manager._running) else False)
+                    "connected": _is_lcd_connected(lcd_manager),
+                    "port": lcd_manager.port if _is_lcd_connected(lcd_manager) else None,
+                    "locator_active": bool(lcd_manager.locator_active if _is_lcd_connected(lcd_manager) else False)
                 },
                 "system_uptime_seconds": int(time.time() - psutil.boot_time()),
                 "service_uptime_seconds": int(time.time() - SERVICE_START_TIME),
@@ -4397,10 +4811,8 @@ async def peer_federation_sync_loop():
         except Exception as e:
             logger.error(f"Error in peer federation sync loop: {e}")
 
-async def auto_start_services():
-    config_path = os.environ.get("CONFIG_FILE_PATH")
-    if not config_path:
-        config_path = "ffmpeg-gui.conf"
+def _get_startup_grace_delay() -> int:
+    config_path = os.environ.get("CONFIG_FILE_PATH") or "ffmpeg-gui.conf"
     grace_delay = 10
     if os.path.exists(config_path):
         try:
@@ -4411,6 +4823,11 @@ async def auto_start_services():
                 grace_delay = cfg.getint("watchdog", "startup_grace_delay", fallback=10)
         except Exception:
             pass
+    return grace_delay
+
+
+async def auto_start_services(was_warm_reload: bool = False):
+    grace_delay = _get_startup_grace_delay()
 
     logger.info(f"Watchdog / Auto-start: Waiting startup grace delay ({grace_delay}s)...")
     await asyncio.sleep(grace_delay)
@@ -4467,8 +4884,106 @@ async def auto_start_services():
         except Exception as e:
             logger.error(f"Failed to auto-start service {s_id} ({s_name}): {e}")
 
+
+async def run_boot_schedule_reconciliation(
+    was_warm_reload: bool = False,
+    grace_delay_override: Optional[int] = None,
+):
+    """
+    Reconcile Start/Stop schedule windows independently of slow auto_start startup_delay tiers.
+    Skipped on Warm Reload only if boot reconciliation already completed during this OS boot.
+    """
+    from core.schedule_reconciler import (
+        is_boot_reconciled,
+        mark_boot_reconciled,
+        reconcile_boot_schedules,
+    )
+
+    if was_warm_reload and is_boot_reconciled():
+        logger.info("Boot schedule reconciliation skipped (already completed on this boot before Warm Reload).")
+        return
+
+    wait_sec = grace_delay_override if grace_delay_override is not None else (_get_startup_grace_delay() + 2)
+    if wait_sec > 0:
+        logger.info(f"Boot schedule reconciliation: waiting {wait_sec}s for Order #1 infrastructure readiness...")
+        await asyncio.sleep(wait_sec)
+
+    try:
+        summary = await reconcile_boot_schedules(SessionLocal, process_manager)
+        mark_boot_reconciled()
+        logger.info(
+            f"Boot schedule reconciliation completed (started={len(summary.get('started', []))}, "
+            f"skipped={len(summary.get('skipped', []))})."
+        )
+    except Exception as rec_err:
+        logger.error(f"Boot schedule reconciliation failed: {rec_err}")
+
 # Global LCD Manager instance
 lcd_manager = None
+
+
+def _is_lcd_connected(mgr) -> bool:
+    """Return True only when lcd_manager has an active, open hardware connection."""
+    if not mgr:
+        return False
+    if hasattr(mgr, "is_connected"):
+        return bool(mgr.is_connected)
+    return bool(getattr(mgr, "_running", False))
+
+
+def _has_crystalfontz_hardware() -> bool:
+    """Detect whether any Crystalfontz serial/USB hardware is attached to this host."""
+    try:
+        import serial.tools.list_ports
+
+        for port_info in serial.tools.list_ports.comports():
+            vid = getattr(port_info, "vid", None)
+            desc = (getattr(port_info, "description", "") or "").lower()
+            mfg = (getattr(port_info, "manufacturer", "") or "").lower()
+            if vid == 0x223B or "crystalfontz" in desc or "crystalfontz" in mfg or "cfa" in desc or "cfa" in mfg:
+                return True
+    except Exception as e:
+        logger.debug(f"Error scanning serial ports for Crystalfontz LCD: {e}")
+    return False
+
+
+def _reconcile_lcd_on_startup(db_session_factory, process_mgr, task_mgr):
+    """
+    Start LCDManager if enabled, or non-destructively disable lcd_enabled in DB when
+    moving a disk onto a host without attached Crystalfontz LCD hardware.
+    Preserves port, alias, model, brightness, and LED profile settings for future re-enable.
+    """
+    try:
+        with db_session_factory() as db:
+            from database.models import SystemSettings
+            settings = db.query(SystemSettings).first()
+            if not settings or not settings.lcd_enabled:
+                return None
+
+            from core.lcd.manager import LCDManager
+            mgr = LCDManager(
+                db_session_factory=db_session_factory,
+                process_manager=process_mgr,
+                task_manager=task_mgr,
+                port=settings.lcd_port
+            )
+            mgr.start()
+            if _is_lcd_connected(mgr):
+                return mgr
+
+            if not _has_crystalfontz_hardware():
+                settings.lcd_enabled = False
+                db.commit()
+                logger.info(
+                    f"LCD configured on {settings.lcd_port} was not detected and no Crystalfontz "
+                    "device is attached; automatically disabled lcd_enabled while preserving config."
+                )
+                return None
+
+            return mgr
+    except Exception as e:
+        logger.error(f"Failed to start LCD manager on startup: {e}")
+        return None
 
 # Global Discovery Beacon instance
 discovery_beacon_service = None
@@ -4478,43 +4993,64 @@ cloud_tunnel_client = None
 
 def sanitize_process_config_data(input_config: dict, filter_config: dict) -> bool:
     """
-    Sanitize input_config and filter_config for non-decodable inputs.
+    Sanitize input_config and filter_config for non-decodable inputs and stale peer/provider metadata.
     Mutates dicts in-place. Returns True if any changes were made.
     """
     _HWACCEL_UNSUPPORTED_INPUT_TYPES = {'lavfi_video', 'lavfi_audio', 'alsa'}
+    _PEER_AUX_INPUT_TYPES = {'srt', 'rtsp', 'rtmp', 'hls', 'whip', 'icecast', 'http_audio'}
     is_dirty = False
-    
+
+    def _sanitize_input_node(node: Any) -> bool:
+        if not isinstance(node, dict):
+            return False
+        dirty = False
+        node_type = (node.get('type') or '').lower()
+        if node_type in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
+            if node.get('hwaccel') != 'none' or node.get('frames_destination') != 'cpu' or node.get('hwaccel_output_format') != '':
+                node['hwaccel'] = 'none'
+                node['frames_destination'] = 'cpu'
+                node['hwaccel_output_format'] = ''
+                dirty = True
+
+        if node_type and node_type not in _PEER_AUX_INPUT_TYPES:
+            for key in (
+                'peer_node_id', 'peer_service_id', 'mediamtx_mode', 'service_target',
+                'mediamtx_target_type', 'path_id', 'stream_action', 'icecast_mode', 'icecast_target_type'
+            ):
+                if key in node:
+                    node.pop(key, None)
+                    dirty = True
+            if node_type not in ('desktop', 'pipewire', 'pipewire_hub', 'aes67') and 'provider_service_id' in node:
+                node.pop('provider_service_id', None)
+                dirty = True
+        elif node_type in _PEER_AUX_INPUT_TYPES:
+            if (
+                node.get('service_target') == 'manual'
+                or node.get('mediamtx_target_type') == 'external'
+                or node.get('icecast_target_type') == 'external'
+            ):
+                for key in ('peer_node_id', 'peer_service_id'):
+                    if key in node:
+                        node.pop(key, None)
+                        dirty = True
+        return dirty
+
     if not input_config:
         return is_dirty
-        
-    # Check input1 / input2 or flat config
+
     if 'input1' in input_config:
-        inp1 = input_config['input1']
-        if inp1.get('type') in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
-            if inp1.get('hwaccel') != 'none' or inp1.get('frames_destination') != 'cpu' or inp1.get('hwaccel_output_format') != '':
-                inp1['hwaccel'] = 'none'
-                inp1['frames_destination'] = 'cpu'
-                inp1['hwaccel_output_format'] = ''
-                is_dirty = True
+        if _sanitize_input_node(input_config.get('input1')):
+            is_dirty = True
         if input_config.get('use_secondary_input') and 'input2' in input_config:
-            inp2 = input_config['input2']
-            if inp2.get('type') in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
-                if inp2.get('hwaccel') != 'none' or inp2.get('frames_destination') != 'cpu' or inp2.get('hwaccel_output_format') != '':
-                    inp2['hwaccel'] = 'none'
-                    inp2['frames_destination'] = 'cpu'
-                    inp2['hwaccel_output_format'] = ''
-                    is_dirty = True
-    else:
-        if input_config.get('type') in _HWACCEL_UNSUPPORTED_INPUT_TYPES:
-            if input_config.get('hwaccel') != 'none' or input_config.get('frames_destination') != 'cpu' or input_config.get('hwaccel_output_format') != '':
-                input_config['hwaccel'] = 'none'
-                input_config['frames_destination'] = 'cpu'
-                input_config['hwaccel_output_format'] = ''
+            if _sanitize_input_node(input_config.get('input2')):
                 is_dirty = True
+    else:
+        if _sanitize_input_node(input_config):
+            is_dirty = True
 
     # Check global/advanced hwaccel if primary input is unsupported
     primary_input_type = (
-        input_config['input1'].get('type', '') if 'input1' in input_config
+        input_config['input1'].get('type', '') if 'input1' in input_config and isinstance(input_config.get('input1'), dict)
         else input_config.get('type', '')
     )
     if primary_input_type in _HWACCEL_UNSUPPORTED_INPUT_TYPES and filter_config:
@@ -4529,9 +5065,9 @@ def sanitize_process_config_data(input_config: dict, filter_config: dict) -> boo
 
 def sanitize_output_config_data(output_config: dict) -> bool:
     """
-    Sanitize output_config to ensure auxiliary provider fields (MediaMTX / Icecast)
-    are strictly stripped when the output type is non-auxiliary (e.g. HLS, File, UDP, ALSA)
-    or configured in manual direct mode.
+    Sanitize output_config to ensure auxiliary provider and remote peer fields
+    (MediaMTX / Icecast) are strictly stripped when the output type is non-auxiliary
+    (e.g. HLS, File, UDP, ALSA, DeckLink) or configured in manual/external mode.
     Mutates dict in-place. Returns True if any changes were made.
     """
     if not output_config or not isinstance(output_config, dict):
@@ -4540,24 +5076,57 @@ def sanitize_output_config_data(output_config: dict) -> bool:
     is_dirty = False
     out_type = output_config.get("type")
 
-    # Only srt, rtmp, whip, icecast, pipewire, pipewire_hub, aes67 can possibly connect to auxiliary providers
-    if out_type not in ('srt', 'rtmp', 'whip', 'icecast', 'pipewire', 'pipewire_hub', 'aes67'):
-        for key in ('provider_service_id', 'mediamtx_mode', 'service_target', 'mediamtx_target_type', 'path_id', 'stream_action'):
+    # Strip storage & HLS fields when destination does not write to disk storage
+    if out_type not in ('file', 'hls'):
+        for key in (
+            'storage_id', 'relative_path', 'hls_method', 'hls_time', 'hls_list_size',
+            'hls_delete_segments', 'hls_abr_enabled', 'hls_stream_name', 'variants'
+        ):
             if key in output_config:
                 output_config.pop(key, None)
                 is_dirty = True
-    elif out_type in ('srt', 'rtmp', 'whip'):
-        if output_config.get('mediamtx_mode') is False or output_config.get('service_target') == 'manual':
-            for key in ('provider_service_id', 'mediamtx_mode', 'service_target', 'mediamtx_target_type', 'path_id', 'stream_action'):
+    elif out_type == 'file':
+        for key in (
+            'hls_method', 'hls_time', 'hls_list_size',
+            'hls_delete_segments', 'hls_abr_enabled', 'hls_stream_name', 'variants'
+        ):
+            if key in output_config:
+                output_config.pop(key, None)
+                is_dirty = True
+
+    # Only srt, rtsp, rtmp, whip, icecast, pipewire, pipewire_hub, aes67 can possibly connect to auxiliary providers
+    if out_type not in ('srt', 'rtsp', 'rtmp', 'whip', 'icecast', 'pipewire', 'pipewire_hub', 'aes67'):
+        for key in (
+            'provider_service_id', 'mediamtx_mode', 'service_target', 'mediamtx_target_type',
+            'path_id', 'stream_action', 'peer_node_id', 'peer_service_id', 'icecast_mode'
+        ):
+            if key in output_config:
+                output_config.pop(key, None)
+                is_dirty = True
+    elif out_type in ('srt', 'rtsp', 'rtmp', 'whip'):
+        if (
+            output_config.get('mediamtx_mode') is False
+            or output_config.get('service_target') == 'manual'
+            or output_config.get('mediamtx_target_type') == 'external'
+        ):
+            for key in (
+                'provider_service_id', 'mediamtx_mode', 'service_target', 'mediamtx_target_type',
+                'path_id', 'stream_action', 'peer_node_id', 'peer_service_id'
+            ):
                 if key in output_config:
                     output_config.pop(key, None)
                     is_dirty = True
     elif out_type == 'icecast':
-        if output_config.get('icecast_mode') == 'remote':
-            if 'provider_service_id' in output_config:
-                output_config.pop('provider_service_id', None)
-                is_dirty = True
+        if output_config.get('icecast_mode') == 'remote' or output_config.get('icecast_target_type') == 'external':
+            for key in ('provider_service_id', 'peer_node_id', 'peer_service_id'):
+                if key in output_config:
+                    output_config.pop(key, None)
+                    is_dirty = True
     elif out_type in ('pipewire', 'pipewire_hub', 'aes67'):
+        for key in ('peer_node_id', 'peer_service_id'):
+            if key in output_config:
+                output_config.pop(key, None)
+                is_dirty = True
         p_id = output_config.get('provider_service_id') or output_config.get('pipewire_service_id')
         if p_id is not None:
             try:
@@ -4581,6 +5150,7 @@ def sanitize_database_processes(db: Session):
     processes = db.query(MediaProcess).all()
     updated_count = 0
     for p in processes:
+        proc_changed = False
         input_cfg = copy.deepcopy(p.input_config) if p.input_config else {}
         filter_cfg = copy.deepcopy(p.filter_config) if p.filter_config else {}
         output_cfg = copy.deepcopy(p.output_config) if p.output_config else {}
@@ -4601,6 +5171,39 @@ def sanitize_database_processes(db: Session):
                     flag_modified(p, "output_config")
                 except Exception:
                     pass
+            proc_changed = True
+
+        # Keep last_started_config aligned with non-CLI sanitization so startup cleanup
+        # never triggers false PENDING REBOOT badges on already-running services.
+        if isinstance(p.last_started_config, dict):
+            last_started = copy.deepcopy(p.last_started_config)
+            started_cfg = (
+                last_started["config"]
+                if "config" in last_started and isinstance(last_started["config"], dict)
+                else last_started
+            )
+            last_in = started_cfg.get("input_config")
+            last_flt = started_cfg.get("filter_config")
+            last_out = started_cfg.get("output_config")
+
+            last_in_dirty = False
+            if isinstance(last_in, dict):
+                flt_arg = last_flt if isinstance(last_flt, dict) else {}
+                last_in_dirty = sanitize_process_config_data(last_in, flt_arg)
+
+            last_out_dirty = False
+            if isinstance(last_out, dict):
+                last_out_dirty = sanitize_output_config_data(last_out)
+
+            if last_in_dirty or last_out_dirty:
+                p.last_started_config = last_started
+                try:
+                    flag_modified(p, "last_started_config")
+                except Exception:
+                    pass
+                proc_changed = True
+
+        if proc_changed:
             updated_count += 1
 
     tasks = db.query(ScheduledTask).all()
@@ -4628,6 +5231,47 @@ async def startup_event():
         _startup_initialized = True
 
     logger.info("Startup: Checking and cleaning up stale build profiles, processes and tasks...")
+    try:
+        from core.daemon_log_reader import install_daemon_ring_handler
+        install_daemon_ring_handler()
+    except Exception as ring_err:
+        logger.warning(f"Failed installing daemon ring log handler: {ring_err}")
+
+    was_warm_reload = False
+    try:
+        from core.schedule_reconciler import consume_warm_reload_marker
+        was_warm_reload = consume_warm_reload_marker()
+    except Exception as wr_err:
+        logger.warning(f"Failed checking warm reload marker on startup: {wr_err}")
+
+    try:
+        audit_logger.log(
+            action="SYSTEM_STARTUP",
+            target_type="system",
+            target_id="daemon",
+            target_name="ffmpeg-gui",
+            channel="system",
+            username="system",
+            ip_address="127.0.0.1",
+            details=f"Daemon started (v{backend_version}, mode={'warm_reload' if was_warm_reload else 'cold_boot'})",
+            relay_to_cloudhub=False,
+        )
+        if os.environ.get("LOGGING_FALLBACK_ACTIVE", "false").lower() == "true":
+            fb_target = os.environ.get("LOGGING_TARGET_FILE") or "unknown"
+            fb_err = os.environ.get("LOGGING_FALLBACK_ERROR") or "permission denied"
+            audit_logger.log(
+                action="LOGGING_FALLBACK",
+                target_type="system",
+                target_id="daemon",
+                target_name="ffmpeg-gui",
+                channel="system",
+                username="system",
+                ip_address="127.0.0.1",
+                details=f"Log target '{fb_target}' not writable ({fb_err}); using journalctl/console fallback",
+                relay_to_cloudhub=False,
+            )
+    except Exception as startup_audit_err:
+        logger.debug(f"Startup audit log failed: {startup_audit_err}")
     active_pids = set()
     try:
         with SessionLocal() as db:
@@ -4716,23 +5360,16 @@ async def startup_event():
     except Exception as e:
         logger.error(f"Failed to clean up rogue processes on startup: {e}")
 
-    # Start LCD Manager if enabled
-    global lcd_manager
     try:
-        with SessionLocal() as db:
-            from database.models import SystemSettings
-            settings = db.query(SystemSettings).first()
-            if settings and settings.lcd_enabled:
-                from core.lcd.manager import LCDManager
-                lcd_manager = LCDManager(
-                    db_session_factory=SessionLocal,
-                    process_manager=process_manager,
-                    task_manager=task_manager,
-                    port=settings.lcd_port
-                )
-                lcd_manager.start()
+        from core.media_recording import reconcile_orphaned_recordings
+        active_svc_ids = set(process_manager.processes.keys()) | set(process_manager.reattached_pids.keys())
+        asyncio.create_task(reconcile_orphaned_recordings(SessionLocal, active_svc_ids))
     except Exception as e:
-        logger.error(f"Failed to start LCD manager on startup: {e}")
+        logger.warning(f"Failed scheduling orphaned media recording reconciliation: {e}")
+
+    # Start LCD Manager if enabled (or non-destructively auto-disable if hardware is absent)
+    global lcd_manager
+    lcd_manager = _reconcile_lcd_on_startup(SessionLocal, process_manager, task_manager)
 
     # Synchronize dependencies and reconcile active leases for all running services
     try:
@@ -4753,7 +5390,8 @@ async def startup_event():
         logger.warning(f"Failed to reconcile PipeWire patchbay on startup: {e}")
 
     asyncio.create_task(telemetry_broadcast_loop())
-    asyncio.create_task(auto_start_services())
+    asyncio.create_task(auto_start_services(was_warm_reload=was_warm_reload))
+    asyncio.create_task(run_boot_schedule_reconciliation(was_warm_reload=was_warm_reload))
     asyncio.create_task(peer_federation_sync_loop())
     asyncio.create_task(task_manager.execute_on_boot_cleanup())
     await task_manager.start_log_monitor()
@@ -4774,6 +5412,12 @@ async def startup_event():
         notification_manager.start_worker()
     except Exception as e:
         logger.error(f"Failed to start notification worker on startup: {e}")
+
+    try:
+        with SessionLocal() as mute_db:
+            notification_manager.sync_service_mutes_from_db(mute_db)
+    except Exception as e:
+        logger.error(f"Failed to hydrate service notification mutes on startup: {e}")
 
     try:
         with SessionLocal() as db:
@@ -4818,6 +5462,16 @@ async def startup_event():
             discovery_beacon_service.start()
     except Exception as e:
         logger.warning(f"Failed to start discovery beacon on startup: {e}")
+
+    try:
+        from core.media_manager import ensure_all_media_storage_folders, cleanup_stale_uploads
+        with SessionLocal() as db_media:
+            ensure_all_media_storage_folders(db_media)
+            removed_parts = cleanup_stale_uploads(db_media)
+            if removed_parts:
+                logger.info(f"Startup: Cleaned {removed_parts} stale chunked upload file(s).")
+    except Exception as e:
+        logger.warning(f"Failed initializing Media Manager storage folders on startup: {e}")
 
     global cloud_tunnel_client
     try:
@@ -4881,8 +5535,18 @@ async def shutdown_event():
 
     if is_reload_mode:
         logger.info("Shutdown: Warm Reload mode active. Preserving child stream processes for re-attach on reload.")
+        try:
+            from core.schedule_reconciler import write_warm_reload_marker
+            write_warm_reload_marker()
+        except Exception as wr_err:
+            logger.warning(f"Failed writing warm reload marker on shutdown: {wr_err}")
     else:
         logger.info("Shutdown: Clean Stop mode active. Stopping all managed child stream processes...")
+        try:
+            from core.schedule_reconciler import clear_boot_reconciled_marker
+            clear_boot_reconciled_marker()
+        except Exception as br_err:
+            logger.warning(f"Failed clearing boot reconciled marker on shutdown: {br_err}")
         try:
             await process_manager.stop_all_processes(graceful=True)
         except Exception as e:
@@ -5015,8 +5679,8 @@ def read_root() -> dict:
         "latest_release": updates.get("latest_release"),
         "release_url": updates.get("release_url"),
         "lcd": {
-            "connected": lcd_manager is not None and lcd_manager._running,
-            "port": lcd_manager.port if lcd_manager else None
+            "connected": _is_lcd_connected(lcd_manager),
+            "port": lcd_manager.port if _is_lcd_connected(lcd_manager) else None
         },
         "system_uptime_seconds": int(time.time() - psutil.boot_time()),
         "service_uptime_seconds": int(time.time() - SERVICE_START_TIME)
@@ -5083,7 +5747,7 @@ def probe_lcd_ports():
         port_device = port_info.device
         
         # If the port is currently used by our active manager, skip serial open probe
-        if lcd_manager and lcd_manager._running and lcd_manager.port == port_device:
+        if _is_lcd_connected(lcd_manager) and lcd_manager.port == port_device:
             detected_ports.append({
                 "port": port_device,
                 "driver": "Cfa635Driver",
@@ -5113,7 +5777,7 @@ class LocatorRequest(BaseModel):
 @app.post("/api/lcd/locator")
 def toggle_lcd_locator(req: LocatorRequest):
     global lcd_manager
-    if not lcd_manager or not lcd_manager._running:
+    if not _is_lcd_connected(lcd_manager):
         raise HTTPException(status_code=400, detail="LCD subsystem not connected")
     lcd_manager.locator_active = req.active
     return {"status": "ok", "active": req.active}
@@ -5121,7 +5785,7 @@ def toggle_lcd_locator(req: LocatorRequest):
 @app.get("/api/lcd/locator")
 def get_lcd_locator_status():
     global lcd_manager
-    active = lcd_manager.locator_active if (lcd_manager and lcd_manager._running) else False
+    active = lcd_manager.locator_active if _is_lcd_connected(lcd_manager) else False
     return {"active": active}
 
 
@@ -5218,6 +5882,11 @@ def get_disk_info(request: Request = None, db: Session = Depends(get_db)):
 def check_build_deps(software_type: Optional[str] = Query(None)):
     """Pre-flight check of required system build dependencies."""
     logger.info(f"GET /builds/check received for software_type={software_type}")
+    try:
+        from core.forge_executor import invalidate_host_deps_cache
+        invalidate_host_deps_cache()
+    except Exception:
+        pass
     return build_manager.check_dependencies(software_type=software_type)
 
 
@@ -5836,6 +6505,7 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
             "dependencies": p_deps,
             "pending_changes": p.pending_changes,
             "pending_change_mode": p.pending_change_mode,
+            "notification_mute": parse_service_notification_mute(p.config),
             "last_start": p.last_start.isoformat() + "Z" if p.last_start else None,
             "last_stop": p.last_stop.isoformat() + "Z" if p.last_stop else None,
             "restart_count": p.restart_count,
@@ -5849,6 +6519,8 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
             "allow_peer_lease": bool(getattr(p, 'allow_peer_lease', False)),
             "ptp_role": ptp_role,
             "ptp_time_stamping": ptp_ts,
+            "config_revision": compute_service_revision(p),
+            **_get_runtime_watchdog_payload(p.id),
         })
         if not ctx.is_owner:
             processes_data[-1] = redact_service_dict(processes_data[-1], svc_lvl)
@@ -5857,10 +6529,27 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
 
     return processes_data
 
-def _validate_signal_watchdog_config(db: Session, service_id: Optional[int], sw: Optional[dict]):
+def _validate_signal_watchdog_config(
+    db: Session,
+    service_id: Optional[int],
+    sw: Optional[dict],
+    full_cfg: Optional[dict] = None,
+    ffmpeg_bin: Optional[str] = None,
+):
     if not isinstance(sw, dict):
         return
-    if sw.get("reaction_mode") != "activate_backup":
+    reaction = sw.get("reaction_mode")
+    if reaction == "switch_to_fallback" and isinstance(full_cfg, dict):
+        try:
+            from core.zmq_fallback import is_signal_watchdog_active, validate_zmq_fallback_config
+        except ImportError:
+            from backend.core.zmq_fallback import is_signal_watchdog_active, validate_zmq_fallback_config
+        if is_signal_watchdog_active(sw):
+            zmq_errors = validate_zmq_fallback_config(db, full_cfg, ffmpeg_bin=ffmpeg_bin)
+            if zmq_errors:
+                raise HTTPException(status_code=400, detail=zmq_errors[0])
+        return
+    if reaction != "activate_backup":
         return
     backup_id = sw.get("backup_service_id")
     if backup_id is None or backup_id == "":
@@ -5947,16 +6636,37 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
         output_config=output_cfg
     )
 
+    proc_cfg = dict(proc_in.config) if proc_in.config is not None else {}
+    if proc_in.signal_watchdog is not None:
+        proc_cfg["signal_watchdog"] = proc_in.signal_watchdog
+    if proc_in.fallback_input is not None:
+        proc_cfg["fallback_input"] = proc_in.fallback_input
+
     if svc_type == "ffmpeg_stream":
         if input_cfg is not None:
             sanitize_process_config_data(input_cfg, filter_cfg or {})
         if output_cfg is not None:
             sanitize_output_config_data(output_cfg)
+        from core.media_manager import validate_and_sync_media_io_config
+        fb_cfg = proc_cfg.get("fallback_input")
+        validate_and_sync_media_io_config(
+            db,
+            ctx,
+            input_cfg,
+            output_cfg,
+            filter_cfg,
+            fallback_cfg=fb_cfg if isinstance(fb_cfg, dict) else None,
+        )
 
-    proc_cfg = dict(proc_in.config) if proc_in.config is not None else {}
-    if proc_in.signal_watchdog is not None:
-        proc_cfg["signal_watchdog"] = proc_in.signal_watchdog
-    _validate_signal_watchdog_config(db, None, proc_cfg.get("signal_watchdog"))
+    eff_cfg = {
+        "input_config": input_cfg or {},
+        "output_config": output_cfg or {},
+        "codec_config": codec_cfg or {},
+        "filter_config": filter_cfg or {},
+        "signal_watchdog": proc_cfg.get("signal_watchdog") or {},
+        "fallback_input": proc_cfg.get("fallback_input") or {},
+    }
+    _validate_signal_watchdog_config(db, None, proc_cfg.get("signal_watchdog"), full_cfg=eff_cfg)
 
     db_proc = MediaProcess(
         name=proc_in.name,
@@ -6034,6 +6744,8 @@ def preview_command(proc_in: ProcessCreate, process_id: Optional[int] = Query(No
     preview_cfg = dict(proc_in.config) if proc_in.config is not None else {}
     if proc_in.signal_watchdog is not None:
         preview_cfg["signal_watchdog"] = proc_in.signal_watchdog
+    if proc_in.fallback_input is not None:
+        preview_cfg["fallback_input"] = proc_in.fallback_input
 
     db_proc = MediaProcess(
         id=process_id,
@@ -6066,6 +6778,11 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
 
     ctx = AuthzContext.from_request(request)
     is_service_admin = ctx.is_owner or has_min_level(ctx.service_level(db, db_proc), "admin")
+    if proc_in.expected_revision and proc_in.expected_revision != compute_service_revision(db_proc):
+        raise HTTPException(
+            status_code=409,
+            detail="Conflict: this service was modified by another user or session. Close and reopen the form to load the latest version before saving.",
+        )
     if not is_service_admin:
         if proc_in.service_type is not None and proc_in.service_type != db_proc.service_type:
             raise HTTPException(status_code=403, detail="Changing service_type requires 'admin' permission")
@@ -6105,7 +6822,13 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     import copy
     from sqlalchemy.orm.attributes import flag_modified
     if proc_in.config is not None:
-        db_proc.config = proc_in.config
+        prev_cfg = old_state.get("config") or {}
+        next_cfg = dict(proc_in.config)
+        if "notification_mute_mode" not in next_cfg and "notification_mute_mode" in prev_cfg:
+            next_cfg["notification_mute_mode"] = prev_cfg["notification_mute_mode"]
+        if "notification_mute_until" not in next_cfg and "notification_mute_until" in prev_cfg:
+            next_cfg["notification_mute_until"] = prev_cfg["notification_mute_until"]
+        db_proc.config = next_cfg
         try:
             flag_modified(db_proc, "config")
         except Exception:
@@ -6118,10 +6841,30 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
             flag_modified(db_proc, "config")
         except Exception:
             pass
+    fb_field_set = "fallback_input" in getattr(proc_in, "model_fields_set", set())
+    if proc_in.fallback_input is not None or fb_field_set:
+        cfg_copy = dict(db_proc.config or {})
+        if proc_in.fallback_input is not None:
+            cfg_copy["fallback_input"] = proc_in.fallback_input
+        else:
+            cfg_copy.pop("fallback_input", None)
+        db_proc.config = cfg_copy
+        try:
+            flag_modified(db_proc, "config")
+        except Exception:
+            pass
 
     sw_to_validate = (db_proc.config or {}).get("signal_watchdog")
-    if proc_in.signal_watchdog is not None or proc_in.config is not None:
-        _validate_signal_watchdog_config(db, process_id, sw_to_validate)
+    eff_validate_cfg = {
+        "input_config": proc_in.input_config if proc_in.input_config is not None else (db_proc.input_config or {}),
+        "output_config": proc_in.output_config if proc_in.output_config is not None else (db_proc.output_config or {}),
+        "codec_config": proc_in.codec_config if proc_in.codec_config is not None else (db_proc.codec_config or {}),
+        "filter_config": proc_in.filter_config if proc_in.filter_config is not None else (db_proc.filter_config or {}),
+        "signal_watchdog": sw_to_validate or {},
+        "fallback_input": (db_proc.config or {}).get("fallback_input") or {},
+    }
+    if proc_in.signal_watchdog is not None or proc_in.fallback_input is not None or fb_field_set or proc_in.config is not None:
+        _validate_signal_watchdog_config(db, process_id, sw_to_validate, full_cfg=eff_validate_cfg)
 
     # Handle config sanitization on update for ffmpeg streams
     if db_proc.service_type == "ffmpeg_stream":
@@ -6146,9 +6889,31 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
         output_cfg = copy.deepcopy(proc_in.output_config) if proc_in.output_config is not None else copy.deepcopy(db_proc.output_config)
         if output_cfg:
             sanitize_output_config_data(output_cfg)
+        from core.media_manager import validate_and_sync_media_io_config
+        fb_cfg = (db_proc.config or {}).get("fallback_input")
+        validate_and_sync_media_io_config(
+            db,
+            ctx,
+            input_cfg,
+            output_cfg,
+            filter_cfg,
+            fallback_cfg=fb_cfg if isinstance(fb_cfg, dict) else None,
+        )
+        if input_cfg is not None:
+            db_proc.input_config = input_cfg
+            try:
+                flag_modified(db_proc, "input_config")
+            except Exception:
+                pass
+        if filter_cfg is not None:
+            db_proc.filter_config = filter_cfg
+            try:
+                flag_modified(db_proc, "filter_config")
+            except Exception:
+                pass
         check_media_process_port_conflicts(input_cfg, output_cfg)
 
-        if proc_in.output_config is not None:
+        if proc_in.output_config is not None or (isinstance(output_cfg, dict) and output_cfg.get("type") == "file"):
             db_proc.output_config = output_cfg
             try:
                 flag_modified(db_proc, "output_config")
@@ -6246,6 +7011,7 @@ async def delete_process(process_id: int, request: Request, db: Session = Depend
         await process_manager.stop_process(process_id)
     except Exception as e:
         logger.warning(f"Error stopping process {process_id} before delete: {e}")
+    notification_manager.set_service_mute(process_id, "none", None)
 
     # Physically delete process_{process_id}.log and any rotated archives if they exist
     import glob
@@ -6273,6 +7039,12 @@ async def delete_process(process_id: int, request: Request, db: Session = Depend
                 shutil.rmtree(eph_ice_dir)
             except Exception:
                 pass
+
+    if proc_type == "kiosk_browser":
+        try:
+            process_manager.cleanup_kiosk_caches(process_id, keep_prefix=None, session=db)
+        except Exception as cache_err:
+            logger.warning(f"Error cleaning kiosk caches for deleted service {process_id}: {cache_err}")
 
     actor_info = audit_logger.extract_actor_info(request)
     audit_logger.log(
@@ -6921,7 +7693,7 @@ async def start_process(process_id: int, request: Request, db: Session = Depends
 
 @app.post("/processes/{process_id}/stop")
 async def stop_process(process_id: int, request: Request, db: Session = Depends(get_db)):
-    await process_manager.stop_process(process_id)
+    await process_manager.stop_process(process_id, stop_origin="manual")
     audit_service_action("SERVICE_STOP", process_id, request, db, details="Service stopped")
     return {"status": "stopping", "process_id": process_id}
 
@@ -6935,6 +7707,87 @@ async def restart_process(process_id: int, request: Request, db: Session = Depen
     return {"status": "restarting", "process_id": process_id}
 
 
+class ServiceNotificationMuteRequest(BaseModel):
+    mode: str = "none"
+    duration_minutes: Optional[int] = None
+    until: Optional[str] = None
+
+
+@app.post("/processes/{process_id}/notification-mute")
+def set_service_notification_mute(
+    process_id: int,
+    payload: ServiceNotificationMuteRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from sqlalchemy.orm.attributes import flag_modified
+    mode = str(payload.mode or "none").strip().lower()
+    if mode not in ("none", "indefinite", "until"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid notification mute mode. Expected 'none', 'indefinite', or 'until'.",
+        )
+
+    until_iso: Optional[str] = None
+    if mode == "until":
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        if payload.until:
+            try:
+                raw_s = str(payload.until).strip()
+                if raw_s.endswith("Z"):
+                    raw_s = raw_s[:-1] + "+00:00"
+                until_dt = datetime.datetime.fromisoformat(raw_s)
+                if until_dt.tzinfo is None:
+                    until_dt = until_dt.replace(tzinfo=datetime.timezone.utc)
+                else:
+                    until_dt = until_dt.astimezone(datetime.timezone.utc)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid 'until' ISO-8601 timestamp.")
+            if until_dt <= now_utc:
+                raise HTTPException(status_code=400, detail="'until' timestamp must be in the future.")
+            until_iso = until_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        elif payload.duration_minutes is not None:
+            if payload.duration_minutes < 1 or payload.duration_minutes > 43200:
+                raise HTTPException(status_code=400, detail="duration_minutes must be between 1 and 43200.")
+            until_dt = now_utc + datetime.timedelta(minutes=payload.duration_minutes)
+            until_iso = until_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Either duration_minutes or until is required when mode is 'until'.",
+            )
+
+    svc = db.query(MediaProcess).get(process_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Process not found")
+
+    cfg = copy.deepcopy(svc.config) if isinstance(svc.config, dict) else {}
+    if mode == "none":
+        cfg.pop("notification_mute_mode", None)
+        cfg.pop("notification_mute_until", None)
+    else:
+        cfg["notification_mute_mode"] = mode
+        if until_iso:
+            cfg["notification_mute_until"] = until_iso
+        else:
+            cfg.pop("notification_mute_until", None)
+
+    svc.config = cfg
+    try:
+        flag_modified(svc, "config")
+    except Exception:
+        pass
+    db.commit()
+
+    mute_state = notification_manager.set_service_mute(process_id, mode, until_iso)
+    detail_msg = (
+        "Email alerts resumed" if mode == "none"
+        else ("Email alerts muted indefinitely" if mode == "indefinite" else f"Email alerts snoozed until {until_iso}")
+    )
+    audit_service_action("SERVICE_NOTIFICATION_MUTE", process_id, request, db, details=detail_msg)
+    return {"process_id": process_id, "notification_mute": mute_state}
+
+
 @app.post("/processes/{process_id}/reload")
 async def reload_process_endpoint(process_id: int, request: Request, db: Session = Depends(get_db)):
     try:
@@ -6945,6 +7798,77 @@ async def reload_process_endpoint(process_id: int, request: Request, db: Session
         raise HTTPException(status_code=409, detail=str(err))
     audit_service_action("SERVICE_RELOAD", process_id, request, db, details=res.get("detail", "Service reloaded"))
     return res
+
+
+class SwitchInputRequest(BaseModel):
+    target: Literal["primary", "fallback"]
+    confirm_while_alarm: bool = False
+
+
+@app.post("/processes/{process_id}/watchdog-reset")
+async def reset_process_watchdog_endpoint(process_id: int, request: Request, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(process_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    telemetry = process_manager.reset_watchdog_telemetry(process_id)
+    audit_service_action("SERVICE_WATCHDOG_RESET", process_id, request, db, details="Watchdog counters reset")
+    return {"status": "reset", "process_id": process_id, "watchdog_telemetry": telemetry}
+
+
+async def _handle_switch_input(
+    service_id: int,
+    payload: SwitchInputRequest,
+    request: Request,
+    db: Session,
+):
+    svc = db.query(MediaProcess).get(service_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    try:
+        res = await process_manager.switch_service_input(
+            service_id,
+            payload.target,
+            reason="manual_override",
+            confirm_while_alarm=payload.confirm_while_alarm,
+            db_session=db,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except ConfirmSwitchRequiredError as err:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": str(err),
+                "requires_confirmation": True,
+                "tripped_sensors": err.tripped_sensors,
+            },
+        )
+    except FileNotFoundError as err:
+        raise HTTPException(status_code=502, detail=str(err))
+    except RuntimeError as err:
+        msg = str(err)
+        if "not running" in msg.lower():
+            raise HTTPException(status_code=409, detail=msg)
+        raise HTTPException(status_code=502, detail=msg)
+
+    audit_service_action(
+        "SERVICE_SWITCH_INPUT",
+        service_id,
+        request,
+        db,
+        details=f"Manual switch to {payload.target} (latency {res.get('latency_ms')} ms)",
+    )
+    return res
+
+
+@app.post("/processes/{process_id}/switch-input")
+async def switch_process_input_endpoint(
+    process_id: int,
+    payload: SwitchInputRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    return await _handle_switch_input(process_id, payload, request, db)
 
 
 def migrate_and_validate_profile(payload: dict, db: Session) -> dict:
@@ -7594,10 +8518,12 @@ def list_services(request: Request = None, db: Session = Depends(get_db)):
             "restart_count": s.restart_count,
             "pending_changes": s.pending_changes,
             "pending_change_mode": s.pending_change_mode,
+            "notification_mute": parse_service_notification_mute(s.config),
             "last_error": getattr(s, "last_error", None),
             "is_shared_with_peers": bool(s.is_shared_with_peers),
             "allow_peer_lease": bool(s.allow_peer_lease),
             "public_hls_path": resolve_service_public_hls_path(s, hls_storages),
+            **_get_runtime_watchdog_payload(s.id),
         }
         items.append(redact_service_dict(item, lvl) if not ctx.is_owner else {**item, "effective_level": "admin"})
     return items
@@ -7607,10 +8533,20 @@ def create_service(svc_in: ServiceCreate, request: Request, db: Session = Depend
     ctx = AuthzContext.from_request(request)
     if not ctx.can_create_service(svc_in.service_type):
         raise HTTPException(status_code=403, detail=f"Insufficient permissions to create '{svc_in.service_type}' services")
+    svc_cfg = copy.deepcopy(svc_in.config) if isinstance(svc_in.config, dict) else svc_in.config
+    if svc_in.service_type == "ffmpeg_stream" and isinstance(svc_cfg, dict):
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(
+            db,
+            ctx,
+            svc_cfg.get("input_config"),
+            svc_cfg.get("output_config"),
+            svc_cfg.get("filter_config"),
+        )
     svc = MediaProcess(
         name=svc_in.name,
         service_type=svc_in.service_type,
-        config=svc_in.config,
+        config=svc_cfg,
         is_active=svc_in.is_active,
         alias=svc_in.alias,
         is_shared_with_peers=bool(svc_in.is_shared_with_peers) if svc_in.is_shared_with_peers is not None else False,
@@ -7684,7 +8620,24 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
     if svc_in.service_type is not None:
         svc.service_type = svc_in.service_type
     if svc_in.config is not None:
-        svc.config = svc_in.config
+        svc_cfg = copy.deepcopy(svc_in.config) if isinstance(svc_in.config, dict) else svc_in.config
+        if svc.service_type == "ffmpeg_stream" and isinstance(svc_cfg, dict):
+            from core.media_manager import validate_and_sync_media_io_config
+            validate_and_sync_media_io_config(
+                db,
+                ctx,
+                svc_cfg.get("input_config"),
+                svc_cfg.get("output_config"),
+                svc_cfg.get("filter_config"),
+                fallback_cfg=svc_cfg.get("fallback_input") if isinstance(svc_cfg.get("fallback_input"), dict) else None,
+            )
+            _validate_signal_watchdog_config(
+                db,
+                service_id,
+                svc_cfg.get("signal_watchdog"),
+                full_cfg=svc_cfg,
+            )
+        svc.config = svc_cfg
         from sqlalchemy.orm.attributes import flag_modified
         flag_modified(svc, 'config')
     if svc_in.is_active is not None:
@@ -7750,7 +8703,7 @@ async def start_service_endpoint(service_id: int, request: Request, db: Session 
 
 @app.post("/api/services/{service_id}/stop")
 async def stop_service_endpoint(service_id: int, request: Request, db: Session = Depends(get_db)):
-    await process_manager.stop_process(service_id)
+    await process_manager.stop_process(service_id, stop_origin="manual")
     audit_service_action("SERVICE_STOP", service_id, request, db, details="Service stopped")
     return {"status": "stopping"}
 
@@ -7773,6 +8726,26 @@ async def reload_service_endpoint(service_id: int, request: Request, db: Session
         raise HTTPException(status_code=409, detail=str(err))
     audit_service_action("SERVICE_RELOAD", service_id, request, db, details=res.get("detail", "Service reloaded"))
     return res
+
+
+@app.post("/api/services/{service_id}/watchdog-reset")
+async def reset_service_watchdog_endpoint(service_id: int, request: Request, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(service_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    telemetry = process_manager.reset_watchdog_telemetry(service_id)
+    audit_service_action("SERVICE_WATCHDOG_RESET", service_id, request, db, details="Watchdog counters reset")
+    return {"status": "reset", "watchdog_telemetry": telemetry}
+
+
+@app.post("/api/services/{service_id}/switch-input")
+async def switch_service_input_endpoint(
+    service_id: int,
+    payload: SwitchInputRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    return await _handle_switch_input(service_id, payload, request, db)
 
 
 @app.get("/api/services/{service_id}/logs")
@@ -7869,25 +8842,113 @@ def get_service_sidecar_logs(service_id: int, sidecar_name: str, limit: int = 10
     return parsed_logs
 
 
+def _resolve_audit_entry_level(entry: AuditLog, scope: Dict[str, Any]) -> str:
+    """Resolve caller's effective capability level for an individual AuditLog row."""
+    if scope.get("unrestricted"):
+        return "admin"
+    ttype = (entry.target_type or "").lower()
+    tid_raw = str(entry.target_id or "")
+    if ttype == "service" and tid_raw.isdigit():
+        return scope.get("service_levels", {}).get(int(tid_raw), "monitor")
+    if ttype == "task" and tid_raw.isdigit():
+        return scope.get("task_levels", {}).get(int(tid_raw), "monitor")
+    if ttype in ("media", "storage"):
+        return scope.get("media_level", "monitor")
+    if ttype == "forge":
+        return scope.get("forge_level", "monitor")
+    return "monitor"
+
+
 @app.get("/api/audit-logs")
 def get_audit_logs_endpoint(
+    request: Request,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     action: Optional[str] = Query(None),
     target_type: Optional[str] = Query(None),
     channel: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
     db: Session = Depends(get_db)
 ):
+    ctx = AuthzContext.from_request(request)
+    if not ctx.can_access_audit_logs(db):
+        raise HTTPException(status_code=403, detail="Monitor permission required for audit logs")
+
+    scope = ctx.permitted_audit_scope(db)
     query = db.query(AuditLog)
+
+    if not scope["unrestricted"]:
+        clauses = []
+        allowed_service_ids = [
+            str(sid) for sid, lvl in scope["service_levels"].items() if has_min_level(lvl, "monitor")
+        ]
+        if allowed_service_ids:
+            clauses.append(
+                and_(
+                    func.lower(AuditLog.target_type) == "service",
+                    AuditLog.target_id.in_(allowed_service_ids),
+                )
+            )
+        allowed_task_ids = [
+            str(tid) for tid, lvl in scope["task_levels"].items() if has_min_level(lvl, "monitor")
+        ]
+        if allowed_task_ids:
+            clauses.append(
+                and_(
+                    func.lower(AuditLog.target_type) == "task",
+                    AuditLog.target_id.in_(allowed_task_ids),
+                )
+            )
+        if has_min_level(scope["media_level"], "monitor"):
+            clauses.append(func.lower(AuditLog.target_type).in_(["media", "storage"]))
+        if has_min_level(scope["forge_level"], "monitor"):
+            clauses.append(func.lower(AuditLog.target_type) == "forge")
+
+        if not clauses:
+            return {"total": 0, "logs": [], "available_actions": [], "can_download": False}
+        query = query.filter(or_(*clauses))
+
+    # Distinct actions available within caller's permitted scope
+    action_rows = (
+        query.with_entities(AuditLog.action)
+        .filter(AuditLog.action.isnot(None))
+        .distinct()
+        .all()
+    )
+    available_actions = sorted({str(r[0]).upper() for r in action_rows if r and r[0]})
+
     if action:
-        query = query.filter(AuditLog.action == action.upper())
+        query = query.filter(func.upper(AuditLog.action) == action.strip().upper())
     if target_type:
-        query = query.filter(AuditLog.target_type == target_type.lower())
+        ttype_norm = target_type.strip().lower()
+        if ttype_norm == "media":
+            query = query.filter(func.lower(AuditLog.target_type).in_(["media", "storage"]))
+        else:
+            query = query.filter(func.lower(AuditLog.target_type) == ttype_norm)
     if channel:
-        query = query.filter(AuditLog.channel == channel.lower())
+        ch_norm = channel.strip().lower()
+        if ch_norm == "scheduler":
+            query = query.filter(func.lower(AuditLog.channel).in_(["scheduler", "system_task"]))
+        else:
+            query = query.filter(func.lower(AuditLog.channel) == ch_norm)
+    if date_from:
+        try:
+            dt_from = parse_iso_to_naive_utc(date_from)
+            if dt_from is not None:
+                query = query.filter(AuditLog.timestamp >= dt_from)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid date_from ISO timestamp")
+    if date_to:
+        try:
+            dt_to = parse_iso_to_naive_utc(date_to)
+            if dt_to is not None:
+                query = query.filter(AuditLog.timestamp <= dt_to)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid date_to ISO timestamp")
     if search:
-        search_filter = f"%{search}%"
+        search_filter = f"%{search.strip()}%"
         query = query.filter(
             (AuditLog.target_name.ilike(search_filter))
             | (AuditLog.username.ilike(search_filter))
@@ -7899,29 +8960,37 @@ def get_audit_logs_endpoint(
     total = query.count()
     entries = query.order_by(AuditLog.id.desc()).offset(offset).limit(limit).all()
 
+    serialized = []
+    for e in entries:
+        raw_dict = {
+            "id": e.id,
+            "timestamp": e.timestamp.isoformat() + "Z" if e.timestamp else None,
+            "channel": e.channel,
+            "username": e.username,
+            "ip_address": e.ip_address,
+            "action": e.action,
+            "target_type": e.target_type,
+            "target_id": e.target_id,
+            "target_name": e.target_name,
+            "changes": e.changes,
+            "details": e.details,
+        }
+        eff_lvl = _resolve_audit_entry_level(e, scope)
+        serialized.append(sanitize_audit_entry_dict(raw_dict, ctx, effective_level=eff_lvl))
+
     return {
         "total": total,
-        "logs": [
-            {
-                "id": e.id,
-                "timestamp": e.timestamp.isoformat() + "Z" if e.timestamp else None,
-                "channel": e.channel,
-                "username": e.username,
-                "ip_address": e.ip_address,
-                "action": e.action,
-                "target_type": e.target_type,
-                "target_id": e.target_id,
-                "target_name": e.target_name,
-                "changes": e.changes,
-                "details": e.details,
-            }
-            for e in entries
-        ],
+        "logs": serialized,
+        "available_actions": available_actions,
+        "can_download": bool(ctx.is_owner or ctx.has_domain("settings", "manage")),
     }
 
 
 @app.get("/api/audit-logs/download")
-def download_audit_logs():
+def download_audit_logs(request: Request):
+    ctx = AuthzContext.from_request(request)
+    if not (ctx.is_owner or ctx.has_domain("settings", "manage")):
+        raise HTTPException(status_code=403, detail="Settings 'manage' permission required")
     log_path = audit_logger.get_log_path()
     if not os.path.exists(log_path):
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -7931,6 +9000,46 @@ def download_audit_logs():
         log_path,
         media_type="text/plain; charset=utf-8",
         filename="audit.log",
+    )
+
+
+@app.get("/api/system/daemon-logs")
+def get_system_daemon_logs(
+    request: Request,
+    tail: int = Query(400, ge=10, le=2000),
+    level: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+):
+    ctx = AuthzContext.from_request(request)
+    if not ctx.is_local_owner:
+        raise HTTPException(status_code=403, detail="Local owner session required to access raw daemon logs")
+    try:
+        from core.daemon_log_reader import read_daemon_logs
+    except ImportError:
+        from backend.core.daemon_log_reader import read_daemon_logs
+    return read_daemon_logs(tail=tail, level=level, search=search)
+
+
+@app.get("/api/system/daemon-logs/download")
+def download_system_daemon_logs(request: Request):
+    ctx = AuthzContext.from_request(request)
+    if not ctx.is_local_owner:
+        raise HTTPException(status_code=403, detail="Local owner session required to access raw daemon logs")
+    try:
+        from core.daemon_log_reader import get_daemon_log_export
+    except ImportError:
+        from backend.core.daemon_log_reader import get_daemon_log_export
+    file_path, ring_text = get_daemon_log_export()
+    if file_path and os.path.isfile(file_path):
+        return FileResponse(
+            file_path,
+            media_type="text/plain; charset=utf-8",
+            filename=os.path.basename(file_path) or "ffmpeg-gui-daemon.log",
+        )
+    return PlainTextResponse(
+        ring_text or "",
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="ffmpeg-gui-daemon.log"'},
     )
 
 
@@ -8174,7 +9283,7 @@ def _get_active_forge_schedule_map(db: Session, builds: Optional[list] = None) -
         entry = {
             "task_id": task.id,
             "task_name": task.name,
-            "next_run": task.next_run.isoformat() if task.next_run else None,
+            "next_run": format_utc_iso(task.next_run),
             "schedule_type": task.schedule_type,
             "max_jobs": in_cfg.get("max_jobs"),
         }
@@ -8219,6 +9328,19 @@ def _serialize_build(build: FfmpegBuild, scheduled_forge_tasks: Optional[dict[in
 
     prev_rev = getattr(build, "previous_revision", None)
     can_rollback = is_revision_path_valid(prev_rev)
+    supports_zmq = False
+    if stype in ("", "ffmpeg") and build.status == "ready":
+        try:
+            from core.zmq_controller import probe_ffmpeg_zmq_support
+        except ImportError:
+            from backend.core.zmq_controller import probe_ffmpeg_zmq_support
+        cand_bin = (
+            getattr(build, "binary_path", None)
+            or getattr(build, "ffmpeg_binary", None)
+            or getattr(build, "system_path", None)
+        )
+        if cand_bin:
+            supports_zmq = bool(probe_ffmpeg_zmq_support(cand_bin).get("supported"))
     rollback_info = None
     if can_rollback:
         prev_snap = prev_rev.get("snapshot") or build_recipe_snapshot(
@@ -8274,6 +9396,7 @@ def _serialize_build(build: FfmpegBuild, scheduled_forge_tasks: Optional[dict[in
         "rollback_info": rollback_info,
         "last_compile_error": getattr(build, "last_compile_error", None),
         "scheduled_build": (scheduled_forge_tasks or {}).get(build.id),
+        "supports_zmq": supports_zmq,
     }
 
 
@@ -8296,6 +9419,7 @@ class ScheduledTaskCreate(BaseModel):
     duration_end_time: Optional[datetime.datetime] = None
     retry_policy: Optional[dict] = None
     alias: Optional[str] = None
+    expected_revision: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -8328,6 +9452,7 @@ class ScheduledTaskUpdate(BaseModel):
     duration_end_time: Optional[datetime.datetime] = None
     retry_policy: Optional[dict] = None
     alias: Optional[str] = None
+    expected_revision: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -8378,25 +9503,26 @@ def serialize_task_item(t: ScheduledTask, db: Session, deps_list: Optional[list]
         "ffmpeg_build_id": t.ffmpeg_build_id,
         "schedule_type": t.schedule_type,
         "schedule_cron": t.schedule_cron,
-        "schedule_datetime": t.schedule_datetime.isoformat() if t.schedule_datetime else None,
-        "next_run": t.next_run.isoformat() if t.next_run else None,
+        "schedule_datetime": format_utc_iso(t.schedule_datetime),
+        "next_run": format_utc_iso(t.next_run),
         "duration_type": t.duration_type,
         "duration_seconds": t.duration_seconds,
-        "duration_end_time": t.duration_end_time.isoformat() if t.duration_end_time else None,
+        "duration_end_time": format_utc_iso(t.duration_end_time),
         "retry_policy": t.retry_policy,
         "allow_auto_start_deps": getattr(t, 'allow_auto_start_deps', True),
         "allow_auto_stop_deps": getattr(t, 'allow_auto_stop_deps', True),
         "dependencies": deps_list,
         "alias": t.alias,
         "is_system": t.is_system,
-        "created_at": t.created_at.isoformat() if t.created_at else None,
-        "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+        "config_revision": compute_task_revision(t),
+        "created_at": format_utc_iso(t.created_at),
+        "updated_at": format_utc_iso(t.updated_at),
         "last_execution": {
             "id": last_exec.id,
             "status": last_exec.status,
             "pid": last_exec.pid,
-            "started_at": last_exec.started_at.isoformat() if last_exec.started_at else None,
-            "stopped_at": last_exec.stopped_at.isoformat() if last_exec.stopped_at else None,
+            "started_at": format_utc_iso(last_exec.started_at),
+            "stopped_at": format_utc_iso(last_exec.stopped_at),
             "exit_code": last_exec.exit_code,
             "error_message": last_exec.error_message,
             "cpu": last_exec.cpu_usage,
@@ -8434,40 +9560,111 @@ def list_tasks(request: Request = None, db: Session = Depends(get_db)):
         items.append(redact_task_dict(item, t_lvl) if not ctx.is_owner else {**item, "effective_level": "admin"})
     return items
 
+def _validate_service_orchestrator_config(
+    db: Session,
+    ctx: AuthzContext,
+    in_cfg: Dict[str, Any],
+    *,
+    require_selected_ids: bool = True,
+) -> None:
+    """Validate and normalize Service Orchestrator (start/stop/restart) config and RBAC."""
+    action = str(in_cfg.get("action") or "restart").strip().lower()
+    if action not in ("restart", "start", "stop"):
+        raise HTTPException(status_code=400, detail="action must be 'start', 'stop', or 'restart'")
+    in_cfg["action"] = action
+
+    raw_tmode = in_cfg.get("target_mode")
+    if action in ("start", "stop"):
+        if raw_tmode and raw_tmode != "selected":
+            raise HTTPException(status_code=400, detail=f"target_mode must be 'selected' when action is '{action}'")
+        t_mode = "selected"
+        in_cfg["target_mode"] = "selected"
+    else:
+        t_mode = raw_tmode or "selected"
+        if t_mode not in ("selected", "all_pending_restart"):
+            raise HTTPException(status_code=400, detail="target_mode must be 'selected' or 'all_pending_restart'")
+
+    sids = in_cfg.get("service_ids")
+    if t_mode == "selected":
+        if require_selected_ids and (not sids or not isinstance(sids, list)):
+            raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
+        if not ctx.is_owner and isinstance(sids, list):
+            for raw_sid in sids:
+                if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Insufficient permissions to target service #{raw_sid} in service orchestrator task",
+                    )
+    elif not ctx.is_owner and not ctx.has_any_process_level(db, "operate"):
+        raise HTTPException(
+            status_code=403,
+            detail="Insufficient permissions to schedule global service restarts",
+        )
+
+
+def _require_media_cleanup_task_access(db: Session, ctx: AuthzContext, task: ScheduledTask) -> None:
+    """Enforce media:admin + _cloudhub confinement when CloudHub operators touch media_cleanup tasks."""
+    if ctx.is_owner:
+        return
+    if not ctx.has_domain("media", "admin"):
+        raise HTTPException(
+            status_code=403,
+            detail="Media 'admin' permission required to manage or trigger media cleanup tasks",
+        )
+    from core.media_manager import is_cloudhub_scoped_cleanup_task
+
+    if not is_cloudhub_scoped_cleanup_task(db, task.input_config):
+        raise HTTPException(
+            status_code=403,
+            detail="CloudHub operators cannot modify or trigger Owner-scoped media cleanup tasks",
+        )
+
+
 @app.post("/tasks")
 def create_task(payload: ScheduledTaskCreate, request: Request, db: Session = Depends(get_db)):
-    # Validate cron expression if recurring
+    try:
+        sched_dt = validate_schedule_year(
+            normalize_to_naive_utc(payload.schedule_datetime),
+            "schedule_datetime",
+        )
+        dur_end = validate_schedule_year(
+            normalize_to_naive_utc(payload.duration_end_time),
+            "duration_end_time",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    is_active_val = True if payload.schedule_type == 'manual' else (payload.is_active if payload.is_active is not None else True)
+
+    # Validate cron / one_shot schedule and compute UTC next_run
     next_run = None
     if payload.schedule_type == 'recurring':
         if not payload.schedule_cron or not CronHelper.validate_cron(payload.schedule_cron):
             raise HTTPException(status_code=400, detail="A valid cron expression is required for recurring tasks")
-        next_run = CronHelper.get_next_run(payload.schedule_cron)
+        if is_active_val:
+            next_run = CronHelper.get_next_run(payload.schedule_cron)
     elif payload.schedule_type == 'one_shot':
-        if not payload.schedule_datetime:
+        if not sched_dt:
             raise HTTPException(status_code=400, detail="schedule_datetime is required for one_shot tasks")
-        next_run = payload.schedule_datetime
+        if is_active_val:
+            next_run = sched_dt
 
     output_cfg = dict(payload.output_config) if payload.output_config else {}
     if output_cfg:
         sanitize_output_config_data(output_cfg)
 
-    is_active_val = True if payload.schedule_type == 'manual' else (payload.is_active if payload.is_active is not None else True)
-
     cmd_val = payload.command
-    in_cfg = payload.input_config or {}
+    in_cfg = copy.deepcopy(payload.input_config) if payload.input_config is not None else {}
+    filter_cfg_task = copy.deepcopy(payload.filter_config) if payload.filter_config is not None else None
     if cmd_val == "system://service_restart" or in_cfg.get("type") == "service_restart":
         cmd_val = "system://service_restart"
-        sids = in_cfg.get("service_ids")
-        if not sids or not isinstance(sids, list):
-            raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
         ctx = AuthzContext.from_request(request)
-        if not ctx.is_owner:
-            for raw_sid in sids:
-                if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
-                    raise HTTPException(
-                        status_code=403,
-                        detail=f"Insufficient permissions to target service #{raw_sid} in restart task",
-                    )
+        _validate_service_orchestrator_config(db, ctx, in_cfg, require_selected_ids=True)
+    elif cmd_val == "system://media_cleanup" or in_cfg.get("type") == "media_cleanup":
+        cmd_val = "system://media_cleanup"
+        ctx = AuthzContext.from_request(request)
+        from core.media_manager import validate_media_cleanup_config
+        in_cfg = validate_media_cleanup_config(db, ctx, in_cfg)
     elif cmd_val == "system://forge_build" or in_cfg.get("type") == "forge_build":
         cmd_val = "system://forge_build"
         t_mode = in_cfg.get("target_mode") or ("all_pending" if not in_cfg.get("build_ids") else "selected")
@@ -8483,23 +9680,27 @@ def create_task(payload: ScheduledTaskCreate, request: Request, db: Session = De
                 status_code=403,
                 detail="Insufficient permissions to schedule Forge builds",
             )
+    else:
+        ctx = AuthzContext.from_request(request)
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(db, ctx, in_cfg, output_cfg, filter_cfg_task)
 
     db_task = ScheduledTask(
         name=payload.name,
         command=cmd_val,
         is_active=is_active_val,
-        input_config=payload.input_config,
+        input_config=in_cfg if payload.input_config is not None else None,
         output_config=output_cfg,
         codec_config=payload.codec_config or {},
-        filter_config=payload.filter_config,
+        filter_config=filter_cfg_task,
         ffmpeg_build_id=payload.ffmpeg_build_id,
         schedule_type=payload.schedule_type,
         schedule_cron=payload.schedule_cron,
-        schedule_datetime=payload.schedule_datetime,
+        schedule_datetime=sched_dt,
         next_run=next_run,
         duration_type=payload.duration_type,
         duration_seconds=payload.duration_seconds,
-        duration_end_time=payload.duration_end_time,
+        duration_end_time=dur_end,
         retry_policy=payload.retry_policy,
         allow_auto_start_deps=payload.allow_auto_start_deps if hasattr(payload, 'allow_auto_start_deps') and payload.allow_auto_start_deps is not None else True,
         allow_auto_stop_deps=payload.allow_auto_stop_deps if hasattr(payload, 'allow_auto_stop_deps') and payload.allow_auto_stop_deps is not None else True,
@@ -8542,10 +9743,10 @@ def export_tasks(db: Session = Depends(get_db)):
             "ffmpeg_build_id": t.ffmpeg_build_id,
             "schedule_type": t.schedule_type,
             "schedule_cron": t.schedule_cron,
-            "schedule_datetime": t.schedule_datetime.isoformat() if t.schedule_datetime else None,
+            "schedule_datetime": format_utc_iso(t.schedule_datetime),
             "duration_type": t.duration_type,
             "duration_seconds": t.duration_seconds,
-            "duration_end_time": t.duration_end_time.isoformat() if t.duration_end_time else None,
+            "duration_end_time": format_utc_iso(t.duration_end_time),
             "retry_policy": t.retry_policy,
             "alias": t.alias,
             "allow_auto_start_deps": getattr(t, "allow_auto_start_deps", True),
@@ -8553,7 +9754,7 @@ def export_tasks(db: Session = Depends(get_db)):
         })
     return {
         "version": 2,
-        "exported_at": datetime.datetime.utcnow().isoformat(),
+        "exported_at": format_utc_iso(datetime.datetime.utcnow()),
         "tasks": exported
     }
 
@@ -8565,7 +9766,7 @@ def export_single_task(task_id: int, db: Session = Depends(get_db)):
         
     return {
         "version": 2,
-        "exported_at": datetime.datetime.utcnow().isoformat(),
+        "exported_at": format_utc_iso(datetime.datetime.utcnow()),
         "task": {
             "name": t.name,
             "command": t.command,
@@ -8577,10 +9778,10 @@ def export_single_task(task_id: int, db: Session = Depends(get_db)):
             "ffmpeg_build_id": t.ffmpeg_build_id,
             "schedule_type": t.schedule_type,
             "schedule_cron": t.schedule_cron,
-            "schedule_datetime": t.schedule_datetime.isoformat() if t.schedule_datetime else None,
+            "schedule_datetime": format_utc_iso(t.schedule_datetime),
             "duration_type": t.duration_type,
             "duration_seconds": t.duration_seconds,
-            "duration_end_time": t.duration_end_time.isoformat() if t.duration_end_time else None,
+            "duration_end_time": format_utc_iso(t.duration_end_time),
             "retry_policy": t.retry_policy,
             "alias": t.alias,
             "allow_auto_start_deps": getattr(t, "allow_auto_start_deps", True),
@@ -8620,6 +9821,7 @@ def _serialize_service(p) -> dict:
         "watchdog_max_memory_duration": p.watchdog_max_memory_duration,
         "pending_changes": p.pending_changes,
         "pending_change_mode": p.pending_change_mode,
+        "notification_mute": parse_service_notification_mute(p.config),
         "last_start": p.last_start.isoformat() + "Z" if p.last_start else None,
         "last_stop": p.last_stop.isoformat() + "Z" if p.last_stop else None,
         "restart_count": p.restart_count,
@@ -8629,7 +9831,8 @@ def _serialize_service(p) -> dict:
         "is_shared_with_peers": getattr(p, 'is_shared_with_peers', False),
         "allow_peer_lease": getattr(p, 'allow_peer_lease', False),
         "signal_watchdog": (p.config or {}).get("signal_watchdog") or {},
-        "signal_watchdog_state": process_manager.get_signal_watchdog_state(p.id) if hasattr(process_manager, "get_signal_watchdog_state") else {"state": "normal"},
+        "fallback_input": (p.config or {}).get("fallback_input"),
+        **_get_runtime_watchdog_payload(p.id),
         "log_file_path": process_manager.get_process_log_path(p.id),
     }
 
@@ -8640,6 +9843,8 @@ def clone_task_as_service(task_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Task not found")
     if db_task.command == "system://service_restart" or (db_task.input_config and db_task.input_config.get("type") == "service_restart"):
         raise HTTPException(status_code=400, detail="Service maintenance tasks cannot be cloned as an FFmpeg service")
+    if db_task.command == "system://media_cleanup" or (db_task.input_config and db_task.input_config.get("type") == "media_cleanup"):
+        raise HTTPException(status_code=400, detail="Media cleanup tasks cannot be cloned as an FFmpeg service")
     if db_task.command == "system://forge_build" or (db_task.input_config and db_task.input_config.get("type") == "forge_build"):
         raise HTTPException(status_code=400, detail="Forge scheduled build tasks cannot be cloned as an FFmpeg service")
 
@@ -8689,7 +9894,7 @@ def preview_task_command(payload: ScheduledTaskCreate, db: Session = Depends(get
         ffmpeg_build_id=payload.ffmpeg_build_id,
         duration_type=payload.duration_type,
         duration_seconds=payload.duration_seconds,
-        duration_end_time=payload.duration_end_time,
+        duration_end_time=normalize_to_naive_utc(payload.duration_end_time),
     )
     limit_sec = None
     if db_task.duration_type == 'timer':
@@ -8709,7 +9914,7 @@ def preview_task_command(payload: ScheduledTaskCreate, db: Session = Depends(get
     return {"command": shlex.join(cmd)}
 
 @app.post("/tasks/import")
-def import_tasks(payload: dict, db: Session = Depends(get_db)):
+def import_tasks(payload: dict, request: Request = None, db: Session = Depends(get_db)):
     version = payload.get("version", 2)
     tasks_data = payload.get("tasks", [])
     if not tasks_data:
@@ -8720,12 +9925,24 @@ def import_tasks(payload: dict, db: Session = Depends(get_db)):
             
     imported = []
     for td in tasks_data:
+        try:
+            sched_dt = validate_schedule_year(
+                parse_iso_to_naive_utc(td.get("schedule_datetime")),
+                "schedule_datetime",
+            )
+            dur_end = validate_schedule_year(
+                parse_iso_to_naive_utc(td.get("duration_end_time")),
+                "duration_end_time",
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
         next_run = None
         stype = td.get("schedule_type", "manual")
         if stype == "recurring" and td.get("schedule_cron"):
             next_run = CronHelper.get_next_run(td["schedule_cron"])
-        elif stype == "one_shot" and td.get("schedule_datetime"):
-            next_run = datetime.datetime.fromisoformat(td["schedule_datetime"])
+        elif stype == "one_shot" and sched_dt:
+            next_run = sched_dt
 
         build_id = td.get("ffmpeg_build_id")
         if build_id:
@@ -8738,7 +9955,15 @@ def import_tasks(payload: dict, db: Session = Depends(get_db)):
         cmd = td.get("command")
         if cmd == "system://service_restart" or (td.get("input_config") and td.get("input_config").get("type") == "service_restart"):
             cmd = "system://service_restart"
-            sanitized_input = td.get("input_config", {})
+            sanitized_input = copy.deepcopy(td.get("input_config", {}))
+            ctx = AuthzContext.from_request(request) if request is not None else AuthzContext.owner()
+            _validate_service_orchestrator_config(db, ctx, sanitized_input, require_selected_ids=True)
+            sanitized_output = td.get("output_config", {})
+        elif cmd == "system://media_cleanup" or (td.get("input_config") and td.get("input_config").get("type") == "media_cleanup"):
+            cmd = "system://media_cleanup"
+            ctx = AuthzContext.from_request(request) if request is not None else AuthzContext.owner()
+            from core.media_manager import validate_media_cleanup_config
+            sanitized_input = validate_media_cleanup_config(db, ctx, td.get("input_config", {}))
             sanitized_output = td.get("output_config", {})
         elif cmd == "system://forge_build" or (td.get("input_config") and td.get("input_config").get("type") == "forge_build"):
             cmd = "system://forge_build"
@@ -8764,11 +9989,11 @@ def import_tasks(payload: dict, db: Session = Depends(get_db)):
             ffmpeg_build_id=build_id,
             schedule_type=stype,
             schedule_cron=td.get("schedule_cron"),
-            schedule_datetime=datetime.datetime.fromisoformat(td["schedule_datetime"]) if td.get("schedule_datetime") else None,
+            schedule_datetime=sched_dt,
             next_run=next_run,
             duration_type=td.get("duration_type", "input_dependent"),
             duration_seconds=td.get("duration_seconds"),
-            duration_end_time=datetime.datetime.fromisoformat(td["duration_end_time"]) if td.get("duration_end_time") else None,
+            duration_end_time=dur_end,
             retry_policy=td.get("retry_policy"),
             alias=td.get("alias"),
             allow_auto_start_deps=td.get("allow_auto_start_deps", True),
@@ -8788,6 +10013,30 @@ def import_tasks(payload: dict, db: Session = Depends(get_db)):
                 logger.warning(f"Error syncing auto dependencies for imported task {db_task.id}: {e}")
 
     return {"status": "success", "count": len(imported)}
+
+class ScheduleWindowPreviewRequest(BaseModel):
+    schedule_cron: str
+    service_ids: List[int] = []
+    exclude_task_id: Optional[int] = None
+
+
+@app.get("/tasks/cron-preview")
+def preview_cron_schedule(expr: str = Query(..., description="Cron expression to evaluate in server local timezone")):
+    return CronHelper.preview_next_run(expr)
+
+
+@app.post("/tasks/service-orchestrator/window-preview")
+def preview_service_orchestrator_window(req: ScheduleWindowPreviewRequest, db: Session = Depends(get_db)):
+    from core.schedule_reconciler import preview_schedule_window
+
+    query = db.query(ScheduledTask).filter(
+        ScheduledTask.is_active == True,
+        ScheduledTask.schedule_type == "recurring",
+    )
+    if req.exclude_task_id is not None:
+        query = query.filter(ScheduledTask.id != req.exclude_task_id)
+    candidate_tasks = query.all()
+    return preview_schedule_window(req.schedule_cron, req.service_ids, candidate_tasks)
 
 @app.get("/tasks/{task_id}")
 def get_task(task_id: int, request: Request = None, db: Session = Depends(get_db)):
@@ -8811,13 +10060,15 @@ def get_task(task_id: int, request: Request = None, db: Session = Depends(get_db
         "ffmpeg_build_id": task.ffmpeg_build_id,
         "schedule_type": task.schedule_type,
         "schedule_cron": task.schedule_cron,
-        "schedule_datetime": task.schedule_datetime.isoformat() if task.schedule_datetime else None,
-        "next_run": task.next_run.isoformat() if task.next_run else None,
+        "schedule_datetime": format_utc_iso(task.schedule_datetime),
+        "next_run": format_utc_iso(task.next_run),
         "duration_type": task.duration_type,
         "duration_seconds": task.duration_seconds,
-        "duration_end_time": task.duration_end_time.isoformat() if task.duration_end_time else None,
+        "duration_end_time": format_utc_iso(task.duration_end_time),
         "retry_policy": task.retry_policy,
         "alias": task.alias,
+        "created_at": format_utc_iso(task.created_at),
+        "updated_at": format_utc_iso(task.updated_at),
     }
     if not ctx.is_owner:
         task_payload = redact_task_dict(task_payload, t_lvl)
@@ -8831,8 +10082,8 @@ def get_task(task_id: int, request: Request = None, db: Session = Depends(get_db
                 "id": ex.id,
                 "status": ex.status,
                 "pid": ex.pid,
-                "started_at": ex.started_at.isoformat() if ex.started_at else None,
-                "stopped_at": ex.stopped_at.isoformat() if ex.stopped_at else None,
+                "started_at": format_utc_iso(ex.started_at),
+                "stopped_at": format_utc_iso(ex.stopped_at),
                 "cpu": ex.cpu_usage,
                 "ram": ex.ram_usage,
                 "bitrate": ex.bitrate,
@@ -8854,22 +10105,38 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
         raise HTTPException(status_code=400, detail="Cannot edit system-defined tasks.")
     
     update_data = payload.dict(exclude_unset=True)
+    expected_revision = update_data.pop("expected_revision", None)
+    if expected_revision and expected_revision != compute_task_revision(task):
+        raise HTTPException(
+            status_code=409,
+            detail="Conflict: this scheduled task was modified by another user or session. Close and reopen the form to load the latest version before saving.",
+        )
     if 'output_config' in update_data and update_data['output_config']:
         sanitize_output_config_data(update_data['output_config'])
 
-    # Validate service maintenance restart inputs if applicable
+    # Validate service orchestrator / media cleanup / forge inputs if applicable
     effective_cmd = update_data.get('command', task.command)
-    in_cfg = update_data.get('input_config', task.input_config or {})
+    in_cfg = copy.deepcopy(update_data.get('input_config', task.input_config or {}))
     ctx = AuthzContext.from_request(request)
     is_task_admin = ctx.is_owner or has_min_level(ctx.task_level(task), "admin")
     old_is_restart = task.command == "system://service_restart" or (task.input_config or {}).get("type") == "service_restart"
     new_is_restart = effective_cmd == "system://service_restart" or (in_cfg or {}).get("type") == "service_restart"
     old_is_forge = task.command == "system://forge_build" or (task.input_config or {}).get("type") == "forge_build"
     new_is_forge = effective_cmd == "system://forge_build" or (in_cfg or {}).get("type") == "forge_build"
+    old_is_media_cleanup = task.command == "system://media_cleanup" or (task.input_config or {}).get("type") == "media_cleanup"
+    new_is_media_cleanup = effective_cmd == "system://media_cleanup" or (in_cfg or {}).get("type") == "media_cleanup"
+
+    if old_is_media_cleanup:
+        _require_media_cleanup_task_access(db, ctx, task)
+
     if not is_task_admin:
-        if old_is_restart != new_is_restart or old_is_forge != new_is_forge:
+        if (
+            old_is_restart != new_is_restart
+            or old_is_forge != new_is_forge
+            or old_is_media_cleanup != new_is_media_cleanup
+        ):
             raise HTTPException(status_code=403, detail="Changing task type requires 'admin' permission")
-        if not old_is_restart and not old_is_forge:
+        if not old_is_restart and not old_is_forge and not old_is_media_cleanup:
             eff_codec_cfg = update_data.get('codec_config', task.codec_config)
             if (
                 is_video_stream_enabled(in_cfg, eff_codec_cfg) != is_video_stream_enabled(task.input_config, task.codec_config)
@@ -8880,19 +10147,21 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
                     detail="Changing audio/video stream mode requires 'admin' permission",
                 )
     if new_is_restart:
-        sids = in_cfg.get("service_ids")
+        _validate_service_orchestrator_config(
+            db,
+            ctx,
+            in_cfg,
+            require_selected_ids=('input_config' in update_data),
+        )
         if 'input_config' in update_data:
-            if not sids or not isinstance(sids, list):
-                raise HTTPException(status_code=400, detail="service_ids must be a non-empty list of service IDs")
-        if not ctx.is_owner and isinstance(sids, list):
-            for raw_sid in sids:
-                if not str(raw_sid).isdigit() or not has_min_level(ctx.service_level(db, int(raw_sid)), "operate"):
-                    raise HTTPException(
-                        status_code=403,
-                        detail=f"Insufficient permissions to target service #{raw_sid} in restart task",
-                    )
+            update_data['input_config'] = in_cfg
         if not task.command:
             task.command = "system://service_restart"
+    elif new_is_media_cleanup:
+        from core.media_manager import validate_media_cleanup_config
+        normalized_cleanup_cfg = validate_media_cleanup_config(db, ctx, in_cfg)
+        update_data['input_config'] = normalized_cleanup_cfg
+        task.command = "system://media_cleanup"
     elif new_is_forge:
         t_mode = in_cfg.get("target_mode") or ("all_pending" if not in_cfg.get("build_ids") else "selected")
         if t_mode not in ("selected", "all_pending"):
@@ -8908,7 +10177,34 @@ def update_task(task_id: int, payload: ScheduledTaskUpdate, request: Request, db
             )
         if not task.command:
             task.command = "system://forge_build"
+    elif (not effective_cmd or not str(effective_cmd).startswith("system://")) and (
+        'input_config' in update_data or 'output_config' in update_data or 'filter_config' in update_data
+    ):
+        eff_out_cfg = update_data.get('output_config', task.output_config)
+        eff_flt_cfg = update_data.get('filter_config', task.filter_config)
+        from core.media_manager import validate_and_sync_media_io_config
+        validate_and_sync_media_io_config(db, ctx, in_cfg, eff_out_cfg, eff_flt_cfg)
+        if 'input_config' in update_data:
+            update_data['input_config'] = in_cfg
+        if 'output_config' in update_data:
+            update_data['output_config'] = eff_out_cfg
+        if 'filter_config' in update_data:
+            update_data['filter_config'] = eff_flt_cfg
     
+    try:
+        if 'schedule_datetime' in update_data:
+            update_data['schedule_datetime'] = validate_schedule_year(
+                normalize_to_naive_utc(update_data['schedule_datetime']),
+                "schedule_datetime",
+            )
+        if 'duration_end_time' in update_data:
+            update_data['duration_end_time'] = validate_schedule_year(
+                normalize_to_naive_utc(update_data['duration_end_time']),
+                "duration_end_time",
+            )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
     sched_changed = ('schedule_type' in update_data or 
                      'schedule_cron' in update_data or 
                      'schedule_datetime' in update_data or
@@ -8962,6 +10258,8 @@ def delete_task(task_id: int, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Task not found")
     if task.is_system:
         raise HTTPException(status_code=400, detail="Cannot delete system-defined tasks.")
+    if task.command == "system://media_cleanup" or (task.input_config or {}).get("type") == "media_cleanup":
+        _require_media_cleanup_task_access(db, AuthzContext.from_request(request), task)
     task_name = task.name
     db.delete(task)
     db.commit()
@@ -8997,6 +10295,8 @@ async def trigger_task(task_id: int, request: Request, db: Session = Depends(get
     task = db.query(ScheduledTask).get(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if task.command == "system://media_cleanup" or (task.input_config or {}).get("type") == "media_cleanup":
+        _require_media_cleanup_task_access(db, AuthzContext.from_request(request), task)
     
     execution = TaskExecution(
         task_id=task.id,
@@ -9050,7 +10350,7 @@ def get_execution_logs(execution_id: int, db: Session = Depends(get_db)):
     return [
         {
             "id": l.id,
-            "timestamp": l.timestamp.isoformat(),
+            "timestamp": format_utc_iso(l.timestamp),
             "level": l.level,
             "message": l.message
         } for l in logs
@@ -9220,6 +10520,12 @@ def create_storage(storage_in: StorageCreate, db: Session = Depends(get_db)):
     db.add(db_storage)
     db.commit()
     db.refresh(db_storage)
+    if db_storage.type == "media":
+        try:
+            from core.media_manager import ensure_storage_system_folders
+            ensure_storage_system_folders(db, db_storage)
+        except Exception as me:
+            logger.warning(f"Could not provision media folders for new storage #{db_storage.id}: {me}")
     refresh_hls_routes_cache(db)
     return db_storage
 
@@ -9262,6 +10568,12 @@ def update_storage(id: int, storage_in: StorageUpdate, db: Session = Depends(get
     db_storage.name = storage_in.name
     db.commit()
     db.refresh(db_storage)
+    if db_storage.type == "media":
+        try:
+            from core.media_manager import ensure_storage_system_folders
+            ensure_storage_system_folders(db, db_storage)
+        except Exception as me:
+            logger.warning(f"Could not ensure media folders for storage #{db_storage.id}: {me}")
     refresh_hls_routes_cache(db)
     return db_storage
 
@@ -9278,6 +10590,18 @@ def delete_storage(id: int, db: Session = Depends(get_db)):
     in_use = db.query(FfmpegBuild).filter(FfmpegBuild.storage_id == id).first()
     if in_use:
         raise HTTPException(status_code=400, detail="Cannot delete storage: it is currently in use by build profile(s).")
+
+    if db_storage.type == "media":
+        from database.models import MediaAsset, MediaFolder
+        recording_asset = (
+            db.query(MediaAsset)
+            .filter(MediaAsset.storage_id == id, MediaAsset.status.in_(("recording", "ingesting")))
+            .first()
+        )
+        if recording_asset:
+            raise HTTPException(status_code=409, detail="Cannot delete media storage while a file is recording or ingesting.")
+        db.query(MediaAsset).filter(MediaAsset.storage_id == id).delete(synchronize_session=False)
+        db.query(MediaFolder).filter(MediaFolder.storage_id == id).delete(synchronize_session=False)
         
     db.delete(db_storage)
     db.commit()
@@ -9632,8 +10956,14 @@ def get_alsa_topology(card_index: int, db: Session = Depends(get_db)):
                 except Exception as build_err:
                     logger.debug(f"Could not build command for service {proc.id}: {build_err}")
 
+                try:
+                    from core.zmq_fallback import is_zmq_fallback_enabled
+                except ImportError:
+                    from backend.core.zmq_fallback import is_zmq_fallback_enabled
+                fb_json = proc.fallback_input if is_zmq_fallback_enabled(proc.config) else None
                 config_json_str = json.dumps({
                     "input": proc.input_config,
+                    "fallback_input": fb_json,
                     "output": proc.output_config,
                     "codec": proc.codec_config,
                     "last_started": proc.last_started_config
@@ -9764,7 +11094,7 @@ def write_alsa_control(payload: AlsaControlUpdate):
 
 @app.get("/api/settings/alsa/diagnostics")
 def get_alsa_diagnostics():
-    """Returns kernel IOMMU/VT-d hazards, slot persistence, and recommended modprobe configuration."""
+    """Returns ALSA sound card slot persistence and recommended modprobe configuration."""
     return alsa_manager.get_alsa_advisor_diagnostics()
 
 

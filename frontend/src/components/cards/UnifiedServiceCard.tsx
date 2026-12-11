@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatInputDesc, formatOutputDesc } from '../../utils/formatters';
+import { useIoDisplayContext } from '../../hooks/useIoDisplayContext';
 import { 
   PlayIcon, 
   StopIcon, 
@@ -15,10 +16,20 @@ import {
   PowerIcon
 } from '../Icons';
 import { EngineLogo } from '../common/EngineLogo';
+import {
+  ServiceNotificationMuteBadge,
+  ServiceNotificationMuteButton,
+} from './ServiceNotificationMuteControl';
 import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { hasMinLevel, type CapabilityLevel } from '../../utils/permissions';
+import {
+  getWatchdogCounterSummary,
+  type SignalWatchdogState,
+  type WatchdogTelemetry,
+} from '../../types/watchdogTelemetry';
+import { isZmqFallbackActive } from '../../utils/zmqFallback';
 
 export interface ServiceItem {
   id: number;
@@ -52,13 +63,11 @@ export interface ServiceItem {
   watchdog_max_memory_mb?: number | null;
   watchdog_max_memory_duration?: number;
   signal_watchdog?: any;
-  signal_watchdog_state?: {
-    state?: string;
-    tripped_sensors?: string[];
-    [key: string]: any;
-  };
+  signal_watchdog_state?: SignalWatchdogState;
+  watchdog_telemetry?: WatchdogTelemetry;
   pending_changes?: boolean;
   pending_change_mode?: 'none' | 'reload' | 'restart';
+  notification_mute?: any;
   last_start?: string | null;
   last_stop?: string | null;
   restart_count?: number;
@@ -172,6 +181,7 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
   API = ''
 }) => {
   const { t } = useTranslation();
+  const ioDisplayCtx = useIoDisplayContext();
   const [isRrdExpanded, setIsRrdExpanded] = useState(false);
   const canOperate = hasMinLevel(serviceLevel, 'operate');
   const canManage = hasMinLevel(serviceLevel, 'manage');
@@ -189,6 +199,9 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
   const pid = telemetryItem?.pid || service.pid;
   const sparkline = telemetryItem?.sparkline || service.sparkline || [];
   const hasRrdOutlier = telemetryItem?.has_rrd_outlier ?? service.has_rrd_outlier ?? false;
+  const effectiveWatchdogTelemetry = telemetryItem?.watchdog_telemetry ?? service.watchdog_telemetry;
+  const effectiveSignalState = telemetryItem?.signal_watchdog_state ?? service.signal_watchdog_state;
+  const wdSummary = getWatchdogCounterSummary(effectiveWatchdogTelemetry);
 
   const serviceType = service.service_type || 'ffmpeg_stream';
   const isFfmpegStream = serviceType === 'ffmpeg_stream';
@@ -197,6 +210,12 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
   const hasFps = Boolean(isVideo && fps && fps !== '0' && fps !== 'N/A');
 
   const inputCfg = service.input_config || service.config?.input_config;
+  const fallbackCfg = (service as any).fallback_input || service.config?.fallback_input;
+  const signalWatchdogCfg = (service as any).signal_watchdog || service.config?.signal_watchdog;
+  const zmqFallbackActive = isZmqFallbackActive(signalWatchdogCfg, fallbackCfg);
+  const activeInputSlot = isRunning ? (effectiveSignalState?.active_input_slot || 'primary') : 'primary';
+  const isManualFallback = zmqFallbackActive && activeInputSlot === 'fallback' && effectiveSignalState?.switch_reason === 'manual_override';
+  const isAutoFallback = zmqFallbackActive && activeInputSlot === 'fallback' && effectiveSignalState?.switch_reason !== 'manual_override';
   const outputCfg = service.output_config || service.config?.output_config;
 
   return (
@@ -221,6 +240,7 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
             actionPending === 'stopping' ? 'bg-brand-orange animate-pulse' :
             actionPending === 'restarting' ? 'bg-purple-500 animate-pulse' :
             isRetrying ? 'bg-brand-orange animate-pulse' :
+            isRunning && wdSummary.isFlapping ? 'bg-amber-400 animate-pulse shadow-[0_0_6px_rgba(251,191,36,0.6)]' :
             isRunning ? 'bg-brand-lime shadow-[0_0_6px_rgba(212,255,91,0.5)]' :
             isError ? 'bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.5)]' :
             'bg-zinc-600'
@@ -301,11 +321,14 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
             </span>
           )}
 
+          <ServiceNotificationMuteBadge service={service} />
+
           {(() => {
             const sw = service.signal_watchdog || service.config?.signal_watchdog || {};
-            const hasSilence = Boolean(sw.silence_enabled);
-            const hasBlack = Boolean(sw.black_enabled);
-            const hasFreeze = Boolean(sw.freeze_enabled);
+            const swMasterEnabled = sw.enabled !== false;
+            const hasSilence = swMasterEnabled && Boolean(sw.silence_enabled);
+            const hasBlack = swMasterEnabled && Boolean(sw.black_enabled);
+            const hasFreeze = swMasterEnabled && Boolean(sw.freeze_enabled);
             const showWatchdog = Boolean(service.watchdog_enabled || hasSilence || hasBlack || hasFreeze);
             const activeModes = [
               service.watchdog_enabled ? 'Process' : null,
@@ -313,19 +336,45 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
               hasBlack ? 'Black' : null,
               hasFreeze ? 'Freeze' : null,
             ].filter(Boolean);
-            const hasBackup = sw.reaction_mode === 'activate_backup' && Boolean(sw.backup_service_id);
+            const hasBackup = swMasterEnabled && (hasSilence || hasBlack || hasFreeze) && sw.reaction_mode === 'activate_backup' && Boolean(sw.backup_service_id);
             return (
               <>
                 {showWatchdog && (
                   <span
-                    className="text-[9px] bg-purple-500/20 text-purple-400 border border-purple-500/30 px-2 py-0.5 rounded font-bold flex items-center gap-1"
-                    title={`Watchdog (${activeModes.join(' + ')})${service.restart_count ? ` — ${t('services.restartCount', 'Restarts')}: ${service.restart_count}` : ''}`}
+                    className={`text-[9px] px-2 py-0.5 rounded font-bold flex items-center gap-1 border ${
+                      wdSummary.totalTrips > 0
+                        ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                        : 'bg-purple-500/20 text-purple-400 border-purple-500/30'
+                    }`}
+                    title={`Watchdog (${activeModes.join(' + ')})${wdSummary.totalTrips > 0 ? ` — ${t('watchdog.totalTrips', 'Trips')}: ${wdSummary.totalTrips}` : ''}`}
                   >
-                    {service.watchdog_enabled && <ShieldIcon size={10} />}
-                    {hasSilence && <span>🔇</span>}
-                    {hasBlack && <span>⬛</span>}
-                    {hasFreeze && <span>❄️</span>}
-                    <span>WATCHDOG{service.restart_count && service.restart_count > 0 ? ` (${service.restart_count})` : ''}</span>
+                    {service.watchdog_enabled && (
+                      <span className="inline-flex items-center gap-0.5">
+                        <ShieldIcon size={10} />
+                        {wdSummary.process > 0 && <span className="font-mono">{wdSummary.process}</span>}
+                      </span>
+                    )}
+                    {hasSilence && (
+                      <span className="inline-flex items-center gap-0.5">
+                        🔇{wdSummary.silence > 0 && <span className="font-mono">{wdSummary.silence}</span>}
+                      </span>
+                    )}
+                    {hasBlack && (
+                      <span className="inline-flex items-center gap-0.5">
+                        ⬛{wdSummary.black > 0 && <span className="font-mono">{wdSummary.black}</span>}
+                      </span>
+                    )}
+                    {hasFreeze && (
+                      <span className="inline-flex items-center gap-0.5">
+                        ❄️{wdSummary.freeze > 0 && <span className="font-mono">{wdSummary.freeze}</span>}
+                      </span>
+                    )}
+                    <span>WATCHDOG</span>
+                  </span>
+                )}
+                {wdSummary.isFlapping && (
+                  <span className="text-[9px] bg-amber-500/20 text-amber-400 border border-amber-500/40 px-2 py-0.5 rounded font-black animate-pulse flex items-center gap-1">
+                    🔄 {t('watchdog.flappingBadge', 'FLAPPING')}
                   </span>
                 )}
                 {hasBackup && (
@@ -369,15 +418,33 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
             </span>
           )}
 
-          {service.signal_watchdog_state?.state && service.signal_watchdog_state.state !== 'normal' && (
+          {effectiveSignalState?.state && effectiveSignalState.state !== 'normal' && (
             <span
               className="text-[9px] bg-red-500/20 text-red-400 border border-red-500/40 px-2 py-0.5 rounded font-black animate-pulse flex items-center gap-1"
-              title={`Signal Watchdog: ${service.signal_watchdog_state.state} (${(service.signal_watchdog_state.tripped_sensors || []).join(', ')})`}
+              title={`Signal Watchdog: ${effectiveSignalState.state} (${(effectiveSignalState.tripped_sensors || []).join(', ')})`}
             >
               🚨 {t('watchdog.signalAlarmBadge', 'SIGNAL ALARM')}
-              {(service.signal_watchdog_state.tripped_sensors?.length ?? 0) > 0
-                ? `: ${(service.signal_watchdog_state.tripped_sensors || []).map((s: string) => s.toUpperCase()).join('+')}`
+              {(effectiveSignalState.tripped_sensors?.length ?? 0) > 0
+                ? `: ${(effectiveSignalState.tripped_sensors || []).map((s: string) => s.toUpperCase()).join('+')}`
                 : ''}
+            </span>
+          )}
+
+          {isAutoFallback && (
+            <span
+              className="text-[9px] bg-amber-500/15 text-amber-500 border border-amber-500/30 px-2 py-0.5 rounded font-black flex items-center gap-1"
+              title={t('watchdog.fallbackAutoTooltip', 'Automatic ZMQ failover active due to primary signal alarm')}
+            >
+              ⇄ {t('watchdog.fallbackAutoBadge', 'FALLBACK (AUTO)')}
+            </span>
+          )}
+
+          {isManualFallback && (
+            <span
+              className="text-[9px] bg-cyan-500/15 text-cyan-500 border border-cyan-500/30 px-2 py-0.5 rounded font-bold flex items-center gap-1"
+              title={t('watchdog.fallbackManualTooltip', 'Manual fallback override active — auto-recovery to primary is paused until returned manually')}
+            >
+              ⇄ {t('watchdog.fallbackManualBadge', 'FALLBACK (MANUAL)')}
             </span>
           )}
         </div>
@@ -394,16 +461,35 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
             </p>
           ) : (
             <>
-              {inputCfg && (
-                <p className="truncate">
-                  In: <code className="text-[var(--text-primary)]">{formatInputDesc(inputCfg)}</code>
-                </p>
-              )}
-              {outputCfg && (
-                <p className="truncate">
-                  Out: <code className="text-[var(--text-primary)]">{formatOutputDesc(outputCfg)}</code>
-                </p>
-              )}
+              {inputCfg && (() => {
+                const inLabel = formatInputDesc(inputCfg, ioDisplayCtx);
+                const dimmed = zmqFallbackActive && activeInputSlot === 'fallback';
+                return (
+                  <p className={`truncate ${dimmed ? 'opacity-55' : ''}`} title={inLabel}>
+                    In: <code className="text-[var(--text-primary)]">{inLabel}</code>
+                  </p>
+                );
+              })()}
+              {zmqFallbackActive && fallbackCfg && (() => {
+                const fbLabel = formatInputDesc(fallbackCfg, ioDisplayCtx);
+                const onFb = activeInputSlot === 'fallback';
+                return (
+                  <p className={`truncate ${onFb ? 'font-semibold' : 'opacity-75'}`} title={fbLabel}>
+                    Fb:{' '}
+                    <code className={isManualFallback ? 'text-cyan-500' : isAutoFallback ? 'text-amber-500' : 'text-[var(--text-primary)]'}>
+                      {fbLabel}
+                    </code>
+                  </p>
+                );
+              })()}
+              {outputCfg && (() => {
+                const outLabel = formatOutputDesc(outputCfg, ioDisplayCtx);
+                return (
+                  <p className="truncate" title={outLabel}>
+                    Out: <code className="text-[var(--text-primary)]">{outLabel}</code>
+                  </p>
+                );
+              })()}
             </>
           )}
         </div>
@@ -499,6 +585,8 @@ export const UnifiedServiceCard: React.FC<UnifiedServiceCardProps> = ({
             <ExportIcon size={16} />
           </button>
         )}
+
+        <ServiceNotificationMuteButton service={service} canOperate={canOperate} API={API} />
 
         {/* Restart Button (only when running) */}
         {canOperate && isRunning && (

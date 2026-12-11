@@ -9,6 +9,10 @@ import {
   LightningIcon
 } from '../Icons';
 import { ServiceLifecycleButtons } from './ServiceLifecycleButtons';
+import {
+  ServiceNotificationMuteBadge,
+  ServiceNotificationMuteButton,
+} from './ServiceNotificationMuteControl';
 import { EngineLogo } from '../common/EngineLogo';
 import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
@@ -197,6 +201,8 @@ export const IcecastServiceCard: React.FC<IcecastServiceCardProps> = ({
             </span>
           )}
 
+          <ServiceNotificationMuteBadge service={service} />
+
           {/* Watchdog */}
           {service.watchdog_enabled && (
             <span
@@ -318,6 +324,8 @@ export const IcecastServiceCard: React.FC<IcecastServiceCardProps> = ({
             <ExportIcon size={16} />
           </button>
         )}
+
+        <ServiceNotificationMuteButton service={service} canOperate={canOperate} API={API} />
 
         <ServiceLifecycleButtons
           serviceId={service.id}

@@ -160,6 +160,16 @@ input[type="range"]::-moz-range-track {
   box-shadow: var(--card-shadow-hover, 0 12px 48px 0 rgba(0, 0, 0, 0.9));
 }
 
+.glass-card.glass-card-active,
+.glass-card.glass-card-active:hover {
+  border-color: var(--accent-lime);
+  background: color-mix(in srgb, var(--accent-lime) 10%, var(--bg-card));
+  box-shadow:
+    0 0 0 1px var(--accent-lime),
+    0 0 24px -6px color-mix(in srgb, var(--accent-lime) 45%, transparent),
+    var(--card-shadow, 0 8px 24px 0 rgba(0, 0, 0, 0.7));
+}
+
 .pill-button {
   border-radius: 100px;
   padding: 12px 28px;
@@ -212,6 +222,13 @@ select {
   background-position: right 1rem center;
   background-size: 1.25rem;
   padding-right: 2.5rem !important;
+}
+
+select.select-compact {
+  background-position: right 0.45rem center;
+  background-size: 0.9rem;
+  padding-left: 0.65rem !important;
+  padding-right: 1.75rem !important;
 }
 
 input:focus, select:focus {

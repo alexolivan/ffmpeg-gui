@@ -322,6 +322,10 @@ def init_db():
                 conn.execute(text("ALTER TABLE system_settings ADD COLUMN metrics_exporter_token TEXT DEFAULT NULL"))
             if "metrics_exporter_allowed_ips" not in settings_columns:
                 conn.execute(text("ALTER TABLE system_settings ADD COLUMN metrics_exporter_allowed_ips TEXT DEFAULT NULL"))
+            if "broadcast_standard" not in settings_columns:
+                conn.execute(text("ALTER TABLE system_settings ADD COLUMN broadcast_standard TEXT DEFAULT '50hz'"))
+            if "default_decklink_format" not in settings_columns:
+                conn.execute(text("ALTER TABLE system_settings ADD COLUMN default_decklink_format TEXT DEFAULT 'Hi50'"))
 
             # Storages table migrations
 

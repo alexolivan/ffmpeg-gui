@@ -88,7 +88,7 @@ install_debian_deps() {
     apt-get install -y python3-venv python3-pip python3-dev nodejs npm \
                        build-essential cmake git pkg-config yasm nasm meson ninja-build \
                        libx264-dev libx265-dev libssl-dev libva-dev libdrm-dev \
-                       libfdk-aac-dev libmp3lame-dev libvorbis-dev libopus-dev libvpx-dev \
+                       libfdk-aac-dev libmp3lame-dev libvorbis-dev libopus-dev libvpx-dev libzmq3-dev \
                        libavahi-client-dev libavahi-common-dev libasound2-dev libpulse-dev alsa-utils libasound2-plugins \
                        libdbus-1-dev libudev-dev libsndfile1-dev \
                        libfreetype-dev libharfbuzz-dev libfontconfig1-dev libfribidi-dev \
@@ -104,7 +104,7 @@ install_rhel_deps() {
     dnf groupinstall -y "Development Tools"
     dnf install -y python3-devel nodejs npm cmake git pkgconfig yasm nasm meson ninja-build \
                    x264-devel x265-devel openssl-devel libva-devel libdrm-devel \
-                   fdk-aac-free-devel lame-devel libvorbis-devel opus-devel libvpx-devel \
+                   fdk-aac-free-devel lame-devel libvorbis-devel opus-devel libvpx-devel zeromq-devel \
                    avahi-devel alsa-lib-devel pulseaudio-libs-devel dbus-devel systemd-devel libsndfile-devel \
                    freetype-devel harfbuzz-devel fontconfig-devel fribidi-devel \
                    intel-gpu-tools xorg-x11-server-Xvfb x11vnc xorg-x11-server-utils xdotool dbus-x11 ethtool linuxptp \
@@ -117,7 +117,7 @@ install_arch_deps() {
     echo "--> Installing system dependencies via pacman..."
     pacman -S --needed --noconfirm base-devel cmake git pkgconf yasm nasm meson ninja \
                                  x264 x265 openssl libva libdrm \
-                                 libfdk-aac lame libvorbis opus libvpx \
+                                 libfdk-aac lame libvorbis opus libvpx zeromq \
                                  avahi alsa-lib libpulse dbus systemd libsndfile freetype2 harfbuzz fontconfig fribidi \
                                  intel-gpu-tools xorg-server-xvfb x11vnc xorg-xset python nodejs npm xdotool apulse ethtool linuxptp \
                                  nss nspr atk at-spi2-atk cups libdrm libxkbcommon \
@@ -284,7 +284,15 @@ echo ""
 echo "[PHASE 3/5] Building Frontend Assets..."
 cd "$PROJ_DIR/frontend"
 npm install
-npm run build
+case " ${NODE_OPTIONS:-} " in
+    *"--max-old-space-size="*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1536" ;;
+esac
+if grep -q '"build:prod"' "$PROJ_DIR/frontend/package.json" 2>/dev/null; then
+    npm run build:prod
+else
+    npm run build
+fi
 cd "$PROJ_DIR"
 
 # ---------------------------------------------------------

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 
 export interface FiltersConfig {
   scale?: string;
@@ -47,19 +48,23 @@ interface ResourcePipelineDiagramProps {
   filters?: FiltersConfig;
   hasVideo?: boolean;
   hasAudio?: boolean;
+  hasZmqFallback?: boolean;
 }
 
 export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>((props) => {
+  const { t } = useTranslation();
   const {
     hwaccel,
     isVram,
     codecId,
     audioCodecId,
+    hasCpuFilters: forcedCpuFilters = false,
     inputType,
     outputType,
     filters,
     hasVideo = false,
     hasAudio = false,
+    hasZmqFallback = false,
   } = props;
 
   // 1. Raw/Compressed detection for input/output
@@ -72,12 +77,13 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
   const isEncodeGPU = !isRawOutput && isHwEncoder;
 
   // 3. Calculate filter locations
-  const hasGpuFilters = !!(hasVideo && isDecodeGPU && isVram && (filters?.scale || filters?.deinterlace || filters?.framerate) && !filters?.overlays?.length);
-  const hasCpuFilters = !!(hasVideo && (!isVram || !!(filters?.overlays && filters.overlays.length > 0) || !isDecodeGPU));
+  const hasForcedCpuFilters = Boolean(forcedCpuFilters || hasZmqFallback || (filters?.overlays && filters.overlays.length > 0));
+  const hasGpuFilters = !!(hasVideo && isDecodeGPU && isVram && (filters?.scale || filters?.deinterlace || filters?.framerate) && !hasForcedCpuFilters);
+  const hasCpuFilters = !!(hasVideo && (!isVram || hasForcedCpuFilters || !isDecodeGPU));
   
   // Recalculate helper flags for diagram
   const hasVideoGpuFilters = !!(hasVideo && isDecodeGPU && isVram && (filters?.scale || filters?.deinterlace || filters?.framerate));
-  const isHybridFilters = hasVideoGpuFilters && !!(filters?.overlays && filters.overlays.length > 0);
+  const isHybridFilters = hasVideoGpuFilters && hasForcedCpuFilters;
 
   // Audio filter count and presence
   let audioFilterCount = 0;
@@ -118,7 +124,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
       if (isHybridFilters) {
         videoPath += ` L 300,35 L 300,${videoCpuY}`;
         currentY = videoCpuY;
-      } else if (hasVideoGpuFilters && !filters?.overlays?.length) {
+      } else if (hasVideoGpuFilters && !hasForcedCpuFilters) {
         videoPath += ` L 300,35`;
         currentY = 35;
       } else if (hasCpuFilters) {
@@ -128,10 +134,8 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
         videoPath += ` L 300,${currentY}`;
       }
       
-      if (!isRawOutput) {
-        currentY = isEncodeGPU ? gpuY : videoCpuY;
-        videoPath += ` L 420,${currentY}`;
-      }
+      currentY = isEncodeGPU ? gpuY : videoCpuY;
+      videoPath += ` L 420,${currentY}`;
       
       videoPath += ` L 540,${videoCpuY}`;
     }
@@ -152,8 +156,8 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
   const filterCpuActive = (hasVideo && !isVideoCopy && hasCpuFilters) || (hasAudio && !isAudioCopy && hasAudioFilters);
   const filterGpuActive = hasVideo && !isVideoCopy && hasVideoGpuFilters;
 
-  // Station 420: ENCODE
-  const encodeCpuActive = (hasVideo && !isRawOutput && !isVideoCopy && !isEncodeGPU) || (hasAudio && !isAudioCopy);
+  // Station 420: ENCODE (DeckLink/raw outputs still pack CPU frames via wrapped_avframe/rawvideo)
+  const encodeCpuActive = (hasVideo && !isVideoCopy && !isEncodeGPU) || (hasAudio && !isAudioCopy);
   const encodeGpuActive = hasVideo && !isRawOutput && !isVideoCopy && isEncodeGPU;
 
   // Station 540: OUTPUT
@@ -176,7 +180,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
       if (filters?.overlays?.length) count += filters.overlays.length;
       return count;
     }
-    if (station === 'encode') return (isRawOutput || isVideoCopy || isEncodeGPU) ? 0 : 1;
+    if (station === 'encode') return (isVideoCopy || isEncodeGPU) ? 0 : 1;
     if (station === 'output') return 1;
     return 0;
   };
@@ -297,13 +301,20 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
       className={`p-2.5 rounded-xl border bg-[var(--input-bg)] border-[var(--glass-border)] flex flex-col gap-2 transition-all duration-300 ${pathColorClass} mb-2.5`}
       data-gpu-filters={hasGpuFilters}
     >
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-[9px] uppercase font-black tracking-widest text-text-secondary">
-          Active Transcode Pipeline
+          {t('pipeline.activeTranscodePipeline', 'Active Transcode Pipeline')}
         </span>
-        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase tracking-wider ${badgeColorClass}`}>
-          {pathType}
-        </span>
+        <div className="flex items-center gap-1.5">
+          {hasZmqFallback && (
+            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase tracking-wider bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+              {t('pipeline.zmqSwitchBadge', '2 inputs · ZMQ Switch')}
+            </span>
+          )}
+          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase tracking-wider ${badgeColorClass}`}>
+            {pathType}
+          </span>
+        </div>
       </div>
 
       <div className="relative w-full overflow-hidden rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] py-2">
@@ -362,7 +373,7 @@ export const ResourcePipelineDiagram = React.memo<ResourcePipelineDiagramProps>(
           {renderStationNode(60, inputCpuActive, inputGpuActive, hasVideo, hasAudio, 'input')}
           {renderStationNode(180, decodeCpuActive, decodeGpuActive, hasVideo && !isRawInput && !isVideoCopy && !isDecodeGPU, hasAudio && !isAudioCopy, 'decode')}
           {renderStationNode(300, filterCpuActive, filterGpuActive, hasVideo && !isVideoCopy && hasCpuFilters, hasAudio && !isAudioCopy && hasAudioFilters, 'filter')}
-          {renderStationNode(420, encodeCpuActive, encodeGpuActive, hasVideo && !isRawOutput && !isVideoCopy && !isEncodeGPU, hasAudio && !isAudioCopy, 'encode')}
+          {renderStationNode(420, encodeCpuActive, encodeGpuActive, hasVideo && !isVideoCopy && !isEncodeGPU, hasAudio && !isAudioCopy, 'encode')}
           {renderStationNode(540, outputCpuActive, outputGpuActive, hasVideo, hasAudio, 'output')}
 
           {/* Display operation counts for CPU nodes */}

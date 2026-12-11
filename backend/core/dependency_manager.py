@@ -402,7 +402,7 @@ class DependencyManager:
                 output_config.pop("path_id", None)
                 output_config.pop("stream_action", None)
 
-        # Check input configs
+        # Check primary input configs + active ZMQ fallback_input configs
         inp_pid = extract_provider_id(input_config, is_output=False)
         if inp_pid:
             detected_provider_ids.add(inp_pid)
@@ -412,23 +412,38 @@ class DependencyManager:
                 if k_pid:
                     detected_provider_ids.add(k_pid)
 
-        # Check kiosk_config for target_desktop_service_id or desktop_service_id
+        # Check kiosk_config or active ZMQ fallback_input providers on the Service
         if consumer_type == 'service':
             from database.models import Service
             consumer_svc = db_session.get(Service, consumer_id)
-            if consumer_svc and getattr(consumer_svc, 'service_type', None) == 'kiosk_browser':
-                k_cfg = (consumer_svc.config or {}).get("kiosk_config", consumer_svc.config or {})
-                d_id = (
-                    k_cfg.get("target_desktop_service_id") or
-                    k_cfg.get("desktop_service_id") or
-                    (consumer_svc.config or {}).get("target_desktop_service_id") or
-                    (consumer_svc.config or {}).get("desktop_service_id")
-                )
-                if d_id:
-                    try:
-                        detected_provider_ids.add(int(d_id))
-                    except (ValueError, TypeError):
-                        pass
+            if consumer_svc:
+                svc_cfg = consumer_svc.config or {}
+                try:
+                    from core.zmq_fallback import is_zmq_fallback_enabled
+                except ImportError:
+                    from backend.core.zmq_fallback import is_zmq_fallback_enabled
+                if is_zmq_fallback_enabled(svc_cfg):
+                    fb_cfg = svc_cfg.get("fallback_input") or {}
+                    fb_pid = extract_provider_id(fb_cfg, is_output=False)
+                    if fb_pid:
+                        detected_provider_ids.add(fb_pid)
+                    for k in ["input1", "input2"]:
+                        k_pid = extract_provider_id(fb_cfg.get(k), is_output=False)
+                        if k_pid:
+                            detected_provider_ids.add(k_pid)
+                if getattr(consumer_svc, 'service_type', None) == 'kiosk_browser':
+                    k_cfg = (consumer_svc.config or {}).get("kiosk_config", consumer_svc.config or {})
+                    d_id = (
+                        k_cfg.get("target_desktop_service_id") or
+                        k_cfg.get("desktop_service_id") or
+                        (consumer_svc.config or {}).get("target_desktop_service_id") or
+                        (consumer_svc.config or {}).get("desktop_service_id")
+                    )
+                    if d_id:
+                        try:
+                            detected_provider_ids.add(int(d_id))
+                        except (ValueError, TypeError):
+                            pass
 
         # Never allow self-dependency
         if consumer_type == 'service':

@@ -4,8 +4,140 @@ export interface CodecRecipeEvalInput {
   outputType?: string;
   vcodec?: string;
   acodec?: string;
+  container?: string;
   hasVideo: boolean;
   hasAudio: boolean;
+}
+
+export interface FileContainerAudioPolicy {
+  allowedAudioCodecs: readonly string[];
+  defaultAudioCodec: string;
+  recommendedAudioLabel: string;
+}
+
+const FILE_CONTAINER_AUDIO_POLICIES: Record<string, FileContainerAudioPolicy> = {
+  mp3: {
+    allowedAudioCodecs: ['libmp3lame', 'copy'],
+    defaultAudioCodec: 'libmp3lame',
+    recommendedAudioLabel: 'MP3 (libmp3lame) / Copy',
+  },
+  ogg: {
+    allowedAudioCodecs: ['libopus', 'libvorbis', 'flac', 'copy'],
+    defaultAudioCodec: 'libopus',
+    recommendedAudioLabel: 'Opus (libopus) / Vorbis / FLAC / Copy',
+  },
+  flac: {
+    allowedAudioCodecs: ['flac', 'copy'],
+    defaultAudioCodec: 'flac',
+    recommendedAudioLabel: 'FLAC (Lossless) / Copy',
+  },
+  aac: {
+    allowedAudioCodecs: ['aac', 'libfdk_aac', 'copy'],
+    defaultAudioCodec: 'aac',
+    recommendedAudioLabel: 'AAC-LC (aac / libfdk_aac) / Copy',
+  },
+  mka: {
+    allowedAudioCodecs: ['aac', 'libfdk_aac', 'libmp3lame', 'libopus', 'libvorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'mp2', 'copy'],
+    defaultAudioCodec: 'libopus',
+    recommendedAudioLabel: 'Opus / AAC / MP3 / FLAC / PCM / Copy',
+  },
+  wav: {
+    allowedAudioCodecs: ['pcm_s16le', 'pcm_s24le', 'copy'],
+    defaultAudioCodec: 'pcm_s16le',
+    recommendedAudioLabel: 'PCM (16/24-bit) / Copy',
+  },
+  mp4_frag: {
+    allowedAudioCodecs: ['aac', 'libfdk_aac', 'libmp3lame', 'libopus', 'copy'],
+    defaultAudioCodec: 'aac',
+    recommendedAudioLabel: 'AAC-LC (aac / libfdk_aac) / MP3 / Opus / Copy',
+  },
+  mp4: {
+    allowedAudioCodecs: ['aac', 'libfdk_aac', 'libmp3lame', 'libopus', 'copy'],
+    defaultAudioCodec: 'aac',
+    recommendedAudioLabel: 'AAC-LC (aac / libfdk_aac) / MP3 / Opus / Copy',
+  },
+  mpegts: {
+    allowedAudioCodecs: ['aac', 'libfdk_aac', 'libmp3lame', 'mp2', 'libopus', 'copy'],
+    defaultAudioCodec: 'aac',
+    recommendedAudioLabel: 'AAC-LC / MP2 / MP3 / Copy',
+  },
+  ts: {
+    allowedAudioCodecs: ['aac', 'libfdk_aac', 'libmp3lame', 'mp2', 'libopus', 'copy'],
+    defaultAudioCodec: 'aac',
+    recommendedAudioLabel: 'AAC-LC / MP2 / MP3 / Copy',
+  },
+  mkv: {
+    allowedAudioCodecs: ['aac', 'libfdk_aac', 'libmp3lame', 'libopus', 'libvorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'mp2', 'copy'],
+    defaultAudioCodec: 'aac',
+    recommendedAudioLabel: 'AAC-LC / PCM / Opus / FLAC / Copy',
+  },
+  mov: {
+    allowedAudioCodecs: ['aac', 'libfdk_aac', 'libmp3lame', 'libopus', 'libvorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'mp2', 'copy'],
+    defaultAudioCodec: 'aac',
+    recommendedAudioLabel: 'AAC-LC / PCM / Opus / FLAC / Copy',
+  },
+};
+
+export function getFileContainerAudioPolicy(container?: string): FileContainerAudioPolicy | null {
+  const key = (container || '').trim().toLowerCase();
+  if (!key) return null;
+  return FILE_CONTAINER_AUDIO_POLICIES[key] || null;
+}
+
+/**
+ * Returns a compatible non-copy audio codec ID if the current audio codec is incompatible
+ * with the selected file recording container, or null when compatible (or already 'copy').
+ */
+export function resolveEffectiveFileContainer(
+  container: string | undefined | null,
+  hasVideo: boolean,
+  isTask: boolean
+): string {
+  const raw = (container || '').trim().toLowerCase();
+  if (!isTask) {
+    if (hasVideo) {
+      if (raw === '' || raw === 'mp4' || raw === 'mp4_frag' || raw === 'mov' || raw === 'fragmented_mp4') {
+        return 'mp4_frag';
+      }
+      if (raw === 'mkv' || raw === 'matroska') return 'mkv';
+      if (raw === 'mpegts' || raw === 'ts') return 'mpegts';
+      return 'mp4_frag';
+    }
+    if (raw === 'mp3' || raw === 'ogg' || raw === 'flac' || raw === 'aac' || raw === 'mka') {
+      return raw;
+    }
+    if (raw === 'mkv' || raw === 'matroska') return 'mka';
+    return 'mp3';
+  }
+  if (hasVideo) {
+    if (raw === 'mp4' || raw === 'mkv' || raw === 'mov' || raw === 'ts') return raw;
+    return 'mp4';
+  }
+  if (raw === 'mp3' || raw === 'ogg' || raw === 'flac' || raw === 'aac' || raw === 'mka' || raw === 'wav') {
+    return raw;
+  }
+  return 'mp3';
+}
+
+export function resolveCompatibleAudioCodecForFileContainer(
+  container?: string,
+  currentAcodec?: string,
+  availableAudioIds?: readonly string[]
+): string | null {
+  if (!currentAcodec || currentAcodec === 'copy') return null;
+  const policy = getFileContainerAudioPolicy(container);
+  if (!policy || policy.allowedAudioCodecs.includes(currentAcodec)) return null;
+
+  const candidates = [
+    policy.defaultAudioCodec,
+    ...policy.allowedAudioCodecs.filter((c) => c !== 'copy' && c !== policy.defaultAudioCodec),
+  ];
+
+  if (availableAudioIds && availableAudioIds.length > 0) {
+    const match = candidates.find((c) => availableAudioIds.includes(c));
+    if (match) return match;
+  }
+  return policy.defaultAudioCodec;
 }
 
 const H264_CODECS = new Set(['libx264', 'h264_vaapi', 'h264_qsv', 'h264_nvenc']);
@@ -25,6 +157,7 @@ export function evaluateCodecRecipeStatus({
   outputType,
   vcodec,
   acodec,
+  container,
   hasVideo,
   hasAudio,
 }: CodecRecipeEvalInput): CodecRecipeStatus {
@@ -119,6 +252,12 @@ export function evaluateCodecRecipeStatus({
     }
 
     case 'file': {
+      if (hasAudio && a && container) {
+        const policy = getFileContainerAudioPolicy(container);
+        if (policy && !policy.allowedAudioCodecs.includes(a)) {
+          return 'warning';
+        }
+      }
       if (hasVideo && Boolean(v) && RAW_VIDEO_CODECS.has(v)) return 'info';
       return 'ok';
     }

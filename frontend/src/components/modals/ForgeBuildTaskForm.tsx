@@ -2,8 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EngineLogo } from '../common/EngineLogo';
 import { SearchableSelect } from '../common/SearchableSelect';
+import { DateTime24hPicker } from '../common/DateTime24hPicker';
+import { CronPreviewHint } from '../common/CronPreviewHint';
 import type { BuildProfile } from '../BuildProfileCard';
 import { getDefaultCompileJobs, getNextNightlyDatetimeLocal } from '../../utils/forgeBuildHelpers';
+import { localDatetimeInputToUtcIso, utcIsoToLocalDatetimeInput } from '../../utils/dateTimeFormat';
 
 export interface ForgeBuildTaskFormProps {
   API: string;
@@ -61,13 +64,7 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
   );
   const [scheduleDatetime, setScheduleDatetime] = useState<string>(() => {
     if (initialConfig?.schedule_datetime) {
-      const d = new Date(initialConfig.schedule_datetime);
-      const yyyy = d.getFullYear();
-      const mm = String(d.getMonth() + 1).padStart(2, '0');
-      const dd = String(d.getDate()).padStart(2, '0');
-      const hh = String(d.getHours()).padStart(2, '0');
-      const mi = String(d.getMinutes()).padStart(2, '0');
-      return `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
+      return utcIsoToLocalDatetimeInput(initialConfig.schedule_datetime);
     }
     return getNextNightlyDatetimeLocal(3, 0);
   });
@@ -127,6 +124,17 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
       return;
     }
 
+    let normalizedScheduleIso: string | null = null;
+    if (scheduleType === 'one_shot') {
+      normalizedScheduleIso = localDatetimeInputToUtcIso(scheduleDatetime);
+      if (!normalizedScheduleIso) {
+        setValidationError(
+          t('tasks.invalidScheduleDateTime', 'Enter a valid target date (year 2024–2099) and 24-hour time.')
+        );
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     setValidationError(null);
 
@@ -150,10 +158,7 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
       ffmpeg_build_id: null,
       schedule_type: scheduleType,
       schedule_cron: scheduleType === 'recurring' ? scheduleCron.trim() : null,
-      schedule_datetime:
-        scheduleType === 'one_shot' && scheduleDatetime
-          ? new Date(scheduleDatetime).toISOString()
-          : null,
+      schedule_datetime: normalizedScheduleIso,
       duration_type: 'input_dependent',
       duration_seconds: null,
       duration_end_time: null,
@@ -431,8 +436,8 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="space-y-1">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div className="md:col-span-5 space-y-1">
             <label className="text-[11px] font-bold uppercase text-[var(--text-secondary)] tracking-wider">
               {t('tasks.triggerMechanism', 'Trigger Mechanism')}
             </label>
@@ -451,7 +456,7 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
           </div>
 
           {scheduleType === 'recurring' && (
-            <div className="space-y-1">
+            <div className="md:col-span-7 space-y-1">
               <label className="text-[11px] font-bold uppercase text-brand-lime tracking-wider">
                 {t('tasks.cronExpressionLabel', 'Cron Expression')} *
               </label>
@@ -463,23 +468,25 @@ export const ForgeBuildTaskForm: React.FC<ForgeBuildTaskFormProps> = ({
                 placeholder="0 3 * * *"
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-xs font-mono text-brand-lime focus:border-brand-lime outline-none"
               />
-              <span className="text-[10px] text-[var(--text-secondary)]">
-                0 3 * * * (03:00 AM daily)
+              <span className="text-[10px] text-[var(--text-secondary)] block">
+                {t('tasks.forgeBuild.cronHintUtc', 'Default: 0 3 * * * (03:00 server local time)')}
               </span>
+              <CronPreviewHint API={API} cronExpression={scheduleCron} />
             </div>
           )}
 
           {scheduleType === 'one_shot' && (
-            <div className="space-y-1">
-              <label className="text-[11px] font-bold uppercase text-brand-orange tracking-wider">
+            <div className="md:col-span-7 space-y-1">
+              <label className="text-[11px] font-bold uppercase text-brand-orange tracking-wider block">
                 {t('tasks.targetDateLabel', 'Target Date & Time')} *
               </label>
-              <input
-                type="datetime-local"
+              <DateTime24hPicker
                 required
+                accent="orange"
+                defaultHour={3}
+                defaultMinute={0}
                 value={scheduleDatetime}
-                onChange={(e) => setScheduleDatetime(e.target.value)}
-                className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] focus:border-brand-orange outline-none"
+                onChange={setScheduleDatetime}
               />
             </div>
           )}

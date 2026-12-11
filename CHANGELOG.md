@@ -5,6 +5,524 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-11
+
+Milestone release consolidating all platform features, reliability improvements, and database migrations (`v2.8.0` -> `v2.10.0`) developed since `v2.79.1`. Detailed minor and patch notes remain preserved below.
+
+### Release Highlights (since v2.79.1)
+- **Media Manager & Continuous Recording**: Dedicated Media Library view (`Media`), chunked CloudHub-safe uploads, HTTP `Range` preview, persistent thumbnails, continuous segmented recording (wallclock alignment + FIFO `max_segments`), and scheduled `system://media_cleanup` retention tasks.
+- **Seamless In-Process ZMQ Input Fallback & Signal Watchdog**: `libzmq`/`pyzmq`-backed `azmq` + `amix` / `zmq` + `streamselect` seamless hot-failover and recovery for continuous inputs, manual/auto preview input switching, signal health & flapping tracking, and Signal Watchdog CLI signature detection.
+- **Generic Forge Recipe & Flag Drift Detection**: Unified SSOT configure flags (`+Flags`), `recipe_revision` tracking, automated `system://forge_build` nightly rebuild alignment, live Forge tab polling, and `nvcc` 16.0 CUDA probe hardening.
+- **Dedicated Logs View, Event Audit & Local-Owner Daemon Log Viewer**: Top-level `Logs` view with 3-zone grouped sidebar, expanded zero-noise event audit (Watchdog/Signal/Fallback, task failures, Forge builds, local auth/daemon lifecycle), row-level CloudHub RBAC scoping, and strict local-owner-only raw Daemon Log inspection (`file` / in-memory ring buffer).
+- **Broadcast Video Standard & Diagnostics**: Node-wide `50Hz` (PAL) / `60Hz` (NTSC) standard with default DeckLink presets (`Hi50`/`Hi59`), `25`/`50` fps Virtual Desktop presets, Firefox Kiosk cache hygiene, and Dashboard host clock/timezone telemetry.
+- **Per-Service Email Mute & Timed Snooze**: Per-service SMTP alert silencing (`1h`, `4h`, `24h`, or indefinite) from service cards and preview modals without disabling Watchdogs, logs, or telemetry.
+- **Services Search/Filter & Optimistic Concurrency**: Instant Services engine/protocol/text filtering, `config_revision` (`HTTP 409 Conflict`) concurrency guard on concurrent edits, and hardened remote peer lease cleanup & NDI output/scan behavior.
+- **Public Documentation & Visual Refresh**: Updated `README.md`, `INSTALL.md`, and 7 refreshed/new screenshots in `docs/assets/`.
+
+## [2.100.4] - 2026-12-11
+
+### Changed
+- **Uniform Startup Config Sanitization (`main.py`)**:
+  - Removed the temporary `ndi` special case in `sanitize_database_processes()` so `last_started_config` always undergoes identical generic sanitization as active `config`.
+
+## [2.100.3] - 2026-12-11
+
+### Fixed
+- **False `PENDING REBOOT` Indicators After Update/Startup Sanitization (`main.py`)**:
+  - Updated `sanitize_database_processes()` so non-CLI-affecting config cleanup (e.g. stripping zombie `storage_id` / `hls_*` fields) is applied consistently to both live `config` and `last_started_config` snapshots, preventing false `PENDING REBOOT` alerts across running services after `update.sh` restarts while still preserving genuine restart flags for NDI processes that launched with zombie `storage_id`.
+
+## [2.100.2] - 2026-12-11
+
+### Fixed
+- **Forge Live Status Polling (`useBuilds.ts`)**:
+  - Triggered immediate `refreshBuilds()` and `refreshDiskInfo()` whenever opening the Forge tab (`activeView === 'tools'`), plus background polling (`10s` idle, `3s` while building) so scheduled `nightly-build` compilations immediately display their live `BUILDING` state and abort button without requiring a page reload.
+- **NDI Output Name Clobbered by Zombie `storage_id` (`ffmpeg_builder.py`, `main.py`, `DestinationPanel.tsx`)**:
+  - Restricted `storage_id` filesystem path resolution in `FFmpegBuilder._resolve_config_paths()` strictly to `file` and `hls` outputs so zombie `storage_id` metadata can never overwrite NDI output stream names (e.g. turning `"NIMES Archery stream1"` into `"/var/hls/"`).
+  - Stripped stale `storage_id` and `hls_*` keys from non-file/non-HLS outputs in `sanitize_output_config_data()` (healing existing DB rows on startup/save) and stopped setting HLS `storage_id` defaults when switching destination type away from `hls` in `DestinationPanel`.
+- **NDI Source Discovery Fallback & Wait Window (`main.py`, `InputSourcePanel.tsx`, `en/es/ca.json`)**:
+  - Passed `-wait_sources 3` to `libndi_newtek` NDI discovery scans and added automatic fallback to a ready NDI-capable FFmpeg build when the selected/default FFmpeg build lacks `libndi_newtek`, surfacing actionable localized warnings (`fallback_ndi_build` / `no_ndi_build`) instead of silently returning zero sources.
+
+## [2.100.1] - 2026-12-11
+
+### Changed
+- **Sidebar Visual Grouping & Compact Navigation (`Sidebar.tsx`)**:
+  - Separated the Sidebar into three distinct visual zones (Brand/Node Identity header, scrollable primary navigation, and CloudHub session/Exit footer) using `var(--glass-border)` dividers.
+  - Tightened vertical spacing (`gap-1.5`, `px-3 py-2.5`) across navigation buttons and unified active/hover styling with theme-safe CSS tokens across all 5 application themes.
+
+## [2.100.0] - 2026-12-11
+
+### Added
+- **Dedicated Logs & Activity View, Expanded Zero-Noise Event Audit & Local-Owner Daemon Log Viewer (`daemon_log_reader.py`, `audit_logger.py`, `authz.py`, `process_manager.py`, `task_manager.py`, `forge_executor.py`, `main.py`, `LogsView.tsx`, `ActivityAuditPanel.tsx`, `DaemonLogPanel.tsx`, `logHelpers.ts`)**:
+  - Promoted Operational & Event Audit from a Settings sub-tab into a dedicated top-level Sidebar navigation view (`Logs`), featuring CloudHub-inspired filter toolbars (Category, dynamic Action, Origin/Channel, Time Range presets, text search, auto-refresh, expandable semantic diff/details, and `audit.log` download for permitted roles).
+  - Expanded zero-noise state-transition instrumentation in `audit_logs`:
+    - Watchdog & Signal failover events (`SERVICE_CRASH`, `WATCHDOG_RESTART`, `WATCHDOG_EXHAUSTED`, `WATCHDOG_RECOVERY`, `SIGNAL_ALARM`, `SIGNAL_RECOVERY`, `FALLBACK_SWITCH`, `FALLBACK_RECOVERY`).
+    - Task execution failures (`TASK_FAILED`), Forge build lifecycle (`FORGE_BUILD_START`, `FORGE_BUILD_SUCCESS`, `FORGE_BUILD_FAILED`), local authentication events (`AUTH_LOGIN`, `AUTH_LOGIN_FAILED`, `AUTH_LOGOUT`), and local daemon lifecycle (`SYSTEM_STARTUP`, `LOGGING_FALLBACK`, `SYSTEM_RESTART_REQUESTED`), with `relay_to_cloudhub=False` on strictly local system/auth events.
+  - Enforced **row-level RBAC scoping** on `GET /api/audit-logs`: operators and scoped CloudHub users only see events targeting their permitted services, tasks, or domains (`media`, `forge`), never see `auth`/`system`/`settings` rows, have `ip_address` stripped, and have URL secrets redacted below `manage` privilege.
+  - Added strict **Local-Owner-Only Daemon Log Viewer** (`GET /api/system/daemon-logs`, `GET /api/system/daemon-logs/download`, `DaemonLogPanel.tsx`) guarded on `ctx.is_local_owner` (local sessions only — never accessible over CloudHub tunnels), reading either active log files on disk (2 MiB bounded tail) or an in-memory `DaemonRingLogHandler` ring buffer in `journalctl` mode.
+
+### Changed
+- Removed the redundant `Audit` tab from `SettingsView` and deleted `AuditLogCard.tsx`.
+
+## [2.99.0] - 2026-12-11
+
+### Added
+- **Per-Service Email Notification Mute & Timed Snooze (`notification_manager.py`, `process_manager.py`, `authz.py`, `main.py`, `notificationMuteHelpers.ts`, `ServiceNotificationMuteControl.tsx`)**:
+  - Added per-service email silencing supporting indefinite mute (`mode: "indefinite"`) and timed snooze presets (`1h`, `4h`, `24h` stored as UTC ISO-8601 `notification_mute_until`), persisted in `services.config` (no schema change) and hydrated automatically on server startup.
+  - Gated all per-service SMTP email hooks (`notify_service_crash`, `notify_service_recovery`, `notify_service_exhausted`, `notify_signal_alarm`, `notify_signal_recovery`) when muted without disabling process/signal Watchdogs, logs, UI telemetry, or metrics.
+  - Added `POST /processes/{process_id}/notification-mute` under `operate` RBAC authorization with audit logging (`SERVICE_NOTIFICATION_MUTE`), automatic `PENDING REBOOT` immunity, and preservation of mute state across service config updates.
+  - Added `ServiceNotificationMuteBadge` (`🔕 EMAIL MUTED` / `🔕 SNOOZE <remaining>`) and quick action popover `ServiceNotificationMuteButton` across all service cards and `FfmpegPreviewModal` header, with full `en`/`es`/`ca` i18n keys and unit test coverage.
+
+## [2.98.0] - 2026-12-11
+
+### Added
+- **Generic Forge Recipe-Drift Detection (`ffmpeg.py`, `forge_revisions.py`, `forge_executor.py`, `task_manager.py`, `main.py`, `forgeBuildHelpers.ts`)**:
+  - Consolidated FFmpeg core (`CORE_CONFIGURE_FLAGS`) and auto-enabled host dependency flags (`AUTO_CONFIGURE_FLAGS`, including `--enable-libzmq`) into a single source of truth shared between `FfmpegRecipe.compile()` and `build_needs_recompile()`.
+  - Added `parse_ffmpeg_configure_flags()` and `compute_ffmpeg_flag_drift()` so compiled FFmpeg builds missing newly required host-satisfied configure flags (such as `--enable-libzmq` after upgrading nodes via `update.sh`) are automatically flagged as `needs_recompile = true` with structured `configure_flags` diffs, without false-positive loops from uninstalled optional packages.
+  - Added `RECIPE_REVISION` tracking (`BaseRecipe`, `get_recipe_revision()`, `compute_recipe_revision_drift()`) into `compiled_snapshot` for all Forge engines.
+  - Added a 60s cached host dependency probe (`get_cached_installed_ffmpeg_deps()` / `invalidate_host_deps_cache()` on `/builds/check`) and wired forced refresh into scheduled `system://forge_build` (`all_pending` and `only_if_pending`) nightly tasks so fleet-wide automatic rebuilds pick up recipe/dependency drift.
+  - Updated frontend Forge diff labels (`configure_flags` -> `+Flags ...`, `recipe_revision` -> `Recipe r1 → r2`).
+
+## [2.97.1] - 2026-12-10
+
+### Fixed
+- **Remote Peer & Publisher Resource Lock Release on Edit/Restart (`resource_lock_manager.py`, `peer_manager.py`, `process_manager.py`, `main.py`, `DestinationPanel.tsx`, `InputSourcePanel.tsx`, `resourceLockHelpers.ts`)**:
+  - Tracked exact acquired `(peer_node_id, peer_service_id, resource_path)` leases inside `ProcessManager` (`active_remote_leases` + `last_started_config` fallback) and added `release_stale_locks()` so stopping after a DB edit, hitting Circuit Breaker/Watchdog retry exhaustion, or restarting with a different output/path immediately releases the old local lock and sends `RELEASE_LEASE` scoped to the exact prior `resource_path` (preserving sibling services sharing the same remote hub).
+  - Enforced per-path heartbeat TTL (`last_heartbeat_ts` + `purge_expired_peer_locks`) in `ResourceLockManager` and `PeerManager` so orphaned paths expire after 90s even while sibling paths on the same client node continue heartbeating the same hub, and excluded RTSP non-MediaMTX or consumer paths while covering MediaMTX RTSP publisher locks cleanly.
+  - Stripped zombie `peer_node_id` / `peer_service_id` fields across `DestinationPanel` (`dest-type` switches), `InputSourcePanel` (source type switches), `sanitize_output_config_data()`, `sanitize_process_config_data()`, and `PeerManager.extract_peer_lease_targets()` so reconfigured services never keep phantom heartbeats alive.
+  - Added cross-check against `localResourceLocks` in `resolveEffectiveResourceLock()` so `En uso (este proceso)` vs `En uso por <servicio>` accurately distinguishes services running on the same node when a remote peer reports `is_own_lease`.
+
+## [2.97.0] - 2026-12-10
+
+### Added
+- **Optimistic Concurrency Guard (`config_revision` / `HTTP 409 Conflict`) (`main.py`, `AuthenticatedDashboard.tsx`, `ScheduledTasks.tsx`, `en/es/ca.json`)**:
+  - Added deterministic `config_revision` hashes to service and task payloads and optional `expected_revision` checking on `PUT /processes/{id}` and `PUT /tasks/{id}` so concurrent edits reject stale saves with `HTTP 409 Conflict` instead of silently overwriting newer changes.
+
+### Fixed
+- **Gate `Save as New` Behind Creation Permission (`AuthenticatedDashboard.tsx`)**:
+  - Hides the `Save as New` button on the Service Edit modal (`ProcessConfigForm`) unless `canCreateService(permissions, serviceType)` permits creation (`admin`), preventing `manage`-only operators from hitting unexpected `403` errors.
+- **Federated Remote Peer Catalog Visibility for Operators (`authz.py`, `PeerStatusCard.tsx`, `DashboardView.tsx`)**:
+  - Allowed read-only `GET /api/peers/remote-nodes` access for operators with `dashboard` or any process `monitor` permission so federated remote MediaMTX/Icecast hubs appear cleanly in source/destination/dashboard selectors while keeping `inbound-keys`, mutations, and `sync` actions strictly gated under `settings`.
+
+## [2.96.0] - 2026-12-10
+
+### Added
+- **Broadcast Video Standard & DeckLink Default Preferences (`models.py`, `db.py` `v2.10.0`, `main.py`, `broadcastStandard.ts`, `SettingsView.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`)**:
+  - Added global `broadcast_standard` (`50hz` Europe/PAL/EBU or `60hz` Americas/NTSC/ATSC, default `50hz`) and `default_decklink_format` (`Hi50` / `Hi59` / `''`) persisted in `system_settings` and exposed via `/settings` and backup export/import.
+  - Added a dedicated Broadcast Video Standard card in *Settings -> General*; the Default DeckLink Format selector stays hidden when no DeckLink hardware is detected and pre-fills new DeckLink inputs and outputs (including output resolution/framerate) without modifying existing saved services.
+  - Reordered all DeckLink format dropdowns (`SettingsView`, `InputSourcePanel`, `DestinationPanel`) so formats matching the active broadcast standard appear first and `Default / Auto (SDK)` is placed strictly last.
+- **Dashboard Broadcast Standard & Host Time/Timezone Telemetry (`main.py`, `DashboardView.tsx`)**:
+  - Added `Broadcast Standard` (plus active DeckLink default when present) and `Host Time / TZ` (live clock, timezone abbreviation, UTC offset, and `Logs: UTC|Local` badge) rows to the Dashboard *System Info* card using real-time WebSocket telemetry (`server_time_local`, `server_time_iso`).
+- **Europe-Friendly Virtual Desktop & Generator Framerates (`DesktopConfigForm.tsx`, `InputSourcePanel.tsx`)**:
+  - Added `25 fps` and `50 fps` options to Virtual Desktop creation alongside `30` and `60`, defaulting new desktops, `lavfi_video` generators, and `x11grab` fallbacks to the active broadcast standard (`25 fps` for `50hz`, `30 fps` for `60hz`).
+- **Kiosk `/dev/shm` Cache Hygiene & Xvfb GPU Guidance (`process_manager.py`, `main.py`, `KioskConfigForm.tsx`)**:
+  - Added `browser.cache.disk.smart_size.enabled = false` and `media.cache_size = 51200` (50 MiB) to Firefox Kiosk `user.js` generation to cap `/dev/shm` disk/media cache growth.
+  - Added `cleanup_kiosk_caches()` so switching browser engines cleans up leftover `cr_<id>`/`ff_<id>` cache directories on launch, clearing cache cleans both engines, and deleting a `kiosk_browser` service removes its `/dev/shm/ffmpeg-gui-cache` directories.
+  - Updated Kiosk GPU acceleration selector copy and added an explanatory warning when `Force Enabled` is selected under headless `Xvfb` (where forcing GPU rasterization without EGL/Vulkan drivers activates Chromium SwiftShader CPU 3D rendering).
+
+## [2.95.0] - 2026-12-10
+
+### Added
+- **Reusable Search & Multi-Facet Filter Bar for Services & Tasks (`listFilters.ts`, `ResourceFilterBar.tsx`, `ServicesView.tsx`, `ScheduledTasks.tsx`)**:
+  - Added a shared theme-safe filter bar above Services and Scheduled Tasks with text search (name, alias, ID, host/port, device, sink, mount, cron), service/task subtype pills with live counts, dynamic FFmpeg input/output type dropdowns (including secondary inputs and synonymous protocol normalization), and schedule-mode filtering for Tasks.
+  - Filter selections persist per view in `sessionStorage` so navigating into edit modals preserves active filters, and zero-match filters show a clear reset state.
+
+### Fixed
+- **Watchdog Failover Reaction Cancel Confirmation (`WatchdogFormSection.tsx`, `en/es/ca.json`)**:
+  - Clicking **Cancel** on the confirmation prompt when switching away from `switch_to_fallback` now aborts the dropdown change completely instead of still switching `reaction_mode` and hiding the Fallback tab.
+- **Service Card Signal Watchdog Badges When Master Toggle Disabled (`FfmpegServiceCard.tsx`, `UnifiedServiceCard.tsx`, `ProcessConfigForm.tsx`)**:
+  - Gated card Watchdog sensor badges (`Silence`, `Black`, `Freeze`), backup reaction indicator, and `hasCpuFilters` VRAM pipeline hint on `signal_watchdog.enabled !== false` so disabling the master Signal Watchdog switch accurately clears stale active-sensor indicators from service cards.
+- **Browser Password-Manager Autofill on SRT & Icecast Credential Fields (`InputSourcePanel.tsx`, `DestinationPanel.tsx`)**:
+  - Added `autoComplete="off"` / `autoComplete="new-password"`, `data-lpignore="true"`, and `data-1p-ignore="true"` to manual direct SRT, MediaMTX external SRT, and Icecast password/passphrase inputs so browsers stop injecting saved GUI login credentials into unauthenticated stream endpoints.
+
+## [2.94.5] - 2026-12-09
+
+### Fixed
+- **PipeWire Runtime Environment & Matrix Link Reconciliation for ZMQ Fallback (`process_manager.py`, `pipewire_matrix_supervisor.py`)**:
+  - Extended `ProcessManager` (`_iter_pipewire_targets`) so FFmpeg services with a PipeWire sink configured inside active ZMQ `fallback_input` (e.g. primary ALSA + fallback `master_bus.monitor`) receive `PULSE_SERVER`, `PIPEWIRE_RUNTIME_DIR`, and `PULSE_RUNTIME_PATH` (including single-hub implicit resolution) and reconnect cleanly on PipeWire Hub cascading restarts.
+  - Updated `PipeWireMatrixSupervisor` (`_resolve_desired_links`, `reconcile`) to emit and reconcile `ffmpeg_service_{id}_fallback` `monitor_capture` links with isolated aliases and missing-node tracking so active fallback PipeWire inputs attach cleanly even alongside primary PipeWire inputs without colliding.
+
+## [2.94.4] - 2026-12-09
+
+### Fixed
+- **Frozen / Theme-Safe Disabled UI for Master Signal Watchdog Toggle (`WatchdogFormSection.tsx`, `ProcessConfigForm.tsx`, `en/es/ca.json`)**:
+  - Wrapped In-Band Signal Watchdog sensors, evaluation logic, and Fallback tab inputs in a disabled `<fieldset>` when the master toggle is turned off (`enabled === false`), visually graying out active child switches using `--track-bg` / `--text-secondary` tokens across all 5 themes while preserving their saved positions and values.
+  - Replaced misleading `"temporarily paused"` / `"in JSON"` phrasing with clear wording noting that settings remain saved and restarting the service is required for FFmpeg changes to apply.
+
+## [2.94.3] - 2026-12-09
+
+### Fixed
+- **Zero-Sensor Signal Watchdog + ZMQ Fallback Deactivation (`zmq_fallback.py`, `zmqFallback.ts`, `WatchdogFormSection.tsx`, `ProcessConfigForm.tsx`, `en/es/ca.json`)**:
+  - Updated `is_signal_watchdog_active()` and `isSignalWatchdogEnabled()` so Signal Watchdog requires at least one enabled sensor (`silence`, `black`, or `freeze`); disabling all sensors leaves any saved `fallback_input` inert and avoids false `"At least one compatible Signal Watchdog detector..."` save blockers.
+  - Added a confirmation prompt when disabling the last active signal sensor while `reaction_mode === 'switch_to_fallback'`, cleanly resetting `reaction_mode` to `alert_only`, clearing `fallback_input`, and hiding the `Fallback` tab upon confirmation.
+
+## [2.94.2] - 2026-12-09
+
+### Fixed
+- **Audio-Only & ALSA ZMQ `amix` Non-Monotonic DTS / Icecast Playback Drops (`ffmpeg_builder.py`, `test_zmq_fallback_builder.py`)**:
+  - Normalized primary ALSA / PipeWire and audio-only branches entering `amix` with `asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0` (eliminating wallclock UNIX-epoch timestamp mismatches against fallback `PTS=0` streams) while keeping A+V DeckLink primary branches untouched.
+  - Appended `asetpts=N/SR/TB` immediately after `amix` on audio-only ZMQ graphs so sample timestamps reaching `libmp3lame` / `libopus` / `aac` and Icecast2/SRT muxers remain strictly monotonic (`Queue input is backward in time` / `non monotonically increasing dts to muxer` resolved).
+  - Defaulted `lavfi_audio` `sine` sample rate to `48000` Hz when unspecified.
+
+### Changed
+- **Watchdog Reaction UI (`WatchdogFormSection.tsx`, `ProcessConfigForm.tsx`, `en/es/ca.json`)**:
+  - Removed the redundant secondary box and `Configure Fallback Input →` button beside the reaction dropdown; replaced with a clean informational banner below the selector when `switch_to_fallback` is active without a configured fallback source.
+
+## [2.94.1] - 2026-12-09
+
+### Fixed
+- **ZMQ Fallback Persistence on Service Create & Edit (`AuthenticatedDashboard.tsx`, `main.py`, `test_signal_watchdog_zmq.py`)**:
+  - Included `fallback_input` (alongside `watchdog_circuit_breaker`, `allow_auto_start_deps`, and `allow_auto_stop_deps`) in `AuthenticatedDashboard.tsx` `POST /processes` and `PUT /processes/{id}` payloads so configuring a fallback source is persisted and validated instead of failing with `A fallback input source must be configured when reaction mode is 'switch_to_fallback'`.
+  - Fixed `create_process` in `backend/main.py` referencing `db_proc` before ORM instantiation when checking `fallback_input`, supported explicitly clearing `fallback_input` when sent as `null` on `PUT /processes/{id}`, and exposed `fallback_input` in `_serialize_service`.
+
+## [2.94.0] - 2026-12-07
+
+### Added
+- **Seamless In-Process Input Fallback via ZMQ (`zmq_controller.py`, `zmq_fallback.py`, `ffmpeg_builder.py`, `ProcessManager`, `ProcessConfigForm.tsx`, `WatchdogFormSection.tsx`, `UnifiedServiceCard.tsx`, `FfmpegServiceCard.tsx`, `FfmpegPreviewModal.tsx`)**:
+  - Added `pyzmq` integration (`ZmqFilterController`) and IPC UNIX sockets (`ipc:///dev/shm/ffmpeg_gui_zmq_<id>.sock` or runtime socket dir fallback) to drive FFmpeg `zmq` / `azmq`, `streamselect@vsw`, and `volume@va0/va1` + `amix` filters live without restarting the encoding process or dropping downstream RTSP/SRT/HLS/DeckLink sessions.
+  - Added Forge compilation support and capability probing for `libzmq` (`--enable-libzmq`, `libzmq3-dev` in `install.sh`, `build_manager.py`, `ffmpeg.py`, `ForgeView.tsx`, and `/system/capabilities`).
+  - Added `fallback_input` configuration on services (`ProcessCreate`/`ProcessUpdate`, `Service.fallback_input`), `switch_to_fallback` Watchdog reaction mode with master pause toggle (`enabled: false` leaves fallback inert with zero FFmpeg overhead), hardware occupancy tracking (`physicalDeviceUsage`, `dependency_manager`, `decklink_manager`, `magewell_manager`, `media_manager`), and self-collision + silent-fallback-under-silence-sensor validation.
+  - Added live Continuity Switcher panel in `FfmpegPreviewModal` (`POST /processes/{id}/switch-input` and `/api/services/{id}/switch-input` with `operate` RBAC, audit logging, and `409 requires_confirmation` guard when manually returning to an alarming primary input) plus differentiated `FALLBACK (AUTO)` vs `FALLBACK (MANUAL)` card badges.
+
+### Changed
+- **Filtergraph & Pipeline Alignment (`filter_graph.py`, `ffmpeg_builder.py`, `ResourcePipelineDiagram.tsx`)**:
+  - Normalized fallback inputs to match resolved primary/output/filter geometry and framerate without `-re`, keeping DeckLink interlaced `uyvy422`/field filters isolated to `[vout_main]` after preview `split`, and omitting video streams for audio-only `azmq` pipelines.
+  - Updated `ResourcePipelineDiagram` with `hasZmqFallback` CPU filter path detection and `2 inputs · ZMQ Switch` badge, plus complete `en/es/ca` translations.
+
+## [2.93.1] - 2026-12-04
+
+### Fixed
+- **DeckLink Output SDI Mode Negotiation (`ffmpeg_builder.py`, `test_command_generator.py`)**:
+  - Removed non-existent muxer option `-format_code` from DeckLink output generation (FFmpeg `decklink_enc` ignores `-format_code` and selects SDI mode from outgoing video dimensions, framerate, pixel format, and stream field order).
+  - Added `DECKLINK_OUTPUT_FORMAT_SPECS` and `_resolve_decklink_output_spec()` (with case-sensitive FourCC lookup for `Hp50` vs `hp50`, etc.) to derive exact `scale`, `fps`, `-s:v`, `-r:v`, and `-fps_mode cfr` even when only `format_code` is configured.
+  - Appended `setfield=tff,fieldorder=tff` / `setfield=bff,fieldorder=bff` / `setfield=prog` at the end of `-vf` after pixel-format conversion (`uyvy422` or `yuv422p10le` for `v210`), and placed `-field_order` before `-c:v` so interlaced modes like `Hi50`, `Hi59`, `Hi60`, `pal`, and `ntsc` negotiate faithfully in hardware.
+
+## [2.93.0] - 2026-12-04
+
+### Added
+- **CloudHub Operator Identity Badge in Sidebar (`Sidebar.tsx`)**:
+  - Displays the active CloudHub operator identity badge directly above the Disconnect button during CloudHub-authenticated sessions (`isCloudHubSession || permissions.channel === 'cloudhub'`). Direct local GUI logins do not render this badge.
+  - Parses `<actor> (as <target>)` impersonation assertions to highlight the effective impersonated user and display a subtle `via <actor>` indicator with theme-safe dashed amber styling.
+
+## [2.92.1] - 2026-12-04
+
+### Fixed
+- **Low-RAM VPS Frontend Build OOM in `update.sh` & `install.sh` (`frontend/package.json`, `update.sh`, `install.sh`)**:
+  - Added `"build:prod": "vite build"` to `frontend/package.json` while keeping `"build": "tsc -b && vite build"` for development and CI typechecking, avoiding running full TypeScript compiler `noEmit` type-checking during runtime deployment updates (~529 MB peak RSS / ~4.7s instead of ~800 MB / ~60s).
+  - Configured `NODE_OPTIONS` with `--max-old-space-size=1536` (when unset) in `update.sh` and `install.sh` and automatically selected `npm run build:prod` when available.
+
+## [2.92.0] - 2026-12-03
+
+### Improved
+- **Human-Friendly Service & Task Card I/O Summaries (`formatters.ts`, `useIoDisplayContext.ts`, `UnifiedServiceCard.tsx`, `FfmpegServiceCard.tsx`, `ScheduledTasks.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `backend/main.py`)**:
+  - **NDI**: Read `input.name` and `output.path` / `output.name` accurately instead of displaying `NDI(default)`.
+  - **DeckLink Multi-Card Symmetry**: Applied `DeckLink Duo (1) [Card #1]` / `[Card #2]` labels symmetrically on both Card #1 and Card #2 via shared `useIoDisplayContext()` hardware catalog resolution and updated `GET /decklink/devices` fallback disambiguation.
+  - **ALSA & V4L2**: Resolved human sound-card and subdevice names (including normalized `hw:Loopback,1,0` aliases) across Service/Task cards and persisted `device_label` in ALSA/V4L2 selectors.
+  - **SRT, Network & Virtual Protocols**: Displayed SRT mode (`listen :PORT` vs `caller HOST:PORT`) and MediaMTX `path_id` / safe `streamid` resource without exposing credentials (`passphrase`, `u=`, `p=`), plus richer `UDP`/`RTP` listener, `RTP_MPEGTS`, `RTSP`, `RTMP`, `WHIP`, `HLS`, `Desktop`, `PipeWire` hub, and `Lavfi` summaries with hover tooltips.
+
+## [2.91.0] - 2026-12-03
+
+### Added
+- **ALSA Hardware Collision Assistance & Kernel Occupancy Telemetry (`alsa_v4l2_helper.py`, `physicalDeviceUsage.ts`, `PhysicalDeviceUsageBanner.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `en/es/ca.json`)**:
+  - Extended `/alsa/devices-hierarchical` and `/alsa/playback-devices-hierarchical` with `card_alsa_id`, `card_index`, and real-time kernel lock state (`busy`, `owner_pid`, `owner_comm`) parsed from `/proc/asound/cardX/pcmY{c,p}/subZ/status`.
+  - Extended `physicalDeviceUsage` to normalize ALSA `hw:`/`plughw:` device strings (including textual card aliases such as `hw:Loopback,1,0` ↔ `hw:3,1,0`), keep capture and playback directions independent, track Desktop `alsa_loopback` output assignments, and distinguish external host locks (`external_busy`).
+  - Updated ALSA Input and Destination selectors to display card-level availability summaries (`X/Y available`), subdevice status badges (`🟢 / 🔴 / 🟡`), automatic selection of the first available subdevice when switching cards, and non-blocking collision banners explaining exclusive ALSA access vs PipeWire Audio Hub.
+
+## [2.90.1] - 2026-12-03
+
+### Fixed
+- **Missing DeckLink Support Warning for System / Non-DeckLink FFmpeg Builds (`ProcessConfigForm.tsx`, `PhysicalDeviceUsageBanner.tsx`, `physicalDeviceUsage.ts`, `en/es/ca.json`)**:
+  - Updated `evaluateDecklinkSdkCompatibility()` and DeckLink Source/Destination banners to show a clear non-blocking warning whenever the selected FFmpeg build (such as the host system binary) lacks `--enable-decklink` compile-time support, even when no DeckLink device list is returned.
+- **Active Transcode Pipeline CPU Encode Node & CPU Filter Routing (`ResourcePipelineDiagram.tsx`)**:
+  - Fixed `ResourcePipelineDiagram` so DeckLink video outputs (`wrapped_avframe`/`rawvideo`) visibly route through the CPU `ENCODE` station (`[ 1 | 1 ]` with PCM audio) instead of skipping directly from `FILTER` to `OUTPUT`, and honored `hasCpuFilters` (CPU Signal Watchdog / overlay filters).
+
+## [2.90.0] - 2026-12-03
+
+### Added
+- **Generic DeckLink SDK vs Host Driver Compatibility Warning (`main.py`, `ProcessConfigForm.tsx`, `PhysicalDeviceUsageBanner.tsx`, `physicalDeviceUsage.ts`, `en/es/ca.json`)**:
+  - Exposed `decklink.driver_version` (`desktopvideo`) in `GET /system/capabilities` and added `evaluateDecklinkSdkCompatibility()` comparing the selected FFmpeg build's compile-time `sdk_paths.decklink` major version against the host Desktop Video driver major version.
+  - Displays a non-blocking amber warning banner in DeckLink Source and Destination selectors whenever major versions diverge.
+
+### Fixed
+- **Live Preview Log Console Reset on Start & 100-Line Freeze (`process_manager.py`, `websocket_subscription_hub.py`, `FfmpegPreviewModal.tsx`, `useProcesses.ts`)**:
+  - Added monotonic run generation counters (`log_generations`, `sidecar_log_generations`) and per-line sequence numbers (`log_seqs`, `sidecar_log_seqs`) across `ProcessManager` and `WebSocketSubscriptionHub` (`maxlen=200`).
+  - Starting or restarting a service now reliably emits `reset: true` over WebSocket so the virtual console clears stale logs from previous runs, and delta streaming advances by sequence number so live logs never stall when the deque reaches capacity.
+  - Updated `FfmpegPreviewModal` to honor empty `reset: true` snapshots via `hasWsLogs` rather than falling back to stale `externalLogs`, and capped client log state at 500 lines.
+
+## [2.89.0] - 2026-12-03
+
+### Added
+- **Multi-Card Identical DeckLink Disambiguation (`decklink_manager.py`, `main.py`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `physicalDeviceUsage.ts`)**:
+  - Updated `GET /decklink/devices` to parse `BMDDeckLinkDeviceHandle` identifiers (`81:xxxxxxxx:00000000`) from `ffmpeg -sources/-sinks decklink` when multiple cards share identical display names (e.g. dual DeckLink Duo 2 setups), preserving all channels and per-card duplex/capability metadata while keeping single-card setups on classic display names.
+  - Added human-friendly card numbering (`Card #1` / `Tarjeta #1`, `DeckLink Duo 2 #1` / `DeckLink Duo 2 #2`, and `device_label` persistence in service cards) so raw hardware handles stay hidden under the hood while legacy single-card configs resolve cleanly to Card #1 with an optional 1-click pin prompt.
+
+### Fixed
+- **Hardware → DeckLink Service Matching & Per-Card Conflict Isolation (`decklink_manager.py`)**:
+  - Replaced substring-based `active_processes` and `configure_device()` matching with `resolve_device_for_spec()` so running services on Card #1 are no longer mirrored onto Card #2 and reconfiguring Card #2 is not blocked by Card #1 streams.
+- **Dashboard Multi-Card Grouping & Firmware Card Index (`hardware_health.py`, `main.py`, `DecklinkSettingsCard.tsx`)**:
+  - Grouped `/system/capabilities` DeckLink card counts and `HardwareHealthManager._probe_av_hardware()` telemetry badges by physical `card_group_id` with `#1`/`#2` human labels instead of collapsing cards by model name or emitting duplicated sub-device badges.
+  - Fixed `DecklinkSettingsCard` firmware update action to pass the physical card index instead of the logical sub-device index.
+- **Magewell Exact Device Matching (`magewell_manager.py`)**:
+  - Replaced substring device path checks in `MagewellManager._find_active_services()` with exact trimmed equality so `/dev/video1` never matches `/dev/video10` or empty device fields.
+
+## [2.88.2] - 2026-12-03
+
+### Fixed
+- **Pending Reboot Detection on Signal Watchdog Filter Edits (`models.py`)**:
+  - Updated `Service.pending_change_mode` for `ffmpeg_stream` services via `_signal_watchdog_cli_signature` so enabling, disabling, or modifying FFmpeg-CLI-injected Signal Watchdog detectors (`silence`, `black`, `freeze` and their thresholds/durations) flags `PENDING REBOOT` while keeping live Python evaluator settings (`condition_logic`, `recovery_delay`, `reaction_mode`, `backup_service_id`) restart-free.
+- **Blackdetect UI Key Resolution (`filter_graph.py`)**:
+  - Updated `FilterGraphBuilder.build_video_filters` to honor frontend `black_picture_ratio` and `black_threshold` keys (falling back to `black_pic_th` / `black_pix_th`) so UI threshold changes take effect in FFmpeg's `blackdetect` filter.
+
+## [2.88.1] - 2026-12-02
+
+### Fixed
+- **Dashboard 4-Counter Labels (`ServicesDashboardCard.tsx`, `en/es/ca.json`)**:
+  - Replaced multi-word counter titles (`Active Services`, `Servicios Activos`, `Serveis Inactius`, etc.) with compact single-word counter labels (`Active` / `Running` / `Flapping` / `Inactive`, and localized equivalents `Activos` / `En curso` / `Flapping` / `Inactivos`) plus full descriptive hover tooltips so counter headers never truncate inside the 4-column grid.
+- **Unblocked Boot Schedule Reconciliation (`schedule_reconciler.py`, `main.py`)**:
+  - Moved `run_boot_schedule_reconciliation()` out of the tail of `auto_start_services()` into its own startup task (`startup_grace_delay + 2`s) so `reconcile_on_boot` is no longer blocked behind cumulative `startup_delay` tiers of slow `auto_start` services (e.g., 120s Order #2 streams).
+  - Added per-boot completion markers (`mark_boot_reconciled`, `is_boot_reconciled`, `clear_boot_reconciled_marker`) so Warm Reloads (`./update.sh`) skip reconciliation only when boot catch-up has already completed during the current boot, while clearing the marker on clean shutdown.
+
+## [2.88.0] - 2026-12-02
+
+### Added
+- **Watchdog Sensor Counters, Flapping Indicator & Signal Self-Restart Backoff (`watchdog_telemetry.py`, `process_manager.py`, `authz.py`, `main.py`)**:
+  - Added `WatchdogTelemetryTracker` in `backend/core/watchdog_telemetry.py` tracking session trip counters per sensor (`process`, `silence`, `black`, `freeze`) that survive automatic restarts (`is_restart=True`) and clear on manual Start/Stop or explicit reset (`POST /processes/{id}/watchdog-reset` / `POST /api/services/{id}/watchdog-reset`, authorized under `_SERVICE_ACTION_OPERATE_RE`).
+  - Added 10-minute sliding-window flapping detection (`FLAPPING_THRESHOLD = 3`) across process crashes and `signal_watchdog -> restart_self` restarts, plus progressive signal self-restart cooldown (`15s -> 30s -> 60s -> 120s`, reset after 180s healthy uptime) to stop sub-minute mute/black restart loops.
+  - Added `get_signal_watchdog_state_json()` and propagated `signal_watchdog_state` + `watchdog_telemetry` across WebSocket `telemetry_broadcast_loop`, `GET /processes`, `GET /api/services`, and `_serialize_service`.
+- **Compact Card Telemetry, 4-Counter Dashboard & Preview Modal Diagnostics (`UnifiedServiceCard.tsx`, `FfmpegServiceCard.tsx`, `ServicesDashboardCard.tsx`, `FfmpegPreviewModal.tsx`, `en/es/ca.json`)**:
+  - Added inline trip counters per active sensor inside the service card `WATCHDOG` badge (turning amber when trips > 0), amber status dot when running while flapping, and a compact `FLAPPING` badge.
+  - Upgraded `ServicesDashboardCard.tsx` to a 4-counter layout (`Active`, `Running`, `Flapping`, `Inactive`) with an amber `Flapping` counter digit.
+  - Added a dedicated Watchdog & Flapping Diagnostics panel inside `FfmpegPreviewModal.tsx` with per-sensor counters, last trigger sensor/reaction/timestamp, restart backoff countdown, and an operator `Reset Counters` button.
+
+## [2.87.0] - 2026-12-02
+
+### Added
+- **Boot Schedule Reconciliation for Service Orchestrator (`cron_helper.py`, `schedule_reconciler.py`, `process_manager.py`, `main.py`, `ServiceRestartTaskForm.tsx`, `ScheduledTasks.tsx`)**:
+  - Added `CronHelper.get_prev_run()` (TZ/DST-aware inclusive backward cron evaluation) and the `backend/core/schedule_reconciler.py` engine with `evaluate_boot_schedule_window()`, `preview_schedule_window()`, and `reconcile_boot_schedules()`.
+  - Added optional `reconcile_on_boot` toggle on recurring `system://service_restart` (`action: "start"`) tasks so stopped services whose active Start cron occurred more recently than any paired Stop cron automatically start on cold boot (e.g. after power loss or OS reboot mid-window) while remaining stopped outside window or on weekends.
+  - Added `last_manual_stop_at` tracking on explicit user/API stop endpoints (`stop_origin="manual"` in `ProcessManager.stop_process()`, cleared automatically on next `start_process()`, and omitted on system `stop_all_processes()`) so boot reconciliation respects manual operator stops within the current window until the next scheduled start cycle.
+  - Added volatile warm-reload marker helpers (`write_warm_reload_marker` / `consume_warm_reload_marker` in `shutdown_event` & `startup_event`) so `./update.sh` (`SIGHUP` Warm Reload) bypasses boot catch-up reconciliation cleanly.
+  - Added `POST /tasks/service-orchestrator/window-preview` and live Start/Stop window pairing status + unpaired-service warning inside `ServiceRestartTaskForm.tsx`, plus badge/detail rows in `ScheduledTasks.tsx` and full `en`/`es`/`ca` translations.
+
+## [2.86.0] - 2026-12-02
+
+### Added
+- **DeckLink Duo 2 / Quad 2 Profile Switching & BNC Connector Mapping (`decklink-ctl v1.1.0`, `decklink_manager.py`, `DecklinkSettingsCard.tsx`, `main.py`)**:
+  - Upgraded `decklink-ctl` to `v1.1.0` (`backend/forge/sources/decklink-ctl/main.cpp` & `DecklinkToolsRecipe.VERSION = "1.1.0"`) with `IDeckLinkProfileManager` pair-profile switching (`1dfd`, `2dhd`, `2dfd`, `4dhd`, `1dhd`), `ProfileActivated` synchronization, `WriteConfigurationToPreferences()` persistence, `BMDDeckLinkDeviceGroupID` / `BMDDeckLinkVideoIOSupport` reporting, and real `HRESULT` error propagation.
+  - Updated `DecklinkManager.enrich_device_metadata()` and `/decklink/devices` (`device_details`) to compute shared `card_group_id` (grouping Duo 2's 4 sub-devices into one physical card instead of 4 separate entries), `profile_code`, `is_inactive`, `supports_capture`/`supports_playback`, and SDI connector mappings (`SDI 1 + 3 (RX + TX)`, `Unmapped (paired with Ch #1)`, etc.).
+  - Updated `DecklinkSettingsCard.tsx` with physical card grouping, inactive channel indicators/hints, SDI connector mapping telemetry, real `IDeckLinkProfileManager` profile selection, and Forge rebuild guidance when running legacy `decklink-ctl <= v1.0.2`.
+- **Direction & Duplex-Aware DeckLink Selectors (`physicalDeviceUsage.ts`, `PhysicalDeviceUsageBanner.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`)**:
+  - Annotated DeckLink input/output dropdowns with SDI connector mapping and blocked/inactive indicators (`⛔ Inactive`, `⛔ Unsupported direction`), surfaced actionable non-blocking warning banners when an inactive sub-device or capture/playout mismatch is selected, and suppressed false half-duplex conflict warnings on sub-devices running in Full Duplex mode.
+
+### Fixed
+- **DeckLink Active Process Conflict Check & Config Error Bubbling (`decklink_manager.py`)**:
+  - Fixed `configure_device()` calling missing `process_manager.get_active_processes()` by also inspecting running `Service` database rows for active DeckLink bindings, supporting `--profile` and `--video-input-connection`/`--video-output-connection` CLI flags, and surfacing non-zero `decklink-ctl` JSON errors cleanly.
+
+## [2.85.6] - 2026-12-02
+
+### Added
+- **Persistent Sidebar Node Identity (`Sidebar.tsx`, `AuthenticatedDashboard.tsx`)**:
+  - Displayed the active node identifiers (`lcd_alias` and optional `node_name` subtitle, with tooltip on hover and compact collapsed view) permanently beneath the brand logo in `Sidebar.tsx` so operators working across multiple browser tabs always see which host they are managing.
+- **Physical Video I/O Usage Advisories (`physicalDeviceUsage.ts`, `usePhysicalDeviceBindings.ts`, `PhysicalDeviceUsageBanner.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `ProcessConfigForm.tsx`)**:
+  - Added non-blocking status indicators (`🟢 Available`, `🔴 In use`, `🟠 Active opposite direction`, `🟡 Assigned (stopped)`) in DeckLink (input & output) and V4L2 (`/dev/video*`) device selectors plus contextual warning banners listing the conflicting active/stopped services or scheduled tasks without preventing configuration edits or saves.
+
+### Changed
+- **Non-Destructive LCD Auto-Disable on Hardware Removal (`main.py`, `SettingsView.tsx`)**:
+  - Updated startup reconciliation (`_reconcile_lcd_on_startup`) to automatically set `lcd_enabled = False` while preserving port, alias, model, brightness, dimming, and LED profiles whenever an enabled host boots without any Crystalfontz USB/serial device attached.
+  - Updated `SettingsView.tsx` so the Settings -> LCD tab hides when no LCD hardware is detected/connected and reappears automatically if hardware is reattached.
+- **ALSA Diagnostics Cleanup (`alsa_manager.py`, `AlsaAudioSettingsCard.tsx`, `DashboardView.tsx`, `README.md`, `INSTALL.md`, `en/es/ca` locales)**:
+  - Removed the prescriptive Intel VT-d / `intel_iommu=pt iommu=pt` GRUB recommendation and badge from `AlsaManager.get_alsa_advisor_diagnostics()`, Dashboard, Settings, and documentation to avoid forcing DMAR behavior changes that can break legacy PCIe cards (e.g., Intensity Pro), keeping deterministic ALSA slot persistence and hardware-drift diagnostics intact.
+
+## [2.85.5] - 2026-12-02
+
+### Fixed
+- **Live Crystalfontz LCD Connection Reporting (`cfa635.py`, `manager.py`, `main.py`, `cloud_tunnel_client.py`)**:
+  - Fixed `LCDManager.start()` leaving `_running = True` when `driver.connect()` fails (e.g., when a disk image is moved to a server without `/dev/ttyACM0`), added `LCDManager.is_connected` checking an open serial handle, cleared `Cfa635Driver.ser` on disconnect, and handled hot-unplug serial exceptions in `_read_loop()`.
+  - Updated WebSocket telemetry, `/api/status`, `/api/lcd/locator`, `/settings/lcd/probe`, `/system/capabilities`, and `CloudTunnelClient` heartbeats to report live LCD hardware connectivity instead of trusting `lcd_manager._running` or `settings.lcd_enabled`.
+- **ALSA Slots Hardware-Drift Detection (`alsa_manager.py`, `AlsaAudioSettingsCard.tsx`, `DashboardView.tsx`, `en/es/ca` locales)**:
+  - Updated `AlsaManager.get_alsa_slots_status()` and `get_alsa_advisor_diagnostics()` to cross-check `options snd slots=...` in `/etc/modprobe.d/` against currently detected sound card kernel modules (normalized for `-`/`_`), surfacing `slots_mismatch`, `missing_modules`, and `stale_modules` when hardware is added or removed (such as an AudioScience card after disk migration).
+  - Updated Dashboard ALSA status badges, the Settings ALSA Kernel Advisor banner, and `en`/`es`/`ca` translations to surface hardware drift alongside the updated `/etc/modprobe.d/alsa-base.conf` snippet.
+
+## [2.85.4] - 2026-12-02
+
+### Fixed
+- **DST-Safe Server Local Timezone Cron Evaluation & Live Preview (`cron_helper.py`, `scheduler.py`, `main.py`, `authz.py`, `CronPreviewHint.tsx`, `dateTimeFormat.ts`, `ScheduledTasks.tsx`)**:
+  - Updated `CronHelper.get_next_run()` to evaluate cron expressions in the host's IANA timezone (`zoneinfo.ZoneInfo` via `TZ` / `/etc/timezone` / `/etc/localtime`) before normalizing `next_run` to naive UTC for SQLite/Scheduler, making recurring schedules immune to DST transitions (`CET ↔ CEST`) and matching local wallclock hours (`0 8 * * 1-5` runs at `08:00` local time year-round).
+  - Updated `Scheduler.start()` startup recalibration to re-evaluate all active recurring tasks (migrating legacy UTC-computed `next_run` timestamps cleanly without spurious boot firing).
+  - Added `GET /tasks/cron-preview` and `system_data.server_timezone`, created `CronPreviewHint.tsx` across all recurring task forms (`SchedulingFormSection`, `ServiceRestartTaskForm`, `ForgeBuildTaskForm`, `MediaCleanupTaskForm`), added explicit timezone abbreviations (`includeTz`) on scheduled task cards, and updated `en`/`es`/`ca` cron hint labels.
+
+## [2.85.3] - 2026-12-02
+
+### Fixed
+- **Live Scheduled Task Card Synchronization on Completion (`ScheduledTasks.tsx`, `taskOrchestratorHelpers.ts`)**:
+  - Resolved stale `"running"` badge/telemetry freeze on task cards after a task finishes: `resolveCardExecutionState()` now treats live WebSocket `taskExecutions` as the authoritative source of truth once telemetry is connected, instead of falling back to an outdated `task.last_execution.status === 'running'`.
+  - Added reactive WebSocket delta reconciliation (`getActiveExecutionSignature` / `hasStaleRunningTaskSnapshot`) to silently refresh `GET /tasks` and open task execution history whenever active executions start or finish (zero HTTP polling), applied uniformly across Active, Paused, and Live Logger views.
+
+## [2.85.2] - 2026-12-02
+
+### Fixed
+- **Reattached Service Stop Cleanup & Orchestrator Active Check (`process_manager.py`, `task_manager.py`)**:
+  - Moved `self.processes.pop(process_id, None)` outside the `if proc:` branch inside `ProcessManager.stop_process()` so stopping a process reattached after a daemon restart (whose `self.processes[id]` placeholder is `None`) no longer leaves stale `{id: None}` entries behind.
+  - Hardened `TaskManager._execute_service_restart()` active-state evaluation to require a live process handle (`returncode is None`) or active `reattached_pids` entry rather than raw key presence in `self.processes`, preventing subsequent `start` orchestrator runs from falsely skipping stopped services as `"already stopped (skipped)"`.
+
+## [2.85.1] - 2026-12-01
+
+### Fixed
+- **Media Cleanup Task Card UI Consistency (`ScheduledTasks.tsx`)**:
+  - Removed the inconsistent trash icon next to the title on `system://media_cleanup` task cards so card headers stay visually aligned with Service Orchestrator and System tasks.
+  - Hid the "Copy as Service" (`clone-as-service`) button on `system://media_cleanup` task cards in both Active and Paused task lists.
+
+## [2.85.0] - 2026-12-01
+
+### Added
+- **Scheduled Media Retention & Cleanup (`system://media_cleanup`) (`media_manager.py`, `task_manager.py`, `main.py`, `MediaCleanupTaskForm.tsx`, `TaskTypePickerModal.tsx`)**:
+  - Added `system://media_cleanup` system task supporting retention by max age (`max_age_hours`), FIFO disk usage quota (`max_usage_percent` via `shutil.disk_usage`), optional subfolder recursion (`include_subfolders`), optional pruning of orphaned/`missing` catalog records (`purge_missing_records`), `origin_filter` (`ffmpeg_output_only` vs `all`), and `dry_run` simulation mode.
+  - Enforced inviolable safeguards skipping `recording`/`ingesting` assets and any asset referenced by active or stopped Services/Tasks (`find_asset_references`), plus full RBAC (`is_owner` or CloudHub `media:admin` strictly confined to `_cloudhub/` via `scope_cloudhub_only`).
+  - Added `MediaCleanupTaskForm.tsx`, 4th category card in `TaskTypePickerModal.tsx`, card/details/log integration in `ScheduledTasks.tsx`, symmetric `en`/`es`/`ca` translations, and backend/frontend unit tests (`test_media_cleanup_task.py`, `taskOrchestratorHelpers.test.ts`).
+
+### Changed
+- **Service Orchestrator Evolution (`start` / `stop` / `restart`) (`task_manager.py`, `main.py`, `ServiceRestartTaskForm.tsx`, `ScheduledTasks.tsx`)**:
+  - Evolved `system://service_restart` backward-compatibly with `input_config.action` (`'start' | 'stop' | 'restart'`, defaulting to `'restart'`), enabling scheduled startup and graceful shutdown without Watchdog resurrection, idempotent skipping of already active/stopped services, staggered delays, and `SERVICE_START` / `SERVICE_STOP` / `SERVICE_RESTART` audit events.
+  - Updated `TaskTypePickerModal.tsx`, `ServiceRestartTaskForm.tsx`, and `ScheduledTasks.tsx` with a 3-way action selector, focused target options, action-colored card badges, and `en`/`es`/`ca` i18n keys.
+- **Public Documentation (`README.md`)**:
+  - Updated Scheduler and Storage/Media sections covering Media Manager, wallclock-aligned continuous recording, `system://media_cleanup`, and Service Orchestrator actions.
+
+## [2.84.0] - 2026-12-01
+
+### Added
+- **Optional Wallclock-Aligned Segmented Recording (`media_recording.py`, `media_manager.py`, `ffmpeg_builder.py`, `DestinationPanel.tsx`, `ProcessConfigForm.tsx`, `mediaHelpers.ts`)**:
+  - Added `align_to_clock` option to 24/7 segmented `file` services: enables FFmpeg `-segment_atclocktime 1`, calculates clock-aligned initial `-force_key_frames expr:gte(t,<rem>+n_forced*<seg_dur>)` offsets when re-encoding video (`compute_wallclock_keyframe_expr`), and appends `_%Z` timezone suffix (`build_service_segment_pattern`) to prevent DST overlap collisions.
+  - Enforced strict 1-hour divisor validation (`60s–3600s` with `3600 % seg_dur == 0`) both in the React form (`ProcessConfigForm.validateConfig`, `DestinationPanel`) and in backend CRUD validation (`validate_and_sync_media_io_config`, HTTP `400`), preventing invalid configurations from ever being saved.
+  - Added `10m` (`600s`) preset alongside `5m`/`15m`/`30m`/`60m`, live clock-cut boundary preview (`00:00, 00:30, 01:00…`), and `en`/`es`/`ca` i18n keys.
+
+## [2.83.2] - 2026-12-01
+
+### Changed
+- **Standardized SSH Diagnostics CLIs in `bin/` (`bin/ffmpeg-gui-diagnose`, `bin/ffmpeg-gui-dbquery`, `backend/utils/cli_db.py`, `INSTALL.md`)**:
+  - Replaced `backend/scripts/ffgui_diag.py` with executable `./bin/ffmpeg-gui-diagnose` alongside `./bin/ffmpeg-gui-admin`, backed by pure-stdlib helper `backend/utils/cli_db.py`.
+  - Added `./bin/ffmpeg-gui-dbquery`, a stdlib-only direct SQLite query CLI (defaulting to strict read-only `mode=ro` against the auto-resolved active DB, supporting `--tables`, `--schema [TABLE]`, `--format {table,json,csv,raw}`, stdin queries, and `--write`).
+
+## [2.83.1] - 2026-12-01
+
+### Fixed
+- **24/7 Segment Watcher Reattachment & Single-`REC` Invariant (`media_recording.py`, `process_manager.py`, `main.py`)**:
+  - Restored `ServiceSegmentWatcher` via `attach_existing(started_at_ts=...)` inside `ProcessManager.reattach_process()` so live segmented recording services keep ingesting closed segments and enforcing FIFO `max_segments` across `ffmpeg-gui` service restarts.
+  - Prevented Watchdog restarts from hijacking older segments back into `status='recording'` (timestamp cutoff via `_started_at_ns`, ready-path filtering, idempotent `segment_list` reads, and preventing `ready -> recording` downgrades).
+  - Enforced a single active `recording` asset per service in `ServiceSegmentWatcher.poll_once()` via `_heal_stale_recordings` and added startup `reconcile_orphaned_recordings()` in `main.py`.
+  - Inferred initial `media_kind` from file extension in `upsert_and_ingest_media_file()` so active `.mp3`/`.mp4` recordings display semantic `audio`/`video` types instead of `other` prior to `ffprobe`.
+
+### Added
+- **Read-Only SSH Diagnostics CLI (`backend/scripts/ffgui_diag.py`)**:
+  - Added pure-stdlib Python diagnostics tool (`summary`, `media`, `services`, `storages`, `segments`) opening the active SQLite database in read-only mode without requiring `sqlite3` CLI or venv activation.
+
+## [2.83.0] - 2026-12-01
+
+### Added
+- **Media Explorer Thumbnails, Server-Side Sorting, Folder Rows & Pagination (`media_manager.py`, `media_ingestor.py`, `media_routes.py`, `authz.py`, `media_recording.py`, `MediaKindThumbnail.tsx`, `MediaPaginationBar.tsx`)**:
+  - Added self-contained per-storage thumbnail cache (`.ffmpeg_gui_thumbs/{asset_id}.jpg`) generated during `MediaIngestor.ingest_asset` or on demand via `GET /api/media/assets/{asset_id}/thumb` (Pillow for images onto neutral slate background, FFmpeg frame capture at `1s`/`0s` fallback for video).
+  - Enforced zero-orphan thumbnail cleanup on asset deletion, bulk `purge-missing`, recursive folder deletion, FIFO segment pruning (`enforce_service_max_segments`), missing transition in `rescan_storage`, plus full orphan sweep `prune_orphan_thumbnails` during disk rescan.
+  - Added `sort_by` (`name`, `date`, `size`, `kind`) and `sort_dir` (`asc`, `desc`) SQL ordering to `GET /api/media/assets`, defaulting to `name ASC`.
+  - Added semantic SVG kind icons (`MediaKindThumbnail`, `FolderKindIcon`), direct subfolder & `..` parent navigation rows, and `MediaPaginationBar` (`10 / 15 / 25 / 50 / 100` items/page, default `15`, preferences stored in `localStorage`).
+
+### Changed
+- **Homogenized `MediaManagerView` and `MediaPickerModal`**:
+  - Disabled recursive flattening by default (`includeSubfolders = false`) so directory hierarchy partitions storage cleanly unless recursive search is toggled on.
+  - Clicking an asset card opens `MediaPreviewModal` directly across both views (removing the redundant `Inspect` button) while keeping secondary actions (`Download`, `Edit`, `Delete`, `Select`) click-isolated, with full `en`/`es`/`ca` i18n parity.
+
+## [2.82.2] - 2026-11-30
+
+### Fixed
+- **Card I/O Summary Symmetry & Formatters (`formatters.ts`, `mediaHelpers.ts`)**:
+  - Updated `formatInputDesc` and `formatOutputDesc` so managed `file` outputs (`media_folder_id` / `relative_path` / `filename_prefix` / `container`) render as clean output patterns (e.g. `FILE(recordings/feed_*.mp3)`) instead of `FILE(no path)`, while managed `file` inputs prioritize `relative_path` instead of exposing raw host absolute paths.
+  - Added/updated card summaries for `hls` (`hls_stream_name`), `ndi` (`name`), `http_audio`, `icecast`, `whip`, `pipewire`, `alsa`, and `rtp`, and stripped embedded URL credentials (`user:pass@`) from card labels.
+  - Shared `CONTAINER_EXTENSION_MAP` between `mediaHelpers.ts` and `formatters.ts` and added unit tests in `frontend/src/utils/__tests__/formatters.test.ts`.
+
+## [2.82.1] - 2026-11-30
+
+### Fixed
+- **Audio-Only File Recording UX, Broadcast Recipe & Codec Compatibility (`mediaHelpers.ts`, `codecRecipeEvaluator.ts`, `DestinationPanel.tsx`, `ProcessConfigForm.tsx`)**:
+  - Switched the recommended audio-only recording container to **MP3 Audio** (web-previewable and crash-safe) and moved **MKA** to the end without the `Recommended` tag; replaced the redundant per-container `✓ Crash-Safe` pill badge with a subtle general note clarifying all selectable recording containers are crash-safe.
+  - Made the Broadcast Recipe card for `file` outputs context-aware of `hasVideo`, `isTask`, and the active container (`Ninguno (Solo Audio)` + container-matching audio codecs when audio-only).
+  - Added container-to-audio-codec policy validation (`evaluateCodecRecipeStatus` + `resolveCompatibleAudioCodecForFileContainer`), automatically adapting incompatible non-`copy` audio codecs (e.g., `pcm_s16le` when switching from PipeWire/ALSA to `mp3`/`ogg`/`flac`/`aac`) and showing a 1-click incompatibility banner if an incompatible codec is configured manually.
+
+## [2.82.0] - 2026-11-30
+
+### Added
+- **Media Manager Phase 2 — File I/O Integration, Segmented 24/7 Recording & Overlays (`media_recording.py`, `media_manager.py`, `media_routes.py`, `authz.py`)**:
+  - Added `backend/core/media_recording.py` with `SEGMENT_CONTAINER_SPECS`, crash-safe segmented Service recording (`mp4_frag`, `mkv`, `mpegts`, audio-only `mka`, `mp3`, `ogg`, `flac`, `aac`), `ServiceSegmentWatcher` polling FFmpeg's `segment_list` CSV to ingest closed segments in real time and enforce FIFO `max_segments` retention, plus `upsert_and_ingest_media_file` for Task outputs.
+  - Added `GET /api/media/assets/{asset_id}/summary` and `validate_and_sync_media_io_config` in `media_manager.py` + CRUD endpoints in `main.py` (`create_process`, `update_process`, `create_service`, `update_service`, `create_task`, `update_task`) enforcing CloudHub manual-path confinement to `Storage(type='media')` and asset reference tracking.
+- **Media Picker & Dual-Mode Config UI (`MediaPickerModal.tsx`, `InputSourcePanel.tsx`, `DestinationPanel.tsx`, `FiltersFormSection.tsx`, `AdvancedFlagsFormSection.tsx`, `ProcessConfigForm.tsx`, `mediaHelpers.ts`)**:
+  - Added `MediaPickerModal` (`selectAsset` and `selectFolder` modes) and dual `Media Manager | Manual Path` selectors across File Inputs, File Outputs, and Image Overlay Filters (with checkerboard alpha preview and `kindFilter="image"`).
+  - Added Service 24/7 segmented recording controls (video/audio crash-safe container selector, segment duration presets, `max_segments` retention, stream-copy keyframe note, live pattern preview) and Task `timestamp` / `overwrite` collision toggle, plus `en`/`es`/`ca` i18n keys (`2395` parity).
+
+### Changed
+- **Service vs Task File I/O Semantics & Scheduler Overlap Guard (`ffmpeg_builder.py`, `process_manager.py`, `task_manager.py`, `scheduler.py`)**:
+  - 24/7 Services automatically loop file inputs (`-stream_loop -1 -re`) and write crash-safe `-f segment` outputs guarded by `ServiceSegmentWatcher` lifecycle hooks in `ProcessManager`.
+  - Scheduled/One-off Tasks execute file inputs as single-pass (applying `-re` only when writing to live streaming outputs), generate timestamped or overwritten outputs ingested via `MediaIngestor` on completion, and skip overlapping runs while advancing `next_run` in `Scheduler.poll_due_tasks`.
+  - Preserved Rule XIII protection ensuring audio-only processes/recordings never inject `-map 0:v` preview arguments.
+
+## [2.81.4] - 2026-11-30
+
+### Fixed
+- **CloudHub Proxy Static HTML/JS/CSS 404 Regression (`cloud_tunnel_client.py`)**:
+  - Removed the `accept-ranges: bytes` check from `is_streaming_headers` in `CloudTunnelClient._handle_asgi_http`: Starlette `FileResponse`/`StaticFiles` includes `Accept-Ranges: bytes` on `index.html`, JS, and CSS bundles, which caused `v2.81.3` to send `index.html` as chunked `http_resp_start`/`http_resp_chunk` and skip CloudHub's `/proxy/{node_id}/` asset URL rewriting.
+  - Buffered static responses now return as `http_resp` again while preserving chunked streaming for `audio/*`, `video/*`, `application/octet-stream`, `multipart/x-mixed-replace`, and `Content-Disposition: attachment` downloads.
+
+## [2.81.3] - 2026-11-30
+
+### Fixed
+- **CloudHub Tunnel Upload `502` / WebSocket `1009` Disconnect (`cloud_tunnel_client.py`, `media_manager.py`, `media_routes.py`, `mediaHelpers.ts`)**:
+  - Raised the outbound CloudHub tunnel client `websockets.connect(..., max_size=...)` from the `1 MiB` library default to `16 MiB` (`MAX_TUNNEL_WS_MESSAGE_BYTES`), preventing `1009 (message too big)` tunnel drops when forwarding base64-encoded request frames larger than ~750 KB.
+  - Added `CLOUDHUB_SAFE_CHUNK_SIZE` (`512 KiB` raw / ~`683 KiB` base64 JSON frame) when `uploads/init` originates over CloudHub (`ctx.channel == "cloudhub"` or `server == ("cloudhub-tunnel", 0)`), keeping every upload chunk safely below reverse-proxy `1 MiB` frame/body limits even when the UI requests `2 MiB`.
+  - Enabled chunked tunnel streaming (`http_resp_start`/`http_resp_chunk`) for `Content-Disposition: attachment` and `Accept-Ranges: bytes` responses (e.g., large image downloads/streams), and added abort-aware `500ms`/`1000ms` retry backoff in `uploadFileChunked`.
+
+## [2.81.2] - 2026-11-30
+
+### Fixed
+- **Media Manager Active Storage Card Visual Highlight (`index.css`, `MediaManagerView.tsx`)**:
+  - Added theme-aware `.glass-card.glass-card-active` styling in `index.css` so unlayered `.glass-card` border/background rules no longer override active storage selection styling across Tailwind v4 themes.
+  - Added an active indicator dot, highlighted item badge, `aria-pressed`, and inactive opacity dimming on storage selector cards in `MediaManagerView` for clear toggle feedback.
+
+## [2.81.1] - 2026-11-30
+
+### Fixed
+- **Media Manager Folder Deletion Stale-Selection 404 (`mediaHelpers.ts`, `MediaManagerView.tsx`)**:
+  - Fixed a stale-closure bug in `MediaManagerView` where deleting the currently selected folder (or an ancestor folder) updated `selectedFolderId` asynchronously while `fetchAssets()` still requested the deleted `folder_id`, triggering `Failed loading media assets (404)`.
+  - Added `resolveNextSelectedFolderId` (preferring the folder's `parent_id` as fallback on deletion) and centralized post-mutation refreshes through `refreshView` with `AbortController` cancellation on superseded asset queries.
+
+## [2.81.0] - 2026-11-30
+
+### Added
+- **Media Manager — Phase 1 Core, Hybrid Catalog, Chunked Upload & Range Preview (`media_ingestor.py`, `media_manager.py`, `media_routes.py`, `MediaManagerView.tsx`, Schema `2.9.0`)**:
+  - Added `media_folders` and `media_assets` tables (schema `2.9.0`) pairing real `Storage(type='media')` directories with indexed `ffprobe` metadata (`media_kind`, resolution, fps, codecs, audio channels/sample rate, bitrate, `has_alpha`, `browser_playable`, origin/creator tracking, and recording/in-use locks).
+  - Auto-provisioned two non-deletable system root folders per Media Storage (`Local / Owner` preserving existing files in place, and `Shared / CloudHub` under `_cloudhub/`), strictly confined via `realpath` + `commonpath` traversal protection.
+  - Added CloudHub-safe chunked upload protocol (`POST /api/media/uploads/init`, `PUT /chunk`, `POST /complete`, `DELETE`) using 2 MB chunks with `.part` orphan cleanup, plus HTTP `Range 206` byte-range preview streaming (`/stream`), downloads (`/download`), and incremental disk reconciliation (`POST /api/media/rescan`).
+  - Wired `media` RBAC domain enforcement into `authz.py` with folder-level ownership hierarchy: `owner` holds total control over the hardware (`Local / Owner` immutable from CloudHub unless explicitly shared as `shared_read`), while CloudHub `media:admin` acts as top tenant authority inside `_cloudhub/`.
+  - Added **Media Manager** sidebar view (`MediaManagerView.tsx`) with storage disk bars, folder tree, drag-and-drop chunked uploader (`MediaUploadModal`), native HTML5 video/audio/image preview + `ffprobe` inspector (`MediaPreviewModal`), folder/asset editors, and full `en`/`es`/`ca` i18n parity.
+
+## [2.80.1] - 2026-11-30
+
+### Fixed
+- **`DateTime24hPicker` Select Width & Scheduling Row Proportions (`index.css`, `DateTime24hPicker.tsx`, `ServiceRestartTaskForm.tsx`, `ForgeBuildTaskForm.tsx`, `SchedulingFormSection.tsx`)**:
+  - Added a scoped `select.select-compact` utility overriding the global `padding-right: 2.5rem !important` chevron rule and widened the `HH`/`MM` `<select>` controls to `76px` (`w-[156px] sm:w-[168px]` fixed width on the date input) so 2-digit hour/minute numbers render clearly without clipping.
+  - Upgraded the task Trigger / Scheduling grids from 50/50 (`md:grid-cols-2`) to a 5/7 split (`md:grid-cols-12`, `md:col-span-5` + `md:col-span-7`) so one-shot date and time controls have ample horizontal room.
+
+## [2.80.0] - 2026-11-30
+
+### Fixed
+- **Scheduled Tasks UTC Timezone Drift & `12:00:00 AM` Bug (`datetime_utils.py`, `main.py`, `dateTimeFormat.ts`)**:
+  - Normalized incoming aware/offset datetimes (`schedule_datetime`, `duration_end_time`) to naive UTC on task create, update, preview, import, and backup restore, and enforced 4-digit year bounds (`2024–2099`).
+  - Serialized all task, execution, log, export, and Forge schedule UTC datetimes with an explicit trailing `"Z"` so browsers never misinterpret naive UTC ISO timestamps as local midnight (`12:00:00 AM`) or drift hours on edit/save cycles.
+
+### Changed
+- **Unified 24-Hour Date/Time Formatting & Bounded Picker (`DateTime24hPicker.tsx`, `dateTimeFormat.ts`, `ScheduledTasks.tsx`, `SchedulingFormSection.tsx`, `ForgeBuildTaskForm.tsx`, `CompileConfirmModal.tsx`, `TasksDashboardCard.tsx`, `BuildProfileCard.tsx`, `RollbackConfirmModal.tsx`)**:
+  - Replaced `hh:mm:ss AM/PM` (`toLocaleString()` / `toLocaleTimeString()`) displays across Tasks, Dashboard, and Forge with strict 24-hour `DD/MM/YYYY HH:mm[:ss]` / `HH:mm[:ss]` formatting.
+  - Replaced raw `<input type="datetime-local">` inputs (which exposed browser AM/PM pickers and allowed 5-digit years like `20026`) with a bounded `<DateTime24hPicker />` component (`2024–2099` date picker + `00..23` / `00..59` 24-hour selects).
+
+### Added
+- **Service Maintenance Restart Pending-State Symmetry (`task_manager.py`, `main.py`, `ServiceRestartTaskForm.tsx`)**:
+  - Added `target_mode: 'all_pending_restart' | 'selected'` and `only_if_pending_restart` safeguard to `system://service_restart`, automatically detecting services with `pending_changes` sorted sequentially by `startup_order` at execution time.
+  - Enhanced `ServiceRestartTaskForm` with target mode selector (`All Pending Restart Services` vs `Selected Services`), service-type filter pills, `Pending only` filter toggle, one-click `+ Add pending` batch action, and `⚡ Pending` indicators across selector/cards/details.
+
 ## [2.79.1] - 2026-11-27
 
 ### Fixed

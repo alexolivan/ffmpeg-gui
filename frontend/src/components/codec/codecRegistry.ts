@@ -1000,12 +1000,17 @@ export interface SystemCapabilities {
   };
   v4l2: { available: boolean; details: string };
   alsa: { available: boolean; details: string };
-  decklink: { available: boolean; details: string };
+  decklink: { available: boolean; details: string; cards?: string[]; driver_version?: string | null };
   avahi: { available: boolean; details: string };
   ffmpeg?: {
     filters: string[];
     decoders: string[];
     encoders: string[];
+  };
+  zmq?: {
+    pyzmq_available?: boolean;
+    system_ffmpeg_supported?: boolean;
+    effective_ffmpeg_supported?: boolean;
   };
 }
 

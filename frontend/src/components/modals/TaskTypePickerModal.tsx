@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EngineLogo } from '../common/EngineLogo';
-import { ForgeIcon, RefreshIcon } from '../Icons';
+import { ForgeIcon, RefreshIcon, TrashIcon } from '../Icons';
 import { getDomainLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 
-export type TaskCategory = 'ffmpeg' | 'service_restart' | 'forge_build';
+export type TaskCategory = 'ffmpeg' | 'service_restart' | 'forge_build' | 'media_cleanup';
 
 interface TaskTypePickerModalProps {
   API?: string;
@@ -28,6 +28,7 @@ export const TaskTypePickerModal: React.FC<TaskTypePickerModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const canOperateForge = hasMinLevel(getDomainLevel(permissions, 'forge'), 'operate');
+  const canAdminMedia = hasMinLevel(getDomainLevel(permissions, 'media'), 'admin');
 
   const options: TaskTypeOption[] = [
     {
@@ -42,12 +43,25 @@ export const TaskTypePickerModal: React.FC<TaskTypePickerModalProps> = ({
     {
       category: 'service_restart',
       badge: t('tasks.picker.categoryOrchestration', 'SERVICE ORCHESTRATION'),
-      name: t('tasks.serviceRestart.taskTypeServiceRestart', 'Service Maintenance Restart'),
+      name: t('tasks.serviceOrchestrator.taskTypeName', 'Service Orchestrator (Start / Stop / Restart)'),
       description: t(
-        'tasks.serviceRestart.taskTypeServiceRestartDesc',
-        'Preventive staggered restart of 24/7 services to reset memory and clocks.'
+        'tasks.serviceOrchestrator.taskTypeDesc',
+        'Scheduled startup, graceful shutdown, or staggered restart of 24/7 services.'
       ),
     },
+    ...(canAdminMedia
+      ? [
+          {
+            category: 'media_cleanup' as const,
+            badge: t('tasks.picker.categoryMediaRetention', 'MEDIA RETENTION'),
+            name: t('tasks.picker.mediaCleanupName', 'Media Retention & Cleanup'),
+            description: t(
+              'tasks.picker.mediaCleanupDesc',
+              'Purge aged files, enforce FIFO disk quotas, and clean orphaned catalog records safely.'
+            ),
+          },
+        ]
+      : []),
     ...(canOperateForge
       ? [
           {
@@ -71,6 +85,9 @@ export const TaskTypePickerModal: React.FC<TaskTypePickerModalProps> = ({
     }
     if (category === 'service_restart') {
       return <RefreshIcon size={22} className="text-cyan-400" />;
+    }
+    if (category === 'media_cleanup') {
+      return <TrashIcon size={22} className="text-emerald-400" />;
     }
     return <ForgeIcon size={22} className="text-brand-orange" />;
   };

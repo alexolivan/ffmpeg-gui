@@ -51,7 +51,8 @@ docs/*.txt
 docs/*.pdf
 
 # Logs fallback
-logs/
+/logs/
+backend/logs/
 
 # Ignore temporary screenshots
 screenshots/tmp/

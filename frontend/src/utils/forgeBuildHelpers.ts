@@ -3,6 +3,7 @@ export interface RecipeSnapshot {
   version_tag?: string;
   build_options?: Record<string, any>;
   sdk_paths?: Record<string, string>;
+  recipe_revision?: number;
 }
 
 export interface RecipeDiffItem {
@@ -164,6 +165,8 @@ const FIELD_LABELS: Record<string, string> = {
   decklink: 'DeckLink',
   cuda_filters: 'CUDA',
   whip: 'WHIP',
+  configure_flags: 'Flags',
+  recipe_revision: 'Recipe',
 };
 
 export function formatRecipeChangeLabel(change: RecipeDiffItem): string {

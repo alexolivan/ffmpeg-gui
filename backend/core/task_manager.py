@@ -28,6 +28,7 @@ class TaskManager:
         self._active_forge_exec_id: Optional[int] = None
         self._last_log_cleanup_ts = 0.0
         self._log_monitor_task = None
+        self.execution_output_paths = {}
 
     def notify_task_failure(self, execution_id: int, task_name: str, error_msg: Optional[str] = None):
         if execution_id in self._notified_failed_executions:
@@ -118,6 +119,7 @@ class TaskManager:
 
             # Resolve and validate paths before starting
             import copy
+            from types import SimpleNamespace
             val_input = copy.deepcopy(task.input_config)
             val_output = copy.deepcopy(task.output_config)
             val_filter = copy.deepcopy(task.filter_config or {})
@@ -131,7 +133,29 @@ class TaskManager:
                 session.commit()
                 raise val_err
 
-            cmd = self._build_ffmpeg_cmd(task, ffmpeg_bin, limit_sec, execution_id=execution_id)
+            cmd_task = task
+            if isinstance(val_output, dict) and val_output.get("type") == "file":
+                from core.media_recording import resolve_task_output_path
+                exec_out_path = resolve_task_output_path(
+                    val_output,
+                    schedule_type=getattr(task, "schedule_type", "manual") or "manual",
+                )
+                os.makedirs(os.path.dirname(os.path.abspath(exec_out_path)), exist_ok=True)
+                self.execution_output_paths[execution_id] = exec_out_path
+                val_output["_resolved_execution_path"] = exec_out_path
+                cmd_task = SimpleNamespace(
+                    id=task.id,
+                    name=getattr(task, "name", f"Task {task.id}"),
+                    type="task",
+                    schedule_type=getattr(task, "schedule_type", "manual"),
+                    input_config=val_input,
+                    output_config=val_output,
+                    codec_config=copy.deepcopy(task.codec_config or {}),
+                    filter_config=val_filter,
+                    ffmpeg_build_id=getattr(task, "ffmpeg_build_id", None),
+                )
+
+            cmd = self._build_ffmpeg_cmd(cmd_task, ffmpeg_bin, limit_sec, execution_id=execution_id)
             task_id = task.id
             task_name = getattr(task, 'name', f"Task {task_id}")
             allow_start = getattr(task, 'allow_auto_start_deps', True)
@@ -225,6 +249,7 @@ class TaskManager:
             asyncio.create_task(self._watchdog(execution_id, proc, limit_sec))
             
         except Exception as e:
+            self.execution_output_paths.pop(execution_id, None)
             self.logger.exception(f"Failed to start task execution {execution_id}")
             with self.db_session_factory() as session:
                 execution = session.query(TaskExecution).get(execution_id)
@@ -254,34 +279,10 @@ class TaskManager:
         return None
 
     def _resolve_config_paths(self, input_cfg: dict, output_cfg: dict, filter_cfg: dict):
-        # Resolve input_cfg paths
-        if 'input1' in input_cfg:
-            for key in ['input1', 'input2']:
-                if key in input_cfg and isinstance(input_cfg[key], dict):
-                    inp = input_cfg[key]
-                    if inp.get('storage_id'):
-                        resolved = self._resolve_storage_path(inp.get('storage_id'), inp.get('relative_path'))
-                        if resolved:
-                            inp['path'] = resolved
-        else:
-            if input_cfg.get('storage_id'):
-                resolved = self._resolve_storage_path(input_cfg.get('storage_id'), input_cfg.get('relative_path'))
-                if resolved:
-                    input_cfg['path'] = resolved
-
-        # Resolve output_cfg paths
-        if output_cfg.get('storage_id'):
-            resolved = self._resolve_storage_path(output_cfg.get('storage_id'), output_cfg.get('relative_path'))
-            if resolved:
-                output_cfg['path'] = resolved
-
-        # Resolve filter_cfg overlays paths
-        overlays = filter_cfg.get('overlays', [])
-        for overlay in overlays:
-            if isinstance(overlay, dict) and overlay.get('storage_id'):
-                resolved = self._resolve_storage_path(overlay.get('storage_id'), overlay.get('relative_path'))
-                if resolved:
-                    overlay['path'] = resolved
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        FFmpegCommandBuilder._resolve_config_paths(
+            input_cfg, output_cfg, filter_cfg, db_session_factory=self.db_session_factory
+        )
 
     def _validate_paths(self, input_cfg: dict, output_cfg: dict, filter_cfg: dict):
         inputs = []
@@ -302,10 +303,14 @@ class TaskManager:
 
         out_type = output_cfg.get('type')
         if out_type == 'file':
-            path = output_cfg.get('path')
-            if not path:
-                raise ValueError("Output file path is required")
-            out_dir = os.path.dirname(os.path.abspath(path))
+            resolved_dir = (output_cfg.get('_resolved_dir') or '').strip()
+            if resolved_dir:
+                out_dir = os.path.abspath(resolved_dir)
+            else:
+                path = output_cfg.get('path')
+                if not path:
+                    raise ValueError("Output file path is required")
+                out_dir = os.path.dirname(os.path.abspath(path))
             if not os.path.exists(out_dir):
                 try:
                     os.makedirs(out_dir, exist_ok=True)
@@ -394,6 +399,20 @@ class TaskManager:
                 if status == 'error':
                     task_name = execution.task.name if execution.task else str(execution_id)
                     self.notify_task_failure(execution_id, task_name, error_msg)
+                    try:
+                        from core.audit_logger import audit_logger
+                        audit_logger.log(
+                            action="TASK_FAILED",
+                            target_type="task",
+                            target_id=task_id,
+                            target_name=task_name,
+                            channel="scheduler",
+                            username="scheduler",
+                            ip_address="127.0.0.1",
+                            details=f"Execution #{execution_id} failed: {error_msg or 'unknown error'}",
+                        )
+                    except Exception as audit_err:
+                        self.logger.debug(f"Audit log failed for task failure {execution_id}: {audit_err}")
 
         if task_id:
             from core.dependency_manager import dependency_manager
@@ -551,7 +570,22 @@ class TaskManager:
                                 execution.ram_usage = 0
                                 session.commit()
                                 task_name = execution.task.name if execution.task else str(execution_id)
-                                self.notify_task_failure(execution_id, task_name, f"Exited with code {exit_code} (All {max_retries} retries exhausted)")
+                                fail_detail = f"Exited with code {exit_code} (All {max_retries} retries exhausted)"
+                                self.notify_task_failure(execution_id, task_name, fail_detail)
+                                try:
+                                    from core.audit_logger import audit_logger
+                                    audit_logger.log(
+                                        action="TASK_FAILED",
+                                        target_type="task",
+                                        target_id=task_id,
+                                        target_name=task_name,
+                                        channel="scheduler",
+                                        username="scheduler",
+                                        ip_address="127.0.0.1",
+                                        details=f"Execution #{execution_id}: {fail_detail}",
+                                    )
+                                except Exception as audit_err:
+                                    self.logger.debug(f"Audit log failed for task failure {execution_id}: {audit_err}")
 
             self.running_processes.pop(execution_id, None)
             self.last_activity.pop(execution_id, None)
@@ -560,6 +594,22 @@ class TaskManager:
                 self.process_manager.notify_pipewire_matrix_change()
             
             if not should_retry:
+                out_path = self.execution_output_paths.pop(execution_id, None)
+                if out_path and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                    try:
+                        from core.media_recording import upsert_and_ingest_media_file
+                        await upsert_and_ingest_media_file(
+                            self.db_session_factory,
+                            out_path,
+                            origin="ffmpeg_output",
+                            status="ingesting",
+                            source_task_id=task_id,
+                            created_by="scheduler",
+                            created_channel="ffmpeg",
+                            run_probe=True,
+                        )
+                    except Exception as ing_err:
+                        self.logger.warning(f"Post-task media ingestion failed for '{out_path}': {ing_err}")
                 from core.resource_lock_manager import resource_lock_manager
                 resource_lock_manager.release_lock('task', execution_id)
                 if task_id:
@@ -615,7 +665,12 @@ class TaskManager:
                 ok = await self._execute_service_restart(execution_id, input_cfg, log_info, log_warn, log_error)
                 if not ok:
                     status = 'error'
-                    error_msg = "One or more services failed to restart"
+                    orch_action = str((input_cfg or {}).get("action") or "restart").strip().lower()
+                    error_msg = (
+                        f"One or more services failed to {orch_action}"
+                        if orch_action in ("start", "stop", "restart")
+                        else "Service orchestrator execution failed"
+                    )
             elif command == "system://forge_build":
                 input_cfg = {}
                 with self.db_session_factory() as session:
@@ -626,6 +681,16 @@ class TaskManager:
                 if not ok:
                     status = 'error'
                     error_msg = "One or more Forge build profiles failed to compile"
+            elif command == "system://media_cleanup":
+                input_cfg = {}
+                with self.db_session_factory() as session:
+                    ex = session.query(TaskExecution).get(execution_id)
+                    if ex and ex.task and ex.task.input_config:
+                        input_cfg = ex.task.input_config
+                ok = await self._execute_media_cleanup(execution_id, input_cfg, log_info, log_warn, log_error)
+                if not ok:
+                    status = 'error'
+                    error_msg = "Media cleanup routine failed or was aborted"
             else:
                 raise ValueError(f"Unknown system command: {command}")
         except Exception as e:
@@ -664,21 +729,74 @@ class TaskManager:
             log_error("ProcessManager is not available on TaskManager.")
             return False
 
-        service_ids = input_config.get("service_ids", [])
-        if not service_ids or not isinstance(service_ids, list):
-            log_warn("No services specified in service restart sequence.")
-            return True
+        action = str((input_config or {}).get("action") or "restart").strip().lower()
+        if action not in ("restart", "start", "stop"):
+            log_error(f"Invalid service orchestrator action: '{action}'. Expected 'start', 'stop', or 'restart'.")
+            return False
 
-        only_if_running = bool(input_config.get("only_if_running", True))
         stagger_delay = max(0, int(input_config.get("stagger_delay_seconds", 5) or 0))
+        only_if_running = bool(input_config.get("only_if_running", True))
+        raw_target_mode = input_config.get("target_mode")
 
-        log_info(f"Starting service maintenance restart sequence for {len(service_ids)} service(s) (stagger delay: {stagger_delay}s, only_if_running: {only_if_running}).")
+        if action in ("start", "stop"):
+            target_mode = "selected"
+            only_if_pending_restart = False
+            service_ids = input_config.get("service_ids", [])
+            if not service_ids or not isinstance(service_ids, list):
+                log_warn(f"No services specified in service {action} sequence.")
+                return True
+            log_info(
+                f"Starting service {action} sequence for {len(service_ids)} service(s) "
+                f"(stagger delay: {stagger_delay}s)."
+            )
+        else:
+            if raw_target_mode in ("selected", "all_pending_restart"):
+                target_mode = raw_target_mode
+            else:
+                target_mode = "selected" if input_config.get("service_ids") else "all_pending_restart"
+
+            only_if_pending_restart = bool(
+                input_config.get("only_if_pending_restart", target_mode == "all_pending_restart")
+            )
+
+            if target_mode == "all_pending_restart":
+                with self.db_session_factory() as session:
+                    all_svcs = session.query(Service).order_by(Service.id.asc()).all()
+                    # pending_changes and startup_order are @property attributes on Service, so evaluate/sort in Python
+                    pending_svcs = [s for s in all_svcs if bool(s.pending_changes)]
+                    pending_svcs.sort(
+                        key=lambda s: (int(s.startup_order) if getattr(s, "startup_order", None) is not None else 999999, s.id)
+                    )
+                    service_ids = [s.id for s in pending_svcs]
+                if not service_ids:
+                    log_info("No services currently have pending restart changes. Nothing to restart.")
+                    return True
+                log_info(
+                    f"Auto-detected {len(service_ids)} service(s) with pending restart changes "
+                    f"(stagger delay: {stagger_delay}s, only_if_running: {only_if_running})."
+                )
+            else:
+                service_ids = input_config.get("service_ids", [])
+                if not service_ids or not isinstance(service_ids, list):
+                    log_warn("No services specified in service restart sequence.")
+                    return True
+                log_info(
+                    f"Starting service maintenance restart sequence for {len(service_ids)} service(s) "
+                    f"(stagger delay: {stagger_delay}s, only_if_running: {only_if_running}, "
+                    f"only_if_pending_restart: {only_if_pending_restart})."
+                )
+
+        audit_action_map = {
+            "start": ("SERVICE_START", "Scheduled start"),
+            "stop": ("SERVICE_STOP", "Scheduled stop"),
+            "restart": ("SERVICE_RESTART", "Preventive maintenance restart"),
+        }
+        audit_action, audit_prefix = audit_action_map[action]
 
         all_success = True
         for idx, sid in enumerate(service_ids):
-            # Cancellation check
             if execution_id in self._aborted_executions:
-                log_warn("Service maintenance restart sequence aborted by user.")
+                log_warn(f"Service orchestrator ({action}) sequence aborted by user.")
                 return False
 
             try:
@@ -694,56 +812,350 @@ class TaskManager:
                     continue
                 svc_name = svc.name
                 svc_status = svc.status
+                svc_pending_changes = bool(svc.pending_changes)
 
-            # Check if running
-            is_active = (svc_status in ("running", "starting", "restarting")) or (target_id in getattr(self.process_manager, "processes", {}))
-            if only_if_running and not is_active:
-                log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) is currently {svc_status} (skipped).")
+            procs_map = getattr(self.process_manager, "processes", {}) or {}
+            reattached_map = getattr(self.process_manager, "reattached_pids", {}) or {}
+            live_proc = procs_map.get(target_id)
+            has_live_proc = (
+                (live_proc is not None and getattr(live_proc, "returncode", None) is None)
+                or (target_id in reattached_map)
+            )
+            is_active = (svc_status in ("running", "starting", "restarting")) or has_live_proc
+
+            if action == "start" and is_active:
+                active_desc = (
+                    f"already active (db_status={svc_status})"
+                    if svc_status not in ("running", "starting", "restarting")
+                    else f"already {svc_status}"
+                )
+                log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) is {active_desc} (skipped).")
                 continue
+            if action == "stop" and not is_active:
+                log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) is already {svc_status} (skipped).")
+                continue
+            if action == "restart":
+                if only_if_running and not is_active:
+                    log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) is currently {svc_status} (skipped).")
+                    continue
+                if only_if_pending_restart and not svc_pending_changes:
+                    log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) has no pending restart changes (skipped).")
+                    continue
 
-            log_info(f"[{idx + 1}/{len(service_ids)}] Restarting service '{svc_name}' (#{target_id})...")
+            action_verb = {"start": "Starting", "stop": "Stopping", "restart": "Restarting"}[action]
+            action_past = {"start": "started", "stop": "stopped", "restart": "restarted"}[action]
+            log_info(f"[{idx + 1}/{len(service_ids)}] {action_verb} service '{svc_name}' (#{target_id})...")
             try:
-                await self.process_manager.stop_process(target_id, is_restart=True)
-                await asyncio.sleep(0.5)
-                start_res = await self.process_manager.start_process(target_id, is_restart=True)
-                if start_res is False:
-                    all_success = False
-                    log_error(f"Failed to restart service '{svc_name}' (#{target_id}): start_process returned failure.")
+                op_ok = True
+                if action == "start":
+                    res = await self.process_manager.start_process(target_id, is_restart=False)
+                    op_ok = res is not False
+                elif action == "stop":
+                    res = await self.process_manager.stop_process(target_id, graceful=True, is_restart=False)
+                    op_ok = res is not False
                 else:
-                    log_info(f"Service '{svc_name}' (#{target_id}) restarted successfully.")
+                    await self.process_manager.stop_process(target_id, is_restart=True)
+                    await asyncio.sleep(0.5)
+                    res = await self.process_manager.start_process(target_id, is_restart=True)
+                    op_ok = res is not False
+
+                if not op_ok:
+                    all_success = False
+                    log_error(f"Failed to {action} service '{svc_name}' (#{target_id}).")
+                else:
+                    log_info(f"Service '{svc_name}' (#{target_id}) {action_past} successfully.")
                     try:
                         audit_logger.log(
-                            action="SERVICE_RESTART",
+                            action=audit_action,
                             target_type="service",
                             target_id=target_id,
                             target_name=svc_name,
                             channel="SYSTEM_TASK",
                             username="scheduler",
-                            details=f"Preventive maintenance restart via task execution #{execution_id}"
+                            details=f"{audit_prefix} via task execution #{execution_id}"
                         )
                     except Exception as audit_err:
-                        self.logger.debug(f"Audit log failed for service restart: {audit_err}")
-            except Exception as restart_err:
+                        self.logger.debug(f"Audit log failed for service {action}: {audit_err}")
+            except Exception as op_err:
                 all_success = False
-                log_error(f"Exception restarting service '{svc_name}' (#{target_id}): {restart_err}")
+                log_error(f"Exception during {action} for service '{svc_name}' (#{target_id}): {op_err}")
 
-            # If more services remain and not aborted, apply stagger delay
             if idx < len(service_ids) - 1:
                 elapsed = 0.0
                 while elapsed < stagger_delay:
                     if execution_id in self._aborted_executions:
-                        log_warn("Service maintenance restart sequence aborted by user during stagger delay.")
+                        log_warn(f"Service orchestrator ({action}) sequence aborted by user during stagger delay.")
                         return False
                     step = min(0.25, stagger_delay - elapsed)
                     await asyncio.sleep(step)
                     elapsed += step
 
-        log_info(f"Service maintenance restart sequence finished {'with errors' if not all_success else 'successfully'}.")
+        log_info(f"Service orchestrator ({action}) sequence finished {'with errors' if not all_success else 'successfully'}.")
         return all_success
+
+    async def _execute_media_cleanup(self, execution_id: int, input_config: dict, log_info, log_warn, log_error) -> bool:
+        """Execute scheduled Media Manager cleanup: orphan/missing purge, max-age purge, and FIFO disk quota purge."""
+        import shutil
+        import time as _time
+        from database.models import Storage, MediaFolder, MediaAsset
+        from core.audit_logger import audit_logger
+        from core.media_manager import (
+            resolve_safe_path,
+            resolve_cleanup_folder_ids,
+            find_asset_references,
+            delete_asset_thumbnail,
+            prune_orphan_thumbnails,
+        )
+
+        cfg = input_config or {}
+        raw_sid = cfg.get("storage_id")
+        if raw_sid is None:
+            log_error("Media cleanup task missing storage_id in input_config.")
+            return False
+        try:
+            storage_id = int(raw_sid)
+        except (TypeError, ValueError):
+            log_error(f"Invalid storage_id '{raw_sid}' in media_cleanup task.")
+            return False
+
+        raw_fid = cfg.get("folder_id")
+        folder_id: Optional[int] = int(raw_fid) if raw_fid not in (None, "") else None
+        include_subfolders = bool(cfg.get("include_subfolders", True))
+        scope_cloudhub_only = bool(cfg.get("scope_cloudhub_only", False))
+        origin_filter = str(cfg.get("origin_filter") or "ffmpeg_output_only").strip()
+        purge_missing_records = bool(cfg.get("purge_missing_records", True))
+        dry_run = bool(cfg.get("dry_run", False))
+
+        raw_age = cfg.get("max_age_hours")
+        max_age_hours = int(raw_age) if raw_age not in (None, "") else None
+        raw_usage = cfg.get("max_usage_percent")
+        max_usage_percent = int(raw_usage) if raw_usage not in (None, "") else None
+
+        prefix = "[DRY-RUN] " if dry_run else ""
+
+        def _delete_asset_and_disk_file(session, asset_row: MediaAsset, abs_path: str, storage_root: str) -> None:
+            if os.path.isfile(abs_path):
+                os.remove(abs_path)
+            delete_asset_thumbnail(storage_root, asset_row.id)
+            session.delete(asset_row)
+
+        missing_purged = 0
+        files_deleted = 0
+        bytes_freed = 0
+        referenced_skipped = 0
+
+        with self.db_session_factory() as session:
+            storage = session.query(Storage).filter(Storage.id == storage_id).first()
+            if not storage or storage.type != "media":
+                log_error(f"Media storage #{storage_id} not found or not of type 'media'.")
+                return False
+            if not os.path.isdir(storage.path):
+                log_error(f"Storage directory '{storage.path}' is inaccessible on disk.")
+                return False
+
+            try:
+                eligible_folder_ids = resolve_cleanup_folder_ids(
+                    session, storage, folder_id, include_subfolders, scope_cloudhub_only
+                )
+            except ValueError as scope_err:
+                log_error(str(scope_err))
+                return False
+
+            scope_label = (
+                f"folder #{folder_id} ({'recursive' if include_subfolders else 'flat'})"
+                if folder_id is not None
+                else ("all _cloudhub folders" if scope_cloudhub_only else "entire media storage")
+            )
+            log_info(
+                f"{prefix}Starting Media Cleanup on '{storage.name}' ({storage.path}) — "
+                f"scope={scope_label}, origin={origin_filter}, max_age_hours={max_age_hours}, "
+                f"max_usage_percent={max_usage_percent}, purge_missing={purge_missing_records}."
+            )
+
+            if not eligible_folder_ids:
+                log_info("No eligible folders found in scope. Nothing to clean.")
+                return True
+
+            # Step 1: Purge orphaned / missing DB records
+            if purge_missing_records:
+                potential_orphans = (
+                    session.query(MediaAsset)
+                    .filter(
+                        MediaAsset.storage_id == storage.id,
+                        MediaAsset.folder_id.in_(eligible_folder_ids),
+                        MediaAsset.status.notin_(("recording", "ingesting")),
+                    )
+                    .all()
+                )
+                for asset in potential_orphans:
+                    if execution_id in self._aborted_executions:
+                        log_warn("Media cleanup aborted by user during orphan DB purge.")
+                        return False
+                    try:
+                        abs_path = resolve_safe_path(storage.path, asset.relative_path)
+                    except ValueError as p_err:
+                        log_warn(f"Skipping unsafe relative_path '{asset.relative_path}' (#{asset.id}): {p_err}")
+                        continue
+
+                    if asset.status == "missing" or not os.path.isfile(abs_path):
+                        refs = find_asset_references(session, asset, storage_path=storage.path)
+                        if refs:
+                            referenced_skipped += 1
+                            if asset.status != "missing" and not dry_run:
+                                asset.status = "missing"
+                            log_warn(
+                                f"{prefix}Preserved referenced missing DB record '{asset.relative_path}' "
+                                f"(id={asset.id}, refs={len(refs)})."
+                            )
+                            continue
+                        log_info(f"{prefix}Purging orphan/missing DB record '{asset.relative_path}' (id={asset.id}).")
+                        if not dry_run:
+                            delete_asset_thumbnail(storage.path, asset.id)
+                            session.delete(asset)
+                        missing_purged += 1
+
+                if not dry_run:
+                    session.commit()
+
+            # Step 2: Gather safe disk candidates
+            candidates: List[tuple] = []
+            if max_age_hours is not None or max_usage_percent is not None:
+                query = session.query(MediaAsset).filter(
+                    MediaAsset.storage_id == storage.id,
+                    MediaAsset.folder_id.in_(eligible_folder_ids),
+                    MediaAsset.status.notin_(("recording", "ingesting", "missing")),
+                )
+                if origin_filter == "ffmpeg_output_only":
+                    query = query.filter(MediaAsset.origin == "ffmpeg_output")
+
+                for asset in query.all():
+                    if execution_id in self._aborted_executions:
+                        log_warn("Media cleanup aborted by user while collecting candidates.")
+                        return False
+                    try:
+                        abs_path = resolve_safe_path(storage.path, asset.relative_path)
+                    except ValueError:
+                        continue
+                    if not os.path.isfile(abs_path):
+                        continue
+                    if find_asset_references(session, asset, storage_path=storage.path):
+                        referenced_skipped += 1
+                        continue
+                    try:
+                        st_res = os.stat(abs_path)
+                    except OSError:
+                        continue
+                    candidates.append((st_res.st_mtime, st_res.st_size, asset.id, abs_path, asset.relative_path))
+
+                # Strict FIFO: oldest mtime first
+                candidates.sort(key=lambda item: (item[0], item[2]))
+
+            deleted_asset_ids = set()
+
+            # Step 3: Age-based purge (max_age_hours)
+            if max_age_hours is not None and candidates:
+                cutoff_ts = _time.time() - (max_age_hours * 3600)
+                for mtime_sec, size_bytes, asset_id, abs_path, rel_path in candidates:
+                    if execution_id in self._aborted_executions:
+                        log_warn("Media cleanup aborted by user during age-based purge.")
+                        return False
+                    if mtime_sec >= cutoff_ts:
+                        continue
+                    age_hrs = (_time.time() - mtime_sec) / 3600.0
+                    log_info(
+                        f"{prefix}Deleting expired media '{rel_path}' (id={asset_id}, "
+                        f"age={age_hrs:.1f}h > {max_age_hours}h, size={size_bytes} B)."
+                    )
+                    if not dry_run:
+                        row = session.query(MediaAsset).filter(MediaAsset.id == asset_id).first()
+                        if row:
+                            _delete_asset_and_disk_file(session, row, abs_path, storage.path)
+                            session.commit()
+                    deleted_asset_ids.add(asset_id)
+                    files_deleted += 1
+                    bytes_freed += size_bytes
+
+            # Step 4: Disk usage % FIFO purge (max_usage_percent)
+            if max_usage_percent is not None:
+                usage = shutil.disk_usage(storage.path)
+                total_bytes = max(1, usage.total)
+                sim_used_bytes = max(0, usage.used - (bytes_freed if dry_run else 0))
+                used_pct = (sim_used_bytes / total_bytes) * 100.0
+                log_info(
+                    f"{prefix}Disk usage check on '{storage.name}': {used_pct:.1f}% "
+                    f"(threshold={max_usage_percent}%)."
+                )
+
+                for mtime_sec, size_bytes, asset_id, abs_path, rel_path in candidates:
+                    if used_pct <= float(max_usage_percent):
+                        break
+                    if asset_id in deleted_asset_ids:
+                        continue
+                    if execution_id in self._aborted_executions:
+                        log_warn("Media cleanup aborted by user during disk quota purge.")
+                        return False
+                    log_info(
+                        f"{prefix}FIFO quota purge '{rel_path}' (id={asset_id}, size={size_bytes} B, "
+                        f"disk={used_pct:.1f}% > {max_usage_percent}%)."
+                    )
+                    if not dry_run:
+                        row = session.query(MediaAsset).filter(MediaAsset.id == asset_id).first()
+                        if row:
+                            _delete_asset_and_disk_file(session, row, abs_path, storage.path)
+                            session.commit()
+                        usage = shutil.disk_usage(storage.path)
+                        total_bytes = max(1, usage.total)
+                        sim_used_bytes = usage.used
+                    else:
+                        sim_used_bytes = max(0, sim_used_bytes - size_bytes)
+                    deleted_asset_ids.add(asset_id)
+                    files_deleted += 1
+                    bytes_freed += size_bytes
+                    used_pct = (sim_used_bytes / total_bytes) * 100.0
+
+                if used_pct > float(max_usage_percent):
+                    log_warn(
+                        f"{prefix}Storage '{storage.name}' remains at {used_pct:.1f}% (above {max_usage_percent}%) "
+                        f"with no further unprotected eligible files in scope."
+                    )
+
+            # Step 5: Thumbnail hygiene & Audit summary
+            if not dry_run:
+                pruned_thumbs = prune_orphan_thumbnails(session, storage)
+                if pruned_thumbs:
+                    log_info(f"Pruned {pruned_thumbs} orphan thumbnail cache file(s).")
+
+            storage_name = storage.name
+
+        log_info(
+            f"{prefix}Media cleanup finished on '{storage_name}': "
+            f"files_deleted={files_deleted}, bytes_freed={bytes_freed}, "
+            f"missing_purged={missing_purged}, referenced_skipped={referenced_skipped}."
+        )
+        try:
+            audit_logger.log(
+                action="MEDIA_CLEANUP",
+                target_type="storage",
+                target_id=storage_id,
+                target_name=storage_name,
+                channel="SYSTEM_TASK",
+                username="scheduler",
+                details=(
+                    f"{prefix}files_deleted={files_deleted}, bytes_freed={bytes_freed}, "
+                    f"missing_purged={missing_purged}, referenced_skipped={referenced_skipped}"
+                ),
+            )
+        except Exception as audit_err:
+            self.logger.debug(f"Audit log failed for media cleanup: {audit_err}")
+        return True
 
     async def _execute_forge_build(self, execution_id: int, input_config: dict, log_info, log_warn, log_error) -> bool:
         """Execute scheduled Forge compilations (nightly/deferred) sequentially."""
-        from core.forge_executor import build_needs_recompile, execute_forge_build_pipeline
+        from core.forge_executor import (
+            build_needs_recompile,
+            execute_forge_build_pipeline,
+            get_cached_installed_ffmpeg_deps,
+        )
         from database.models import SoftwareBuild
 
         if not self.build_manager:
@@ -757,6 +1169,8 @@ class TaskManager:
         low_priority = bool(input_config.get("low_priority", True))
         clean = bool(input_config.get("clean", True))
 
+        host_ffmpeg_deps = get_cached_installed_ffmpeg_deps(force_refresh=True)
+
         candidates: list[tuple[int, str]] = []
         with self.db_session_factory() as session:
             if target_mode == "all_pending":
@@ -767,8 +1181,14 @@ class TaskManager:
                     .all()
                 )
                 for b in all_compiled:
-                    needs, _, _ = build_needs_recompile(b)
+                    needs, pending_changes, _ = build_needs_recompile(b, installed_deps=host_ffmpeg_deps)
                     if needs:
+                        if pending_changes:
+                            diff_summary = ", ".join(
+                                f"{d.get('field')}: {d.get('to') or d.get('from')}"
+                                for d in pending_changes
+                            )
+                            log_info(f"Queueing '{b.name}' (#{b.id}) due to pending changes/drift: {diff_summary}")
                         candidates.append((b.id, b.name))
             else:
                 req_ids = raw_bids if isinstance(raw_bids, list) else []
@@ -786,7 +1206,7 @@ class TaskManager:
                         log_warn(f"Build profile '{b.name}' (#{bid}) is not Forge-compiled (skipped).")
                         continue
                     if only_if_pending:
-                        needs, _, _ = build_needs_recompile(b)
+                        needs, _, _ = build_needs_recompile(b, installed_deps=host_ffmpeg_deps)
                         if not needs:
                             log_info(f"Skipping '{b.name}' (#{bid}): already up-to-date with active recipe.")
                             continue

@@ -5,6 +5,7 @@ import { PeerStatusCard } from '../cards/PeerStatusCard';
 import { ServicesDashboardCard } from '../cards/ServicesDashboardCard';
 import { TasksDashboardCard } from '../cards/TasksDashboardCard';
 import { canAccessDomain, type EdgePermissionsSummary } from '../../utils/permissions';
+import { normalizeBroadcastStandard, resolveDefaultDecklinkFormat } from '../../utils/broadcastStandard';
 
 interface DashboardViewProps {
   telemetry: any[];
@@ -658,25 +659,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div><span className="text-text-secondary">Cards:</span> {value.cards.join(', ')}</div>
                     {(() => {
                       const alsaAdvisor = systemTelemetry.alsa_advisor || value.advisor;
-                      const hasIommuHazard = alsaAdvisor?.has_audioscience && alsaAdvisor?.iommu_hazard;
-                      const hasUnpinnedSlots = alsaAdvisor?.slots_unpinned;
-                      if (!hasIommuHazard && !hasUnpinnedSlots) return null;
+                      const hasUnpinnedSlots = Boolean(alsaAdvisor?.slots_unpinned);
+                      const hasSlotsMismatch = Boolean(alsaAdvisor?.slots_mismatch);
+                      const hasSlotsConflict = Boolean(alsaAdvisor?.slots_conflict);
+                      if (!hasUnpinnedSlots && !hasSlotsMismatch && !hasSlotsConflict) return null;
                       return (
                         <div className="flex flex-wrap gap-1.5 pt-1">
-                          {hasIommuHazard && (
-                            <span 
-                              title={t('dashboard.iommuHazardTooltip', 'Intel VT-d is active in strict mode with AudioScience hardware. Risk of DMA timeout and DSP crash.')}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                            >
-                              ⚠️ {t('dashboard.iommuHazardBadge', 'VT-d / IOMMU DMA Hazard')}
-                            </span>
-                          )}
                           {hasUnpinnedSlots && (
                             <span 
                               title={t('dashboard.slotsUnpinnedTooltip', 'Multiple soundcards detected without permanent modprobe slot assignment.')}
                               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-blue-500/15 text-blue-400 border border-blue-500/30"
                             >
                               ℹ️ {t('dashboard.slotsUnpinnedBadge', 'ALSA Slots Unpinned')}
+                            </span>
+                          )}
+                          {(hasSlotsMismatch || hasSlotsConflict) && (
+                            <span 
+                              title={t('dashboard.slotsMismatchTooltip', 'Pinned modprobe ALSA slots do not match the currently detected audio hardware.')}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                            >
+                              ⚠️ {t('dashboard.slotsMismatchBadge', 'ALSA Slots Out of Sync')}
                             </span>
                           )}
                         </div>
@@ -814,6 +816,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {builds.filter(b => b.status === 'ready').length}
                 </span>
               </div>
+              {(() => {
+                const std = normalizeBroadcastStandard(settings?.broadcast_standard);
+                const stdLabel = std === '60hz'
+                  ? t('dashboard.broadcastStandard60Hz', '60 Hz (NTSC)')
+                  : t('dashboard.broadcastStandard50Hz', '50 Hz (PAL)');
+                const hasDecklink = Boolean(systemTelemetry?.capabilities?.decklink?.available);
+                const dlFmt = resolveDefaultDecklinkFormat(settings);
+                const dlSuffix = hasDecklink
+                  ? (dlFmt ? ` · ${dlFmt}` : ` · ${t('dashboard.decklinkAutoShort', 'Auto (SDK)')}`)
+                  : '';
+                const tzInfo = systemTelemetry?.server_timezone;
+                const serverTime = systemTelemetry?.server_time_local;
+                const logTzMode = String(settings?.logging_timestamp_tz || 'utc').toLowerCase() === 'local' ? 'Local' : 'UTC';
+                return (
+                  <>
+                    <div className="flex items-center justify-between py-1.5 border-b border-[var(--glass-border)] gap-2">
+                      <span className="text-[11px] text-text-secondary">{t('dashboard.broadcastStandard', 'Broadcast Standard')}</span>
+                      <span className="text-[11px] font-mono font-bold text-brand-lime text-right">
+                        {stdLabel}{dlSuffix}
+                      </span>
+                    </div>
+                    <div
+                      className="flex items-center justify-between py-1.5 border-b border-[var(--glass-border)] gap-2"
+                      title={`${tzInfo?.tz_name || 'UTC'} · ${t('dashboard.logTimestampMode', 'Service Logs')}: ${logTzMode}`}
+                    >
+                      <span className="text-[11px] text-text-secondary">{t('dashboard.hostTimeTimezone', 'Host Time / TZ')}</span>
+                      <span className="text-[11px] font-mono font-bold text-[var(--text-primary)] text-right">
+                        {serverTime ? `${serverTime} ` : ''}
+                        {tzInfo?.tz_abbr ? `${tzInfo.tz_abbr} ` : ''}
+                        {tzInfo?.utc_offset ? `(${tzInfo.utc_offset})` : '—'}
+                        <span className="ml-1.5 text-[9px] px-1.5 py-0.5 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-text-secondary font-normal">
+                          {t('dashboard.logsTzBadge', 'Logs')}: {logTzMode}
+                        </span>
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
               <div className="flex items-center justify-between py-1.5 border-b border-[var(--glass-border)]">
                 <span className="text-[11px] text-text-secondary">{t('dashboard.frontendVersion')}</span>
                 <span className="text-[11px] font-mono font-bold text-brand-lime text-right">
@@ -863,7 +903,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Peer Federation Status */}
           {peers && peers.length > 0 && (
-            <PeerStatusCard peers={peers} onRefreshAll={fetchPeers} />
+            <PeerStatusCard
+              peers={peers}
+              onRefreshAll={fetchPeers}
+              canSync={canAccessDomain(permissions, 'settings', 'admin')}
+            />
           )}
         </div>
       </div>

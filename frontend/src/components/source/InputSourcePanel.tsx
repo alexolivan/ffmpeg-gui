@@ -1,7 +1,37 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SystemCapabilities } from '../codec/codecRegistry';
+import {
+  type BroadcastStandard,
+  getDefaultFramerateForStandard,
+  orderDecklinkFormatOptions,
+} from '../../utils/broadcastStandard';
 import { SearchableSelect, type SelectOption } from '../common/SearchableSelect';
+import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
+import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
+import {
+  evaluateDecklinkSdkCompatibility,
+  evaluatePhysicalDeviceUsage,
+  findAlsaDeviceCapability,
+  formatDecklinkDeviceLabel,
+  formatPhysicalDeviceOptionSuffix,
+  pickFirstAvailableAlsaDevice,
+  resolveDecklinkOptionValue,
+  summarizeAlsaCardAvailability,
+  type DecklinkDeviceCapability,
+} from '../../utils/physicalDeviceUsage';
+import { MediaLibraryIcon, PlayIcon } from '../Icons';
+import { MediaPickerModal } from '../modals/MediaPickerModal';
+import { MediaPreviewModal } from '../modals/MediaPreviewModal';
+import {
+  estimateCronIntervalSeconds,
+  formatAssetSpecs,
+  formatBytes,
+  formatDurationSec,
+  type MediaAssetItem,
+  type MediaAssetSummary,
+  type MediaPickerKindFilter,
+} from '../../utils/mediaHelpers';
 
 const buildInputProviderOptions = (
   localList: any[],
@@ -31,6 +61,7 @@ export interface InputSourceConfig {
   port?: string;
   mode?: string;
   device?: string;
+  device_label?: string;
   name?: string;
   latency?: number;
   pattern?: string;
@@ -45,6 +76,8 @@ export interface InputSourceConfig {
   hwaccel_output_format?: string;
   streamid?: string;
   frames_destination?: string;
+  media_source_mode?: 'managed' | 'manual';
+  media_asset_id?: number | null;
   storage_id?: number | null;
   relative_path?: string;
   provider_service_id?: number | null;
@@ -87,8 +120,16 @@ interface InputSourcePanelProps {
   systemCapabilities?: SystemCapabilities;
   onSyncAlsaAudio?: (alsaDevice: string) => void;
   ffmpegBuildId?: number | null;
+  selectedDecklinkSdkVersion?: string | null;
+  selectedBuildHasDecklink?: boolean | null;
   idPrefix?: string;
   storages?: any[];
+  currentProcessId?: number | string | null;
+  isTask?: boolean;
+  scheduleType?: string;
+  scheduleCron?: string;
+  broadcastStandard?: BroadcastStandard;
+  defaultDecklinkFormat?: string;
 }
 
 const getHubSinkList = (hub: any, key: 'virtual_sinks' | 'remote_sinks'): any[] => {
@@ -119,6 +160,7 @@ const ALL_SOURCE_TYPES = [
 
 const deviceCache: {
   decklinkDevices: string[] | null;
+  decklinkDeviceDetails: Record<string, DecklinkDeviceCapability>;
   decklinkFormats: Record<string, any[]>;
   v4l2Devices: any[] | null;
   v4l2Formats: Record<string, any[]>;
@@ -126,6 +168,7 @@ const deviceCache: {
   alsaHierarchicalCards: any[] | null;
 } = {
   decklinkDevices: null,
+  decklinkDeviceDetails: {},
   decklinkFormats: {},
   v4l2Devices: null,
   v4l2Formats: {},
@@ -142,8 +185,16 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   systemCapabilities,
   onSyncAlsaAudio,
   ffmpegBuildId,
+  selectedDecklinkSdkVersion = null,
+  selectedBuildHasDecklink = null,
   idPrefix = 'input',
   storages = [],
+  currentProcessId = null,
+  isTask = false,
+  scheduleType = 'manual',
+  scheduleCron = '',
+  broadcastStandard = '50hz',
+  defaultDecklinkFormat = '',
 }) => {
   const { t } = useTranslation();
   const decklinkAvailable = systemCapabilities?.decklink?.available ?? true;
@@ -163,6 +214,9 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   };
 
   const [devices, setDevices] = React.useState<string[]>([]);
+  const [showMediaPicker, setShowMediaPicker] = React.useState(false);
+  const [selectedAssetSummary, setSelectedAssetSummary] = React.useState<MediaAssetSummary | MediaAssetItem | null>(null);
+  const [previewAsset, setPreviewAsset] = React.useState<MediaAssetItem | null>(null);
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [formats, setFormats] = React.useState<{ code: string; description: string }[]>([]);
   const [loadingFormats, setLoadingFormats] = React.useState(false);
@@ -173,6 +227,70 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const [loadingV4l2Devices, setLoadingV4l2Devices] = React.useState(false);
   const [v4l2Formats, setV4l2Formats] = React.useState<any[]>([]);
   const [loadingV4l2Formats, setLoadingV4l2Formats] = React.useState(false);
+  const [decklinkDeviceDetails, setDecklinkDeviceDetails] = React.useState<Record<string, DecklinkDeviceCapability>>(
+    deviceCache.decklinkDeviceDetails || {}
+  );
+
+  const resolvedDecklinkValue = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? resolveDecklinkOptionValue(config.device, devices, decklinkDeviceDetails)
+        : '',
+    [config.type, config.device, devices, decklinkDeviceDetails]
+  );
+  const effectiveDecklinkKey = resolvedDecklinkValue || config.device || '';
+
+  const physicalBindings = usePhysicalDeviceBindings(
+    config.type === 'decklink' || config.type === 'v4l2' || config.type === 'alsa'
+  );
+
+  const selectedDecklinkCapability = React.useMemo(
+    () => (config.type === 'decklink' && effectiveDecklinkKey ? decklinkDeviceDetails[effectiveDecklinkKey] || null : null),
+    [config.type, effectiveDecklinkKey, decklinkDeviceDetails]
+  );
+
+  const selectedDecklinkEvaluation = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'decklink',
+            effectiveDecklinkKey,
+            'input',
+            currentProcessId,
+            isTask,
+            selectedDecklinkCapability
+          )
+        : null,
+    [physicalBindings, config.type, effectiveDecklinkKey, currentProcessId, isTask, selectedDecklinkCapability]
+  );
+
+  const decklinkSdkCompat = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? evaluateDecklinkSdkCompatibility(
+            selectedDecklinkSdkVersion,
+            systemCapabilities?.decklink?.driver_version,
+            selectedBuildHasDecklink
+          )
+        : null,
+    [config.type, selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version, selectedBuildHasDecklink]
+  );
+
+  const selectedV4l2Evaluation = React.useMemo(
+    () =>
+      config.type === 'v4l2'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'v4l2',
+            config.device,
+            'input',
+            currentProcessId,
+            isTask
+          )
+        : null,
+    [physicalBindings, config.type, config.device, currentProcessId, isTask]
+  );
   const [manualV4l2Mode, setManualV4l2Mode] = React.useState(false);
 
   // ALSA State
@@ -182,11 +300,56 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const [loadingAlsaDevices, setLoadingAlsaDevices] = React.useState(false);
   const [manualAlsaMode, setManualAlsaMode] = React.useState(false);
 
+  const selectedAlsaCapability = React.useMemo(
+    () => (config.type === 'alsa' ? findAlsaDeviceCapability(config.device, alsaCards) : null),
+    [config.type, config.device, alsaCards]
+  );
+
+  const selectedAlsaEvaluation = React.useMemo(
+    () =>
+      config.type === 'alsa'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'alsa',
+            config.device,
+            'input',
+            currentProcessId,
+            isTask,
+            selectedAlsaCapability
+          )
+        : null,
+    [physicalBindings, config.type, config.device, currentProcessId, isTask, selectedAlsaCapability]
+  );
+
+  const selectedAlsaLabel = React.useMemo(() => {
+    if (selectedAlsaCapability?.name && selectedAlsaCapability?.device) {
+      return `${selectedAlsaCapability.name} (${selectedAlsaCapability.device})`;
+    }
+    return String(config.device ?? '');
+  }, [selectedAlsaCapability, config.device]);
+
   // Virtual Desktop (x11grab) State
   const [desktops, setDesktops] = React.useState<any[]>([]);
   const [loadingDesktops, setLoadingDesktops] = React.useState(false);
   const [manualDesktopMode, setManualDesktopMode] = React.useState(false);
   const [pairedAlsaDevice, setPairedAlsaDevice] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (config.type !== 'file' || !config.media_asset_id) {
+      setSelectedAssetSummary(null);
+      return;
+    }
+    let active = true;
+    fetch(`/api/media/assets/${config.media_asset_id}/summary`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setSelectedAssetSummary(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [config.type, config.media_asset_id]);
 
   React.useEffect(() => {
     let active = true;
@@ -250,7 +413,13 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const [ndiSources, setNdiSources] = React.useState<string[]>([]);
   const [scanningNdi, setScanningNdi] = React.useState(false);
   const [manualNdiMode, setManualNdiMode] = React.useState(false);
-  const [scanResult, setScanResult] = React.useState<{ success: boolean; count: number; error?: string } | null>(null);
+  const [scanResult, setScanResult] = React.useState<{
+    success: boolean;
+    count: number;
+    error?: string;
+    warning?: string;
+    fallbackBuildName?: string;
+  } | null>(null);
 
   const displayedNdiSources = React.useMemo(() => {
     const list = [...ndiSources];
@@ -270,7 +439,12 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         const data = await res.json();
         const sourcesList = data.sources || [];
         setNdiSources(sourcesList);
-        setScanResult({ success: true, count: sourcesList.length });
+        setScanResult({
+          success: true,
+          count: sourcesList.length,
+          warning: data.warning,
+          fallbackBuildName: data.fallback_build_name,
+        });
       } else {
         setScanResult({ success: false, count: 0, error: "Failed to scan" });
       }
@@ -288,9 +462,14 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
 
     if (deviceCache.decklinkDevices !== null) {
       setDevices(deviceCache.decklinkDevices);
+      setDecklinkDeviceDetails(deviceCache.decklinkDeviceDetails || {});
       if (deviceCache.decklinkDevices.length > 0) {
-        const found = deviceCache.decklinkDevices.includes(config.device || '');
-        if (!found && config.device) {
+        const resolved = resolveDecklinkOptionValue(
+          config.device,
+          deviceCache.decklinkDevices,
+          deviceCache.decklinkDeviceDetails || {}
+        );
+        if (!resolved && config.device) {
           setManualDeviceMode(true);
         }
       }
@@ -304,12 +483,15 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         if (!res.ok) throw new Error("Failed to fetch");
         const data = await res.json();
         const inputs = data.inputs || [];
+        const details = data.device_details || {};
         deviceCache.decklinkDevices = inputs;
+        deviceCache.decklinkDeviceDetails = details;
         if (active) {
           setDevices(inputs);
+          setDecklinkDeviceDetails(details);
           if (inputs.length > 0) {
-            const found = inputs.includes(config.device || '');
-            if (!found && config.device) {
+            const resolved = resolveDecklinkOptionValue(config.device, inputs, details);
+            if (!resolved && config.device) {
               setManualDeviceMode(true);
             }
           }
@@ -325,13 +507,13 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   }, [config.type]);
 
   React.useEffect(() => {
-    if (config.type !== 'decklink' || !config.device || manualDeviceMode) {
+    if (config.type !== 'decklink' || !effectiveDecklinkKey || manualDeviceMode) {
       setFormats([]);
       return;
     }
     let active = true;
 
-    const cacheKey = config.device;
+    const cacheKey = effectiveDecklinkKey;
     if (deviceCache.decklinkFormats[cacheKey] !== undefined) {
       setFormats(deviceCache.decklinkFormats[cacheKey]);
       return;
@@ -340,7 +522,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     const fetchFormats = async () => {
       setLoadingFormats(true);
       try {
-        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(config.device || '')}`);
+        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(effectiveDecklinkKey)}`);
         if (!res.ok) throw new Error("Failed to fetch formats");
         const data = await res.json();
         const formatsList = data || [];
@@ -357,7 +539,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     };
     fetchFormats();
     return () => { active = false; };
-  }, [config.type, config.device, manualDeviceMode]);
+  }, [config.type, effectiveDecklinkKey, manualDeviceMode]);
 
   // Fetch V4L2 devices
   React.useEffect(() => {
@@ -438,19 +620,20 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     return () => { active = false; };
   }, [config.type, config.device, manualV4l2Mode]);
 
-  // Fetch ALSA devices
+  // Fetch ALSA devices (hydrating from cache when available, then refreshing kernel busy state)
   const fetchAlsa = React.useCallback(async (force = false) => {
-    if (!force && deviceCache.alsaHierarchicalCards !== null) {
+    const hasCache = !force && deviceCache.alsaHierarchicalCards !== null;
+    if (hasCache && deviceCache.alsaHierarchicalCards !== null) {
       setAlsaCards(deviceCache.alsaHierarchicalCards);
-      const allDevs: any[] = [];
+      const cachedDevs: any[] = [];
       deviceCache.alsaHierarchicalCards.forEach((c: any) => {
-        if (Array.isArray(c.devices)) allDevs.push(...c.devices);
+        if (Array.isArray(c.devices)) cachedDevs.push(...c.devices);
       });
-      setAlsaDevices(allDevs);
-      return;
+      setAlsaDevices(cachedDevs);
+    } else {
+      setLoadingAlsaDevices(true);
     }
 
-    setLoadingAlsaDevices(true);
     try {
       const res = await fetch('/alsa/devices-hierarchical');
       if (!res.ok) throw new Error("Failed to fetch hierarchical ALSA devices");
@@ -465,38 +648,42 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
       deviceCache.alsaDevices = allDevs;
       setAlsaDevices(allDevs);
     } catch (err) {
-      console.error("Error fetching ALSA devices:", err);
-      // Fallback to flat /alsa/devices
-      try {
-        const fallbackRes = await fetch('/alsa/devices');
-        if (fallbackRes.ok) {
-          const flatList = await fallbackRes.json();
-          setAlsaDevices(flatList || []);
-          // Synthesize cards from flat list if hierarchical failed
-          const cardsDict: Record<number, any> = {};
-          (flatList || []).forEach((d: any) => {
-            const m = String(d.device || '').match(/hw:(\d+)/);
-            const cardId = m ? parseInt(m[1], 10) : 0;
-            if (!cardsDict[cardId]) {
-              const cardName = (d.name || `Card ${cardId}`).split(' - ')[0];
-              cardsDict[cardId] = {
-                card_id: cardId,
-                card_name: cardName,
-                card_label: `${cardName} [Card ${cardId}]`,
-                devices: []
-              };
-            }
-            cardsDict[cardId].devices.push(d);
-          });
-          const synthesizedCards = Object.values(cardsDict);
-          deviceCache.alsaHierarchicalCards = synthesizedCards;
-          setAlsaCards(synthesizedCards);
+      if (!hasCache) {
+        console.error("Error fetching ALSA devices:", err);
+        // Fallback to flat /alsa/devices
+        try {
+          const fallbackRes = await fetch('/alsa/devices');
+          if (fallbackRes.ok) {
+            const flatList = await fallbackRes.json();
+            setAlsaDevices(flatList || []);
+            // Synthesize cards from flat list if hierarchical failed
+            const cardsDict: Record<number, any> = {};
+            (flatList || []).forEach((d: any) => {
+              const m = String(d.device || '').match(/hw:(\d+)/);
+              const cardId = m ? parseInt(m[1], 10) : 0;
+              if (!cardsDict[cardId]) {
+                const cardName = (d.name || `Card ${cardId}`).split(' - ')[0];
+                cardsDict[cardId] = {
+                  card_id: cardId,
+                  card_name: cardName,
+                  card_label: `${cardName} [Card ${cardId}]`,
+                  devices: []
+                };
+              }
+              cardsDict[cardId].devices.push(d);
+            });
+            const synthesizedCards = Object.values(cardsDict);
+            deviceCache.alsaHierarchicalCards = synthesizedCards;
+            setAlsaCards(synthesizedCards);
+          }
+        } catch (fbErr) {
+          console.error("Fallback ALSA query also failed:", fbErr);
         }
-      } catch (fbErr) {
-        console.error("Fallback ALSA query also failed:", fbErr);
       }
     } finally {
-      setLoadingAlsaDevices(false);
+      if (!hasCache) {
+        setLoadingAlsaDevices(false);
+      }
     }
   }, []);
 
@@ -523,6 +710,13 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
       return;
     }
 
+    const matchedCap = findAlsaDeviceCapability(curDev, alsaCards);
+    if (matchedCap && matchedCap.card_index !== undefined && matchedCap.card_index !== null) {
+      setSelectedCardId(matchedCap.card_index);
+      setManualAlsaMode(false);
+      return;
+    }
+
     const matchedCard = alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
     if (matchedCard) {
       setSelectedCardId(matchedCard.card_id);
@@ -538,6 +732,11 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
     const curDev = (config.device || '').trim();
     if (!curDev || curDev === 'default') {
       setSelectedCardId('__default__');
+      return;
+    }
+    const matchedCap = findAlsaDeviceCapability(curDev, alsaCards);
+    if (matchedCap && matchedCap.card_index !== undefined && matchedCap.card_index !== null) {
+      setSelectedCardId(matchedCap.card_index);
       return;
     }
     for (const card of alsaCards) {
@@ -668,17 +867,30 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
           update({
             type: newType,
             path: '', host: '', port: '', mode: ['srt', 'tcp'].includes(newType) ? 'listener' : undefined, device: '', name: '',
+            provider_service_id: undefined,
+            peer_node_id: undefined,
+            peer_service_id: undefined,
+            mediamtx_mode: undefined,
+            service_target: undefined,
+            mediamtx_target_type: undefined,
+            path_id: undefined,
+            stream_action: undefined,
+            icecast_mode: undefined,
+            icecast_target_type: undefined,
             pattern: newType === 'lavfi_video' ? 'testsrc' : newType === 'lavfi_audio' ? 'sine' : '',
             size: newType === 'lavfi_video' ? '1920x1080' : undefined,
-            rate: newType === 'lavfi_video' ? '25' : undefined,
+            rate: newType === 'lavfi_video' ? String(getDefaultFramerateForStandard(broadcastStandard)) : undefined,
             frequency: newType === 'lavfi_audio' ? 1000 : undefined,
             ...(newType === 'desktop' ? {
               display_num: defaultDeskCfg.display_num !== undefined ? String(defaultDeskCfg.display_num) : '99',
               video_size: defaultDeskCfg.resolution || '1920x1080',
-              framerate: defaultDeskCfg.framerate !== undefined ? Number(defaultDeskCfg.framerate) : 30,
+              framerate: defaultDeskCfg.framerate !== undefined ? Number(defaultDeskCfg.framerate) : getDefaultFramerateForStandard(broadcastStandard),
               provider_service_id: defaultDesk ? defaultDesk.id : null,
               draw_mouse: 0,
             } : {}),
+            ...(newType === 'decklink'
+              ? { format_code: defaultDecklinkFormat || '' }
+              : {}),
             ...(newType === 'pipewire' ? (() => {
               const firstHub = pipewireHubs[0];
               const vSinks = getHubSinkList(firstHub, 'virtual_sinks');
@@ -704,41 +916,203 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
       </select>
 
       {/* ── Type-specific fields ── */}
-      {config.type === 'file' && (
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label htmlFor={`${idPrefix}-storage`} className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">{t('sources.mediaStorage')}</label>
-            <SearchableSelect
-              id={`${idPrefix}-storage`}
-              accent="lime"
-              wrapLabels
-              maxDropdownWidth={440}
-              buttonClassName="p-1.5"
-              value={config.storage_id ? String(config.storage_id) : ''}
-              onChange={val => update({ storage_id: val ? Number(val) : null })}
-              options={[
-                { value: '', label: t('sources.selectStorage') },
-                ...storages.filter((s: any) => s.type === 'media').map((s: any) => ({
-                  value: String(s.id),
-                  label: `${s.name} (${s.path})`,
-                })),
-              ]}
-            />
+      {config.type === 'file' && (() => {
+        const isManagedFile =
+          config.media_source_mode === 'managed' ||
+          (config.media_source_mode !== 'manual' && Boolean(config.media_asset_id));
+
+        const pickerKindFilter: MediaPickerKindFilter = allowedTypes
+          ? (allowedTypes.includes('alsa') && !allowedTypes.includes('desktop')
+              ? 'audio_compatible'
+              : !allowedTypes.includes('alsa')
+                ? 'video_compatible'
+                : 'any')
+          : 'any';
+
+        const cronIntervalSec = isTask && scheduleType === 'recurring'
+          ? estimateCronIntervalSeconds(scheduleCron)
+          : null;
+        const durationExceedsCron = Boolean(
+          cronIntervalSec &&
+          selectedAssetSummary?.duration_sec &&
+          selectedAssetSummary.duration_sec > cronIntervalSec
+        );
+
+        const openPreviewForSelected = async () => {
+          if (!config.media_asset_id) return;
+          try {
+            const res = await fetch(`/api/media/assets/${config.media_asset_id}`);
+            if (res.ok) {
+              const fullAsset: MediaAssetItem = await res.json();
+              setPreviewAsset(fullAsset);
+            }
+          } catch {
+            // Keep silent if forbidden by cross-ref rule
+          }
+        };
+
+        return (
+          <div className="space-y-2.5">
+            {/* Dual Mode Selector: Media Manager vs Manual Path */}
+            <div className="flex items-center gap-1.5 bg-[var(--input-bg)] p-1 rounded-lg border border-[var(--glass-border)] w-fit">
+              <button
+                type="button"
+                onClick={() => update({ media_source_mode: 'managed' })}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                  isManagedFile
+                    ? 'bg-brand-lime text-black shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('sources.mediaManagerMode', 'Media Manager')}
+              </button>
+              <button
+                type="button"
+                onClick={() => update({ media_source_mode: 'manual', media_asset_id: null })}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                  !isManagedFile
+                    ? 'bg-brand-lime text-black shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('sources.manualPathMode', 'Manual Path')}
+              </button>
+            </div>
+
+            {isManagedFile ? (
+              <div className="p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0 space-y-0.5">
+                  {config.media_asset_id ? (
+                    <>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <MediaLibraryIcon size={14} className="text-brand-lime shrink-0" />
+                        <strong className="text-xs font-bold text-[var(--text-primary)] truncate">
+                          {selectedAssetSummary?.filename || config.relative_path || `#${config.media_asset_id}`}
+                        </strong>
+                        {selectedAssetSummary?.status === 'missing' && (
+                          <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
+                            {t('media.statusMissing', 'Missing')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
+                        {selectedAssetSummary
+                          ? `${formatAssetSpecs(selectedAssetSummary)} · ${formatBytes(selectedAssetSummary.size_bytes)}`
+                          : config.relative_path || t('common.loading', 'Loading...')}
+                      </div>
+                    </>
+                  ) : (
+                    <span className="text-xs text-[var(--text-secondary)]">
+                      {t('sources.noMediaAssetSelected', 'No media file selected from Media Manager yet.')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {config.media_asset_id && selectedAssetSummary && ('can_preview' in selectedAssetSummary ? selectedAssetSummary.can_preview : true) && (
+                    <button
+                      type="button"
+                      onClick={() => void openPreviewForSelected()}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] text-xs text-[var(--text-primary)] hover:border-brand-lime/40 cursor-pointer flex items-center gap-1"
+                    >
+                      <PlayIcon size={12} />
+                      <span>{t('media.previewBtn', 'Inspect')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowMediaPicker(true)}
+                    className="px-3 py-1.5 rounded-lg bg-brand-lime/15 hover:bg-brand-lime/25 text-brand-lime border border-brand-lime/40 text-xs font-bold cursor-pointer"
+                  >
+                    {t('sources.browseMediaManager', 'Browse Media Manager')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor={`${idPrefix}-storage`} className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">{t('sources.mediaStorage')}</label>
+                  <SearchableSelect
+                    id={`${idPrefix}-storage`}
+                    accent="lime"
+                    wrapLabels
+                    maxDropdownWidth={440}
+                    buttonClassName="p-1.5"
+                    value={config.storage_id ? String(config.storage_id) : ''}
+                    onChange={val => update({ storage_id: val ? Number(val) : null })}
+                    options={[
+                      { value: '', label: t('sources.selectStorage') },
+                      ...storages.filter((s: any) => s.type === 'media').map((s: any) => ({
+                        value: String(s.id),
+                        label: `${s.name} (${s.path})`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`${idPrefix}-relative-path`} className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
+                    {config.storage_id ? t('sources.relativePath') : t('sources.manualFilePath', 'File Path / Relative Path')}
+                  </label>
+                  <input
+                    type="text"
+                    id={`${idPrefix}-relative-path`}
+                    name="relative_path"
+                    placeholder={config.storage_id ? 'e.g. movies/clip.mp4' : '/path/to/clip.mp4'}
+                    className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime font-mono"
+                    value={config.storage_id ? (config.relative_path || '') : (config.path || config.relative_path || '')}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (config.storage_id) {
+                        update({ relative_path: val });
+                      } else {
+                        update({ path: val, relative_path: val });
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* File Input Semantics Info + Cron Overlap Warning */}
+            <div className="text-[10px] text-[var(--text-secondary)] bg-[var(--input-bg)] px-2.5 py-1.5 rounded-lg border border-[var(--glass-border)]">
+              {isTask
+                ? t('sources.taskFileSingleHint', 'Scheduled Task: file plays once without looping; overlapping parallel runs are prevented automatically.')
+                : t('sources.serviceFileLoopHint', '24/7 Service: file plays in an infinite real-time loop (-stream_loop -1 -re).')}
+            </div>
+
+            {durationExceedsCron && cronIntervalSec && selectedAssetSummary?.duration_sec && (
+              <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-amber-400 text-[11px] leading-snug">
+                ⚠ {t('sources.taskDurationCronWarning', 'File duration ({{fileDur}}) exceeds the cron interval (~{{cronSec}}s). Overlapping triggers will be skipped cleanly by the Scheduler while an execution is still running.', {
+                  fileDur: formatDurationSec(selectedAssetSummary.duration_sec),
+                  cronSec: cronIntervalSec,
+                })}
+              </div>
+            )}
+
+            {showMediaPicker && (
+              <MediaPickerModal
+                mode="selectAsset"
+                kindFilter={pickerKindFilter}
+                initialStorageId={config.storage_id ?? null}
+                onClose={() => setShowMediaPicker(false)}
+                onSelectAsset={(asset) => {
+                  setSelectedAssetSummary(asset);
+                  update({
+                    media_source_mode: 'managed',
+                    media_asset_id: asset.id,
+                    storage_id: asset.storage_id,
+                    relative_path: asset.relative_path,
+                  });
+                }}
+              />
+            )}
+
+            {previewAsset && (
+              <MediaPreviewModal API="" asset={previewAsset} onClose={() => setPreviewAsset(null)} />
+            )}
           </div>
-          <div>
-            <label htmlFor={`${idPrefix}-relative-path`} className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">{t('sources.relativePath')}</label>
-            <input
-              type="text"
-              id={`${idPrefix}-relative-path`}
-              name="relative_path"
-              placeholder="e.g. movies/clip.mp4"
-              className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime font-mono"
-              value={config.relative_path || ''}
-              onChange={e => update({ relative_path: e.target.value })}
-            />
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ── Virtual Desktop (x11grab) Input Panel ── */}
       {config.type === 'desktop' && (() => {
@@ -746,7 +1120,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         const dCfg = selectedDesktop?.config?.desktop_config || selectedDesktop?.config || {};
         const nativeDisplay = dCfg.display_num !== undefined ? String(dCfg.display_num) : '99';
         const nativeRes = dCfg.resolution || '1920x1080';
-        const nativeFps = dCfg.framerate !== undefined ? Number(dCfg.framerate) : 30;
+        const nativeFps = dCfg.framerate !== undefined ? Number(dCfg.framerate) : getDefaultFramerateForStandard(broadcastStandard);
 
         const currentDisplay = config.display_num !== undefined && config.display_num !== ''
           ? String(config.display_num).replace(/^:/, '').replace(/\.0$/, '')
@@ -754,7 +1128,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         const currentRes = config.video_size || config.size || (selectedDesktop ? nativeRes : '1920x1080');
         const currentFps = config.framerate !== undefined && config.framerate !== ''
           ? Number(config.framerate)
-          : (config.rate !== undefined && config.rate !== '' ? Number(config.rate) : (selectedDesktop ? nativeFps : 30));
+          : (config.rate !== undefined && config.rate !== '' ? Number(config.rate) : (selectedDesktop ? nativeFps : getDefaultFramerateForStandard(broadcastStandard)));
         const drawMouse = Boolean(config.draw_mouse === 1 || config.draw_mouse === true);
 
         const isFpsMatched = selectedDesktop ? currentFps === nativeFps : true;
@@ -776,7 +1150,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             const tCfg = target.config?.desktop_config || target.config || {};
             const tDisplay = tCfg.display_num !== undefined ? String(tCfg.display_num) : '99';
             const tRes = tCfg.resolution || '1920x1080';
-            const tFps = tCfg.framerate !== undefined ? Number(tCfg.framerate) : 30;
+            const tFps = tCfg.framerate !== undefined ? Number(tCfg.framerate) : getDefaultFramerateForStandard(broadcastStandard);
             update({
               provider_service_id: provId,
               display_num: tDisplay,
@@ -1023,8 +1397,8 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   value={currentFps}
                   min={1}
                   max={120}
-                  onChange={e => update({ framerate: Number(e.target.value) || 30 })}
-                  placeholder="30"
+                  onChange={e => update({ framerate: Number(e.target.value) || getDefaultFramerateForStandard(broadcastStandard) })}
+                  placeholder={String(getDefaultFramerateForStandard(broadcastStandard))}
                   className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-brand-lime font-mono"
                 />
                 <div className="flex items-center gap-1 mt-1">
@@ -3056,6 +3430,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                         <input
                           type="text"
                           id={`${idPrefix}-srt-remote-user`}
+                          autoComplete="off"
                           placeholder="e.g. consumer"
                           className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-brand-lime"
                           value={config.read_user || config.auth_user || ''}
@@ -3069,6 +3444,9 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                         <input
                           type="password"
                           id={`${idPrefix}-srt-remote-pass`}
+                          autoComplete="new-password"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
                           placeholder="••••••••"
                           className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-brand-lime"
                           value={config.read_pass || config.auth_pass || ''}
@@ -3124,6 +3502,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       type="text"
                       id={`${idPrefix}-host`}
                       name="host"
+                      autoComplete="off"
                       placeholder={config.mode === 'listener' ? "0.0.0.0 (all interfaces)" : "e.g. 52.210.205.135"}
                       className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-blue-400"
                       value={config.host || ''}
@@ -3139,6 +3518,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       type="text"
                       id={`${idPrefix}-port`}
                       name="port"
+                      autoComplete="off"
                       placeholder="9000"
                       className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-blue-400"
                       value={config.port || ''}
@@ -3171,6 +3551,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       type="text"
                       id={`${idPrefix}-streamid`}
                       name="streamid"
+                      autoComplete="off"
                       placeholder="e.g. input_stream_1"
                       className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-blue-400"
                       value={config.streamid || ''}
@@ -3187,6 +3568,9 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       type="password"
                       id={`${idPrefix}-passphrase`}
                       name="passphrase"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       placeholder={t('sources.srtPassphrasePlaceholder', 'Enter passphrase (optional)...')}
                       className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-blue-400"
                       value={config.passphrase || ''}
@@ -3309,6 +3693,23 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
           )}
           {!scanningNdi && scanResult && (
             <div className="space-y-1 mt-1.5">
+              {scanResult.warning === 'fallback_ndi_build' && (
+                <p className="text-[10px] font-bold text-amber-400">
+                  {t(
+                    'sources.ndiScanFallbackBuildWarning',
+                    'Selected/default FFmpeg build lacks NDI support; scanned using "{{buildName}}". Remember to select an NDI-enabled FFmpeg build in this service.',
+                    { buildName: scanResult.fallbackBuildName || 'NDI Build' }
+                  )}
+                </p>
+              )}
+              {scanResult.warning === 'no_ndi_build' && (
+                <p className="text-[10px] font-bold text-red-400">
+                  {t(
+                    'sources.ndiNoBuildInstalled',
+                    'No FFmpeg build compiled with NDI (libndi_newtek) support was found on this node.'
+                  )}
+                </p>
+              )}
               <p className={`text-[10px] font-bold ${scanResult.success && scanResult.count > 0 ? 'text-brand-lime' : 'text-brand-orange'}`}>
                 {scanResult.success 
                   ? (scanResult.count > 0 
@@ -3388,7 +3789,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   placeholder="Device name (e.g. DeckLink Mini Recorder)"
                   className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
                   value={config.device || ''}
-                  onChange={e => update({ device: e.target.value })}
+                  onChange={e => update({ device: e.target.value, device_label: undefined })}
                 />
               </div>
             ) : (
@@ -3401,18 +3802,37 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       wrapLabels
                       maxDropdownWidth={440}
                       buttonClassName="p-1.5"
-                      value={config.device || ''}
+                      value={effectiveDecklinkKey}
                       onChange={val => {
                         if (val === '__manual__') {
                           setManualDeviceMode(true);
-                          update({ device: '' });
+                          update({ device: '', device_label: undefined });
                         } else {
-                          update({ device: val });
+                          const cap = decklinkDeviceDetails[val] || null;
+                          update({
+                            device: val,
+                            device_label: val && cap ? formatDecklinkDeviceLabel(val, cap, t) : undefined,
+                          });
                         }
                       }}
                       options={[
                         { value: '', label: t('sources.selectDevice') },
-                        ...devices.map(d => ({ value: d, label: d })),
+                        ...devices.map(d => {
+                          const cap = decklinkDeviceDetails[d] || null;
+                          const evalRes = evaluatePhysicalDeviceUsage(
+                            physicalBindings,
+                            'decklink',
+                            d,
+                            'input',
+                            currentProcessId,
+                            isTask,
+                            cap
+                          );
+                          return {
+                            value: d,
+                            label: `${formatDecklinkDeviceLabel(d, cap, t)}${formatPhysicalDeviceOptionSuffix(evalRes, t, cap)}`,
+                          };
+                        }),
                         { value: '__manual__', label: t('sources.manualInput') },
                       ]}
                     />
@@ -3426,14 +3846,19 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                           placeholder="Device Name"
                           className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
                           value={config.device || ''}
-                          onChange={e => update({ device: e.target.value })}
+                          onChange={e => update({ device: e.target.value, device_label: undefined })}
                         />
                         <button
                           type="button"
                           className="px-2.5 bg-white/10 hover:bg-white/20 rounded-lg text-xs transition-colors shrink-0"
                           onClick={() => {
                             setManualDeviceMode(false);
-                            update({ device: devices[0] || '' });
+                            const firstDev = devices[0] || '';
+                            const cap = firstDev ? decklinkDeviceDetails[firstDev] || null : null;
+                            update({
+                              device: firstDev,
+                              device_label: firstDev && cap ? formatDecklinkDeviceLabel(firstDev, cap, t) : undefined,
+                            });
                           }}
                         >
                           {t('common.list')}
@@ -3442,8 +3867,41 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                     </div>
                   )}
                 </div>
+                {!manualDeviceMode &&
+                  config.device &&
+                  resolvedDecklinkValue &&
+                  resolvedDecklinkValue !== config.device &&
+                  selectedDecklinkCapability?.is_duplicate_name && (() => {
+                    const humanLabel = formatDecklinkDeviceLabel(resolvedDecklinkValue, selectedDecklinkCapability, t);
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)]">
+                        <span className="text-[var(--text-secondary)]">
+                          ⚠️ {t('physicalDeviceUsage.legacyNameHint', { label: humanLabel })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            update({
+                              device: resolvedDecklinkValue,
+                              device_label: humanLabel,
+                            })
+                          }
+                          className="px-2 py-0.5 rounded bg-brand-lime text-black font-bold text-[10px] hover:opacity-90 cursor-pointer shrink-0"
+                        >
+                          {t('physicalDeviceUsage.pinCardBtn', { label: humanLabel })}
+                        </button>
+                      </div>
+                    );
+                  })()}
               </div>
             )}
+            <PhysicalDeviceUsageBanner
+              evaluation={selectedDecklinkEvaluation}
+              deviceLabel={formatDecklinkDeviceLabel(effectiveDecklinkKey, selectedDecklinkCapability, t)}
+              currentDirection="input"
+              capability={selectedDecklinkCapability}
+              sdkCompatibility={decklinkSdkCompat}
+            />
           </div>
 
           <div>
@@ -3514,13 +3972,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                 buttonClassName="p-1.5 font-mono"
                 value={config.format_code || ''}
                 onChange={val => update({ format_code: val })}
-                options={[
-                  { value: '', label: t('sources.defaultAutoSdk') },
-                  ...formats.map(f => ({
-                    value: f.code,
-                    label: `${f.code} (${f.description})`,
-                  })),
-                ]}
+                options={orderDecklinkFormatOptions(formats, broadcastStandard, t('sources.defaultAutoSdk'))}
               />
             )}
           </div>
@@ -3546,17 +3998,31 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                     const curDev = (config.device || '').trim();
                     if (!curDev || curDev === 'default') {
                       setSelectedCardId('__default__');
-                      update({ device: 'default' });
+                      update({ device: 'default', device_label: undefined });
                     } else {
-                      const matchCard = alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
+                      const matchCap = findAlsaDeviceCapability(curDev, alsaCards);
+                      const matchCard =
+                        (matchCap?.card_index !== undefined && matchCap?.card_index !== null
+                          ? alsaCards.find(c => String(c.card_id) === String(matchCap.card_index))
+                          : undefined) ||
+                        alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
                       if (matchCard) {
                         setSelectedCardId(matchCard.card_id);
                       } else if (alsaCards.length > 0 && alsaCards[0].devices?.length > 0) {
                         setSelectedCardId(alsaCards[0].card_id);
-                        update({ device: alsaCards[0].devices[0].device });
+                        const firstDev = pickFirstAvailableAlsaDevice(
+                          alsaCards[0].devices,
+                          physicalBindings,
+                          'input',
+                          currentProcessId,
+                          isTask,
+                          alsaCards[0]
+                        );
+                        const matched = (alsaCards[0].devices || []).find((d: any) => d.device === firstDev);
+                        update({ device: firstDev, device_label: matched?.name || undefined });
                       } else {
                         setSelectedCardId('__default__');
-                        update({ device: 'default' });
+                        update({ device: 'default', device_label: undefined });
                       }
                     }
                   }}
@@ -3614,7 +4080,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                 placeholder="hw:0,0 or default"
                 className="w-full bg-input-bg border border-glass-border rounded-lg p-2 text-xs text-text-primary outline-none focus:border-purple-400 font-mono transition-all"
                 value={config.device || ''}
-                onChange={e => update({ device: e.target.value })}
+                onChange={e => update({ device: e.target.value, device_label: undefined })}
               />
               <span className="text-[10px] text-text-secondary block">
                 {t('sources.alsaDeviceManualHelp', 'Specify custom ALSA device string (e.g. hw:0,0, hw:2,0,1, plughw:1,0 or default).')}
@@ -3631,7 +4097,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                 placeholder="ALSA Device ID (e.g. hw:0,0)"
                 className="w-full bg-input-bg border border-glass-border rounded-lg p-1.5 text-xs text-text-primary outline-none font-mono"
                 value={config.device || ''}
-                onChange={e => update({ device: e.target.value })}
+                onChange={e => update({ device: e.target.value, device_label: undefined })}
               />
             </div>
           ) : (
@@ -3651,28 +4117,49 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   onChange={newCardId => {
                     if (newCardId === '__default__') {
                       setSelectedCardId('__default__');
-                      update({ device: 'default' });
+                      update({ device: 'default', device_label: undefined });
                       return;
                     }
                     setSelectedCardId(newCardId);
                     if (newCardId === '') {
-                      update({ device: '' });
+                      update({ device: '', device_label: undefined });
                       return;
                     }
                     const card = alsaCards.find(c => String(c.card_id) === String(newCardId));
                     if (card && card.devices && card.devices.length > 0) {
-                      update({ device: card.devices[0].device });
+                      const nextDev = pickFirstAvailableAlsaDevice(
+                        card.devices,
+                        physicalBindings,
+                        'input',
+                        currentProcessId,
+                        isTask,
+                        card
+                      );
+                      const matched = card.devices.find((d: any) => d.device === nextDev);
+                      update({ device: nextDev, device_label: matched?.name || undefined });
                     } else {
-                      update({ device: '' });
+                      update({ device: '', device_label: undefined });
                     }
                   }}
                   options={[
                     { value: '__default__', label: `🌟 ${t('sources.defaultDevice', 'System Default (default)')}` },
                     { value: '', label: t('sources.alsaSelectCard') },
-                    ...alsaCards.map(c => ({
-                      value: String(c.card_id),
-                      label: `🎛️ ${c.card_label || `${c.card_name} [Card ${c.card_id}]`}`,
-                    })),
+                    ...alsaCards.map(c => {
+                      const summary = summarizeAlsaCardAvailability(c, physicalBindings, 'input', currentProcessId, isTask);
+                      const statusBadge =
+                        summary.total === 0
+                          ? ''
+                          : summary.available === 0
+                          ? ` · 🔴 ${t('physicalDeviceUsage.alsaCardAllBusy', 'All in use ({{total}})', { total: summary.total })}`
+                          : ` · 🟢 ${t('physicalDeviceUsage.alsaCardAvailable', '{{available}}/{{total}} available', {
+                              available: summary.available,
+                              total: summary.total,
+                            })}`;
+                      return {
+                        value: String(c.card_id),
+                        label: `🎛️ ${c.card_label || `${c.card_name} [Card ${c.card_id}]`}${statusBadge}`,
+                      };
+                    }),
                   ]}
                 />
               </div>
@@ -3686,22 +4173,42 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   {(() => {
                     const currentCard = alsaCards.find(c => String(c.card_id) === String(selectedCardId));
                     const subdevices = currentCard ? (currentCard.devices || []) : alsaDevices;
+                    const resolvedValue = selectedAlsaCapability?.device || config.device || '';
 
                     return (
                       <SearchableSelect
                         id={`${idPrefix}-alsa-subdevice`}
                         accent="lime"
                         wrapLabels
-                        maxDropdownWidth={460}
+                        maxDropdownWidth={560}
                         disabled={subdevices.length === 0}
-                        value={config.device || ''}
-                        onChange={val => update({ device: val })}
+                        value={resolvedValue}
+                        onChange={val => {
+                          const matched = subdevices.find((d: any) => d.device === val);
+                          update({ device: val, device_label: matched?.name || undefined });
+                        }}
                         options={[
                           { value: '', label: t('sources.alsaSelectSubdevice') },
-                          ...subdevices.map((d: any) => ({
-                            value: d.device,
-                            label: `${d.name} (${d.device})`,
-                          })),
+                          ...subdevices.map((d: any) => {
+                            const ev = evaluatePhysicalDeviceUsage(
+                              physicalBindings,
+                              'alsa',
+                              d.device,
+                              'input',
+                              currentProcessId,
+                              isTask,
+                              {
+                                card_index: currentCard?.card_id ?? d.card_index,
+                                card_alsa_id: currentCard?.card_alsa_id ?? d.card_alsa_id,
+                                ...d,
+                              }
+                            );
+                            const suffix = formatPhysicalDeviceOptionSuffix(ev, t);
+                            return {
+                              value: d.device,
+                              label: `${d.name} (${d.device})${suffix}`,
+                            };
+                          }),
                         ]}
                       />
                     );
@@ -3709,6 +4216,15 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {!loadingAlsaDevices && config.device && String(config.device).trim() !== 'default' && (
+            <PhysicalDeviceUsageBanner
+              evaluation={selectedAlsaEvaluation}
+              deviceLabel={selectedAlsaLabel}
+              currentDirection="input"
+              deviceKind="alsa"
+            />
           )}
         </div>
       )}
@@ -3849,7 +4365,7 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                   placeholder="Device Path (e.g. /dev/video0)"
                   className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
                   value={config.device || ''}
-                  onChange={e => update({ device: e.target.value })}
+                  onChange={e => update({ device: e.target.value, device_label: undefined })}
                 />
               </div>
             ) : (
@@ -3866,17 +4382,28 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                       onChange={val => {
                         if (val === '__manual__') {
                           setManualV4l2Mode(true);
-                          update({ device: '' });
+                          update({ device: '', device_label: undefined });
                         } else {
-                          update({ device: val });
+                          const matched = v4l2Devices.find(d => d.device === val);
+                          update({ device: val, device_label: matched?.name || undefined });
                         }
                       }}
                       options={[
                         { value: '', label: t('sources.selectV4l2') },
-                        ...v4l2Devices.map(d => ({
-                          value: d.device,
-                          label: `${d.name} (${d.device})`,
-                        })),
+                        ...v4l2Devices.map(d => {
+                          const evalRes = evaluatePhysicalDeviceUsage(
+                            physicalBindings,
+                            'v4l2',
+                            d.device,
+                            'input',
+                            currentProcessId,
+                            isTask
+                          );
+                          return {
+                            value: d.device,
+                            label: `${d.name} (${d.device})${formatPhysicalDeviceOptionSuffix(evalRes, t)}`,
+                          };
+                        }),
                         { value: '__manual__', label: t('sources.manualInput') },
                       ]}
                     />
@@ -3888,14 +4415,15 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                           placeholder="Device Path (e.g. /dev/video0)"
                           className="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs outline-none"
                           value={config.device || ''}
-                          onChange={e => update({ device: e.target.value })}
+                          onChange={e => update({ device: e.target.value, device_label: undefined })}
                         />
                         <button
                           type="button"
                           className="px-2.5 bg-white/10 hover:bg-white/20 rounded-lg text-xs transition-colors shrink-0"
                           onClick={() => {
                             setManualV4l2Mode(false);
-                            update({ device: v4l2Devices[0]?.device || '' });
+                            const firstV4l2 = v4l2Devices[0];
+                            update({ device: firstV4l2?.device || '', device_label: firstV4l2?.name || undefined });
                           }}
                         >
                           {t('common.list')}
@@ -3904,6 +4432,11 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
                     </div>
                   )}
                 </div>
+                <PhysicalDeviceUsageBanner
+                  evaluation={selectedV4l2Evaluation}
+                  deviceLabel={config.device || ''}
+                  currentDirection="input"
+                />
               </div>
             )}
           </div>

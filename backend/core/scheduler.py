@@ -24,26 +24,26 @@ class Scheduler:
         now = datetime.utcnow()
         with self.db_session_factory() as session:
             try:
-                # 1. Recurring tasks: recalibrate next_run to next valid future occurrence
-                stale_recurring = (
+                # 1. Recurring tasks: recalibrate next_run in current server local timezone (DST-safe)
+                # Covers both stale missed timestamps and legacy UTC-evaluated schedules on upgrade
+                active_recurring = (
                     session.query(ScheduledTask)
                     .filter(
                         ScheduledTask.is_active == True,
                         ScheduledTask.schedule_type == 'recurring',
                         ScheduledTask.schedule_cron != None,
-                        ScheduledTask.next_run != None,
-                        ScheduledTask.next_run < now
                     )
                     .all()
                 )
-                for task in stale_recurring:
+                for task in active_recurring:
                     try:
                         new_next = CronHelper.get_next_run(task.schedule_cron, now)
-                        self.logger.info(
-                            f"Scheduler: Recalibrating stale next_run for recurring task '{task.name}' "
-                            f"(was {task.next_run}) to next future occurrence: {new_next}"
-                        )
-                        task.next_run = new_next
+                        if task.next_run != new_next:
+                            self.logger.info(
+                                f"Scheduler: Recalibrating next_run for recurring task '{task.name}' "
+                                f"(was {task.next_run}) to next future occurrence: {new_next}"
+                            )
+                            task.next_run = new_next
                     except Exception as e:
                         self.logger.error(f"Scheduler: Failed to recalibrate cron for task {task.name}: {e}")
 
@@ -112,6 +112,32 @@ class Scheduler:
             )
 
             for task in due_tasks:
+                # Overlap Guard: never launch parallel executions of the same scheduled task
+                active_exec = (
+                    session.query(TaskExecution)
+                    .filter(
+                        TaskExecution.task_id == task.id,
+                        TaskExecution.status.in_(("pending", "running", "retrying")),
+                    )
+                    .first()
+                )
+                if active_exec:
+                    self.logger.warning(
+                        f"Scheduler Overlap Guard: skipping due run for task '{task.name}' "
+                        f"(id={task.id}) because execution #{active_exec.id} is still '{active_exec.status}'."
+                    )
+                    if task.schedule_type == 'one_shot':
+                        task.next_run = None
+                    elif task.schedule_type == 'recurring' and task.schedule_cron:
+                        try:
+                            task.next_run = CronHelper.get_next_run(task.schedule_cron, now)
+                        except Exception as e:
+                            self.logger.error(f"Failed to calculate next run for task {task.name}: {e}")
+                            task.next_run = None
+                            task.is_active = False
+                    session.commit()
+                    continue
+
                 self.logger.info(f"Triggering scheduled task: {task.name} (due at {task.next_run})")
                 
                 # Create execution record

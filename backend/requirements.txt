@@ -14,3 +14,4 @@ josepy
 cryptography
 PyYAML
 httpx
+pyzmq>=25.0.0

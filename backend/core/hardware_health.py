@@ -382,18 +382,17 @@ class HardwareHealthManager:
         except Exception as e:
             logger.debug(f"Magewell telemetry query skipped: {e}")
 
-        # DeckLink bus check
+        # DeckLink bus check (grouped into physical cards with human labels)
         decklink_cards: List[Dict[str, Any]] = []
         try:
             from core.decklink_manager import DecklinkManager
             dl_mgr = DecklinkManager()
             dl_devs = dl_mgr.list_devices_sync()
-            for dev in dl_devs:
-
+            for card in DecklinkManager.group_physical_cards(dl_devs):
                 decklink_cards.append({
-                    "id": dev.get("id"),
-                    "name": dev.get("name", "Blackmagic DeckLink"),
-                    "pcie_link": dev.get("pcie_status", "OK"),
+                    "id": card["card_group_id"],
+                    "name": card["card_label"],
+                    "pcie_link": card["channels"][0].get("pcie_status", "OK") if card.get("channels") else "OK",
                     "status": "normal",
                 })
         except Exception as e:

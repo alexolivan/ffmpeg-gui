@@ -722,6 +722,108 @@ class TestPipeWireMatrixSupervisor(unittest.IsolatedAsyncioTestCase):
         self.assertIn("aes_bus0:monitor_FR", d_calls[0].args)
         self.assertIn("aes_bus0:playback_FR", d_calls[0].args)
 
+    def test_resolve_desired_links_active_zmq_fallback_and_primary_coexistence(self):
+        """Emits fallback monitor_capture links only when ZMQ fallback is active, without colliding with primary links."""
+        with self.Session() as session:
+            hub = Service(
+                id=self.hub_id,
+                name="PipeWire Hub",
+                service_type="pipewire_hub",
+                status="running",
+                config={
+                    "virtual_sinks": [
+                        {"id": "master_bus", "name": "Master Bus", "channels": 2},
+                        {"id": "aux_bus", "name": "Aux Bus", "channels": 2},
+                    ]
+                }
+            )
+            svc_fb_only = Service(
+                id=40,
+                name="Icecast ALSA+PW Fallback",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {"input1": {"type": "alsa", "device": "hw:0,0"}},
+                    "signal_watchdog": {
+                        "enabled": True,
+                        "silence_enabled": True,
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "input1": {"type": "pipewire", "provider_service_id": self.hub_id, "sink_id": "master_bus"},
+                    },
+                }
+            )
+            svc_dual_pw = Service(
+                id=41,
+                name="Dual PW Service",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {
+                        "input1": {"type": "pipewire", "provider_service_id": self.hub_id, "sink_id": "master_bus"}
+                    },
+                    "signal_watchdog": {
+                        "enabled": True,
+                        "silence_enabled": True,
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "input1": {"type": "pipewire", "provider_service_id": self.hub_id, "sink_id": "aux_bus"},
+                    },
+                }
+            )
+            svc_paused = Service(
+                id=42,
+                name="Paused Watchdog Service",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {"input1": {"type": "alsa", "device": "hw:0,2"}},
+                    "signal_watchdog": {
+                        "enabled": False,
+                        "silence_enabled": True,
+                        "reaction_mode": "switch_to_fallback",
+                    },
+                    "fallback_input": {
+                        "input1": {"type": "pipewire", "provider_service_id": self.hub_id, "sink_id": "master_bus"},
+                    },
+                }
+            )
+            session.add_all([hub, svc_fb_only, svc_dual_pw, svc_paused])
+            session.commit()
+
+        for sid in (40, 41, 42):
+            self.pm.processes[sid] = MagicMock(returncode=None)
+
+        links = self.supervisor._resolve_desired_links()
+
+        # Service 40: single fallback link using exact _fallback node and non-colliding aliases
+        links_40 = [l for l in links if l.target_entity_id == 40]
+        self.assertEqual(len(links_40), 1)
+        fb40 = links_40[0]
+        self.assertEqual(fb40.source_id, "master_bus.monitor")
+        self.assertEqual(fb40.target_id, "ffmpeg_service_40_fallback")
+        self.assertEqual(fb40.target_aliases, ["ffmpeg_service_40_fallback", "Icecast ALSA+PW Fallback (Fallback)"])
+        self.assertNotIn("ffmpeg", fb40.target_aliases)
+
+        # Service 41: both primary and fallback links coexist cleanly
+        links_41 = [l for l in links if l.target_entity_id == 41]
+        self.assertEqual(len(links_41), 2)
+        targets_41 = {l.target_id: l for l in links_41}
+        self.assertIn("ffmpeg_service_41", targets_41)
+        self.assertIn("ffmpeg_service_41_fallback", targets_41)
+        self.assertEqual(targets_41["ffmpeg_service_41"].source_id, "master_bus.monitor")
+        self.assertEqual(targets_41["ffmpeg_service_41_fallback"].source_id, "aux_bus.monitor")
+        self.assertEqual(
+            targets_41["ffmpeg_service_41_fallback"].target_aliases,
+            ["ffmpeg_service_41_fallback", "Dual PW Service (Fallback)"],
+        )
+
+        # Service 42: Signal Watchdog disabled -> no fallback link emitted
+        links_42 = [l for l in links if l.target_entity_id == 42]
+        self.assertEqual(links_42, [])
+
 
 
 

@@ -1,11 +1,48 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SystemCapabilities } from '../codec/codecRegistry';
-import { evaluateCodecRecipeStatus } from '../../utils/codecRecipeEvaluator';
+import {
+  type BroadcastStandard,
+  getDecklinkOutputSpecForCode,
+  orderDecklinkFormatOptions,
+} from '../../utils/broadcastStandard';
+import {
+  isResourceLockHeldByCurrent,
+  resolveEffectiveResourceLock,
+} from '../../utils/resourceLockHelpers';
+import {
+  evaluateCodecRecipeStatus,
+  getFileContainerAudioPolicy,
+  resolveEffectiveFileContainer,
+} from '../../utils/codecRecipeEvaluator';
 import { HlsVariantsForm, type HlsVariant } from './HlsVariantsForm';
 import { ShieldIcon } from '../Icons';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { SearchableSelect, type SelectOption } from '../common/SearchableSelect';
+import { PhysicalDeviceUsageBanner } from '../common/PhysicalDeviceUsageBanner';
+import { usePhysicalDeviceBindings } from '../../hooks/usePhysicalDeviceBindings';
+import {
+  evaluateDecklinkSdkCompatibility,
+  evaluatePhysicalDeviceUsage,
+  findAlsaDeviceCapability,
+  formatDecklinkDeviceLabel,
+  formatPhysicalDeviceOptionSuffix,
+  pickFirstAvailableAlsaDevice,
+  resolveDecklinkOptionValue,
+  summarizeAlsaCardAvailability,
+  type DecklinkDeviceCapability,
+} from '../../utils/physicalDeviceUsage';
+import { MediaLibraryIcon } from '../Icons';
+import { MediaPickerModal } from '../modals/MediaPickerModal';
+import {
+  RECORDING_CONTAINERS_AUDIO,
+  RECORDING_CONTAINERS_VIDEO,
+  SEGMENT_DURATION_PRESETS,
+  buildOutputPatternPreview,
+  estimateCronIntervalSeconds,
+  formatWallclockBoundaryExamples,
+  isValidWallclockSegmentDuration,
+} from '../../utils/mediaHelpers';
 
 const buildOutputProviderOptions = (
   localList: any[],
@@ -47,6 +84,7 @@ export interface OutputConfig {
   icecast_mount?: string;
   icecast_password?: string;
   device?: string;
+  device_label?: string;
   format_code?: string;
   video_size?: string;
   framerate?: string;
@@ -66,6 +104,13 @@ export interface OutputConfig {
   service_id?: string;
   pkt_size?: number;
   streamid?: string;
+  media_source_mode?: 'managed' | 'manual';
+  media_folder_id?: number | null;
+  filename_prefix?: string;
+  segment_duration_seconds?: number;
+  align_to_clock?: boolean;
+  max_segments?: number;
+  output_collision_mode?: 'timestamp' | 'overwrite';
   storage_id?: number | null;
   relative_path?: string;
   provider_service_id?: number | null;
@@ -116,12 +161,20 @@ interface DestinationPanelProps {
   hasAudio: boolean;
   onChange: (config: OutputConfig) => void;
   systemCapabilities?: SystemCapabilities;
+  selectedDecklinkSdkVersion?: string | null;
+  selectedBuildHasDecklink?: boolean | null;
   validationErrors?: Record<string, string>;
   validationWarnings?: Record<string, string>;
   storages?: any[];
   codecConfig?: any;
   currentProcessId?: number | string | null;
   isTask?: boolean;
+  scheduleType?: string;
+  scheduleCron?: string;
+  durationType?: string;
+  durationSeconds?: number;
+  broadcastStandard?: BroadcastStandard;
+  defaultDecklinkFormat?: string;
 }
 
 const OUTPUT_TYPES = [
@@ -147,13 +200,24 @@ const CONTAINERS = [
   { value: 'ts', label: 'MPEG-TS' },
 ];
 
+const AUDIO_TASK_CONTAINERS = [
+  { value: 'mp3', label: 'MP3' },
+  { value: 'ogg', label: 'OGG' },
+  { value: 'flac', label: 'FLAC (Lossless)' },
+  { value: 'aac', label: 'AAC' },
+  { value: 'mka', label: 'MKA (Matroska Audio)' },
+  { value: 'wav', label: 'WAV (PCM)' },
+];
+
 const destinationCache: {
   decklinkDevices: string[] | null;
+  decklinkDeviceDetails: Record<string, DecklinkDeviceCapability>;
   decklinkFormats: Record<string, any[]>;
   alsaPlaybackDevices?: any[] | null;
   alsaHierarchicalCards?: any[] | null;
 } = {
   decklinkDevices: null,
+  decklinkDeviceDetails: {},
   decklinkFormats: {},
   alsaPlaybackDevices: null,
   alsaHierarchicalCards: null,
@@ -165,12 +229,20 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   hasAudio,
   onChange,
   systemCapabilities,
+  selectedDecklinkSdkVersion = null,
+  selectedBuildHasDecklink = null,
   validationErrors,
   validationWarnings,
   storages = [],
   codecConfig,
   currentProcessId,
   isTask = false,
+  scheduleType = 'manual',
+  scheduleCron = '',
+  durationType = 'input_dependent',
+  durationSeconds = 60,
+  broadcastStandard = '50hz',
+  defaultDecklinkFormat = '',
 }) => {
   const { t } = useTranslation();
   const decklinkAvailable = systemCapabilities?.decklink?.available ?? true;
@@ -194,8 +266,21 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   };
 
   const [devices, setDevices] = React.useState<string[]>([]);
+  const [decklinkDeviceDetails, setDecklinkDeviceDetails] = React.useState<Record<string, DecklinkDeviceCapability>>(
+    destinationCache.decklinkDeviceDetails || {}
+  );
+  const [showMediaFolderPicker, setShowMediaFolderPicker] = React.useState(false);
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [manualDeviceMode, setManualDeviceMode] = React.useState(false);
+
+  const resolvedDecklinkValue = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? resolveDecklinkOptionValue(config.device, devices, decklinkDeviceDetails)
+        : '',
+    [config.type, config.device, devices, decklinkDeviceDetails]
+  );
+  const effectiveDecklinkKey = resolvedDecklinkValue || config.device || '';
 
   const [alsaDevices, setAlsaDevices] = React.useState<any[]>([]);
   const [alsaCards, setAlsaCards] = React.useState<any[]>([]);
@@ -209,9 +294,14 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
 
     if (destinationCache.decklinkDevices !== null) {
       setDevices(destinationCache.decklinkDevices);
+      setDecklinkDeviceDetails(destinationCache.decklinkDeviceDetails || {});
       if (destinationCache.decklinkDevices.length > 0) {
-        const found = destinationCache.decklinkDevices.includes(config.device || '');
-        if (!found && config.device) {
+        const resolved = resolveDecklinkOptionValue(
+          config.device,
+          destinationCache.decklinkDevices,
+          destinationCache.decklinkDeviceDetails || {}
+        );
+        if (!resolved && config.device) {
           setManualDeviceMode(true);
         }
       }
@@ -225,12 +315,15 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
         if (!res.ok) throw new Error("Failed to fetch");
         const data = await res.json();
         const outputs = data.outputs || [];
+        const details = data.device_details || {};
         destinationCache.decklinkDevices = outputs;
+        destinationCache.decklinkDeviceDetails = details;
         if (active) {
           setDevices(outputs);
+          setDecklinkDeviceDetails(details);
           if (outputs.length > 0) {
-            const found = outputs.includes(config.device || '');
-            if (!found && config.device) {
+            const resolved = resolveDecklinkOptionValue(config.device, outputs, details);
+            if (!resolved && config.device) {
               setManualDeviceMode(true);
             }
           }
@@ -249,13 +342,13 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   const [loadingFormats, setLoadingFormats] = React.useState(false);
 
   React.useEffect(() => {
-    if (config.type !== 'decklink' || !config.device) {
+    if (config.type !== 'decklink' || !effectiveDecklinkKey || manualDeviceMode) {
       setFormats([]);
       return;
     }
     let active = true;
 
-    const cacheKey = config.device;
+    const cacheKey = effectiveDecklinkKey;
     if (destinationCache.decklinkFormats[cacheKey] !== undefined) {
       setFormats(destinationCache.decklinkFormats[cacheKey]);
       return;
@@ -264,7 +357,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
     const fetchFormats = async () => {
       setLoadingFormats(true);
       try {
-        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(config.device || '')}`);
+        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(effectiveDecklinkKey)}`);
         if (!res.ok) throw new Error("Failed to fetch formats");
         const data = await res.json();
         const formatsList = data || [];
@@ -281,20 +374,25 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
     };
     fetchFormats();
     return () => { active = false; };
-  }, [config.type, config.device, manualDeviceMode]);
+  }, [config.type, effectiveDecklinkKey, manualDeviceMode]);
 
   const fetchAlsaPlayback = React.useCallback(async (force = false) => {
-    if (!force && destinationCache.alsaHierarchicalCards !== null && destinationCache.alsaHierarchicalCards !== undefined) {
+    const hasCache =
+      !force &&
+      destinationCache.alsaHierarchicalCards !== null &&
+      destinationCache.alsaHierarchicalCards !== undefined;
+
+    if (hasCache && destinationCache.alsaHierarchicalCards) {
       setAlsaCards(destinationCache.alsaHierarchicalCards);
-      const allDevs: any[] = [];
+      const cachedDevs: any[] = [];
       destinationCache.alsaHierarchicalCards.forEach((c: any) => {
-        if (Array.isArray(c.devices)) allDevs.push(...c.devices);
+        if (Array.isArray(c.devices)) cachedDevs.push(...c.devices);
       });
-      setAlsaDevices(allDevs);
-      return;
+      setAlsaDevices(cachedDevs);
+    } else {
+      setLoadingAlsaDevices(true);
     }
 
-    setLoadingAlsaDevices(true);
     try {
       const res = await fetch('/alsa/playback-devices-hierarchical');
       if (!res.ok) throw new Error("Failed to fetch hierarchical ALSA playback devices");
@@ -309,38 +407,42 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
       destinationCache.alsaPlaybackDevices = allDevs;
       setAlsaDevices(allDevs);
     } catch (err) {
-      console.error("Error fetching ALSA playback devices:", err);
-      // Fallback to flat /alsa/playback-devices
-      try {
-        const fallbackRes = await fetch('/alsa/playback-devices');
-        if (fallbackRes.ok) {
-          const flatList = await fallbackRes.json();
-          setAlsaDevices(flatList || []);
-          // Synthesize cards from flat list if hierarchical failed
-          const cardsDict: Record<number, any> = {};
-          (flatList || []).forEach((d: any) => {
-            const m = String(d.device || '').match(/hw:(\d+)/);
-            const cardId = m ? parseInt(m[1], 10) : 0;
-            if (!cardsDict[cardId]) {
-              const cardName = (d.name || `Card ${cardId}`).split(' - ')[0];
-              cardsDict[cardId] = {
-                card_id: cardId,
-                card_name: cardName,
-                card_label: `${cardName} [Card ${cardId}]`,
-                devices: []
-              };
-            }
-            cardsDict[cardId].devices.push(d);
-          });
-          const synthesizedCards = Object.values(cardsDict);
-          destinationCache.alsaHierarchicalCards = synthesizedCards;
-          setAlsaCards(synthesizedCards);
+      if (!hasCache) {
+        console.error("Error fetching ALSA playback devices:", err);
+        // Fallback to flat /alsa/playback-devices
+        try {
+          const fallbackRes = await fetch('/alsa/playback-devices');
+          if (fallbackRes.ok) {
+            const flatList = await fallbackRes.json();
+            setAlsaDevices(flatList || []);
+            // Synthesize cards from flat list if hierarchical failed
+            const cardsDict: Record<number, any> = {};
+            (flatList || []).forEach((d: any) => {
+              const m = String(d.device || '').match(/hw:(\d+)/);
+              const cardId = m ? parseInt(m[1], 10) : 0;
+              if (!cardsDict[cardId]) {
+                const cardName = (d.name || `Card ${cardId}`).split(' - ')[0];
+                cardsDict[cardId] = {
+                  card_id: cardId,
+                  card_name: cardName,
+                  card_label: `${cardName} [Card ${cardId}]`,
+                  devices: []
+                };
+              }
+              cardsDict[cardId].devices.push(d);
+            });
+            const synthesizedCards = Object.values(cardsDict);
+            destinationCache.alsaHierarchicalCards = synthesizedCards;
+            setAlsaCards(synthesizedCards);
+          }
+        } catch (fbErr) {
+          console.error("Fallback ALSA playback query also failed:", fbErr);
         }
-      } catch (fbErr) {
-        console.error("Fallback ALSA playback query also failed:", fbErr);
       }
     } finally {
-      setLoadingAlsaDevices(false);
+      if (!hasCache) {
+        setLoadingAlsaDevices(false);
+      }
     }
   }, []);
 
@@ -367,6 +469,13 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
       return;
     }
 
+    const matchedCap = findAlsaDeviceCapability(curDev, alsaCards);
+    if (matchedCap && matchedCap.card_index !== undefined && matchedCap.card_index !== null) {
+      setSelectedCardId(matchedCap.card_index);
+      setManualAlsaMode(false);
+      return;
+    }
+
     const matchedCard = alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
     if (matchedCard) {
       setSelectedCardId(matchedCard.card_id);
@@ -382,6 +491,11 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
     const curDev = (config.device || '').trim();
     if (!curDev || curDev === 'default') {
       setSelectedCardId('__default__');
+      return;
+    }
+    const matchedCap = findAlsaDeviceCapability(curDev, alsaCards);
+    if (matchedCap && matchedCap.card_index !== undefined && matchedCap.card_index !== null) {
+      setSelectedCardId(matchedCap.card_index);
       return;
     }
     for (const card of alsaCards) {
@@ -422,6 +536,66 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
   // Resource collision locks tracking
   const { resourceLocks: localResourceLocks } = useTelemetry();
   const [remoteResourceLocks, setRemoteResourceLocks] = React.useState<any[]>([]);
+  const physicalBindings = usePhysicalDeviceBindings(config.type === 'decklink' || config.type === 'alsa');
+  const selectedDecklinkCapability = React.useMemo(
+    () => (config.type === 'decklink' && effectiveDecklinkKey ? decklinkDeviceDetails[effectiveDecklinkKey] || null : null),
+    [config.type, effectiveDecklinkKey, decklinkDeviceDetails]
+  );
+  const selectedDecklinkEvaluation = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'decklink',
+            effectiveDecklinkKey,
+            'output',
+            currentProcessId,
+            isTask,
+            selectedDecklinkCapability
+          )
+        : null,
+    [physicalBindings, config.type, effectiveDecklinkKey, currentProcessId, isTask, selectedDecklinkCapability]
+  );
+
+  const decklinkSdkCompat = React.useMemo(
+    () =>
+      config.type === 'decklink'
+        ? evaluateDecklinkSdkCompatibility(
+            selectedDecklinkSdkVersion,
+            systemCapabilities?.decklink?.driver_version,
+            selectedBuildHasDecklink
+          )
+        : null,
+    [config.type, selectedDecklinkSdkVersion, systemCapabilities?.decklink?.driver_version, selectedBuildHasDecklink]
+  );
+
+  const selectedAlsaCapability = React.useMemo(
+    () => (config.type === 'alsa' ? findAlsaDeviceCapability(config.device, alsaCards) : null),
+    [config.type, config.device, alsaCards]
+  );
+
+  const selectedAlsaEvaluation = React.useMemo(
+    () =>
+      config.type === 'alsa'
+        ? evaluatePhysicalDeviceUsage(
+            physicalBindings,
+            'alsa',
+            config.device,
+            'output',
+            currentProcessId,
+            isTask,
+            selectedAlsaCapability
+          )
+        : null,
+    [physicalBindings, config.type, config.device, currentProcessId, isTask, selectedAlsaCapability]
+  );
+
+  const selectedAlsaLabel = React.useMemo(() => {
+    if (selectedAlsaCapability?.name && selectedAlsaCapability?.device) {
+      return `${selectedAlsaCapability.name} (${selectedAlsaCapability.device})`;
+    }
+    return String(config.device ?? '');
+  }, [selectedAlsaCapability, config.device]);
 
   React.useEffect(() => {
     if (!config.peer_node_id) {
@@ -449,49 +623,16 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
     };
   }, [config.peer_node_id, config.peer_service_id]);
 
-  const resourceLocks = config.peer_node_id ? remoteResourceLocks : localResourceLocks;
-
-  const getResourceLock = (serviceType: 'icecast' | 'mediamtx', pathOrMount: string) => {
-    if (!pathOrMount) return null;
-    const cleanPath = pathOrMount.trim();
-    return resourceLocks.find(l => {
-      if (l.service_type !== serviceType && l.service_type !== 'generic') return false;
-      const lockPath = l.resource_path;
-      const pathMatch = lockPath === cleanPath ||
-        (serviceType === 'icecast' && (lockPath === (cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`)));
-      if (!pathMatch) return false;
-
-      const lockSvcId = l.service_id ?? l.target_id;
-      const lockKey = l.lock_key ?? l.resource_key ?? '';
-
-      // If peer destination is selected: match peer_service_id
-      if (config.peer_node_id && config.peer_service_id) {
-        if (lockSvcId !== undefined && lockSvcId !== null) {
-          return String(lockSvcId) === String(config.peer_service_id);
-        }
-        return true;
-      }
-
-      // Match local provider if set
-      if (config.provider_service_id && lockSvcId !== undefined && lockSvcId !== null) {
-        return String(lockSvcId) === String(config.provider_service_id);
-      }
-
-      // Match host endpoint if set
-      if (config.host && lockKey && lockKey.includes(config.host)) {
-        return true;
-      }
-      return true;
+  const getResourceLock = (serviceType: 'icecast' | 'mediamtx', pathOrMount: string) =>
+    resolveEffectiveResourceLock(remoteResourceLocks, localResourceLocks, serviceType, pathOrMount, {
+      peer_node_id: config.peer_node_id,
+      peer_service_id: config.peer_service_id,
+      provider_service_id: config.provider_service_id,
+      host: config.host,
     });
-  };
 
-  const isLockHeldByCurrent = (lock: any) => {
-    if (!lock) return false;
-    if (lock.is_own_lease === true) return true;
-    if (!currentProcessId) return false;
-    const expectedOwnerType = isTask ? 'task' : 'service';
-    return lock.owner_type === expectedOwnerType && String(lock.owner_id) === String(currentProcessId);
-  };
+  const isLockHeldByCurrent = (lock: any) =>
+    isResourceLockHeldByCurrent(lock, currentProcessId, Boolean(isTask));
 
   const getOptionLockStatus = (serviceType: 'icecast' | 'mediamtx', pathOrMount: string) => {
     const lock = getResourceLock(serviceType, pathOrMount);
@@ -697,10 +838,19 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
             rtsp_transport: newType === 'rtsp' ? 'tcp' : undefined,
             container: newType === 'pipewire' || newType === 'alsa' ? undefined : 'mp4',
             icecast_mount: '', icecast_password: '',
-            hls_method: (storages || []).some((s: any) => s.type === 'hls') ? 'local' : 'PUT',
-            storage_id: (storages || []).find((s: any) => s.type === 'hls')?.id || null,
-            hls_time: 2, hls_list_size: 5, hls_delete_segments: true, headers: '',
-            hls_abr_enabled: false, hls_stream_name: 'stream', variants: [],
+            ...(newType === 'hls' ? {
+              hls_method: (storages || []).some((s: any) => s.type === 'hls') ? 'local' : 'PUT',
+              storage_id: (storages || []).find((s: any) => s.type === 'hls')?.id || null,
+              relative_path: '',
+              hls_time: 2, hls_list_size: 5, hls_delete_segments: true, headers: '',
+              hls_abr_enabled: false, hls_stream_name: 'stream', variants: [],
+            } : {
+              hls_method: undefined,
+              storage_id: null,
+              relative_path: '',
+              hls_time: undefined, hls_list_size: undefined, hls_delete_segments: undefined, headers: '',
+              hls_abr_enabled: undefined, hls_stream_name: undefined, variants: undefined,
+            }),
             ...(newType === 'pipewire' ? (() => {
               const pwProviders = providers.filter(p => p.service_type === 'pipewire_hub');
               const firstHub = pwProviders[0];
@@ -722,6 +872,14 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
             mediamtx_target_type: undefined,
             path_id: undefined,
             stream_action: undefined,
+            peer_node_id: undefined,
+            peer_service_id: undefined,
+            icecast_mode: undefined,
+            ...(newType === 'decklink'
+              ? (defaultDecklinkFormat
+                ? { format_code: defaultDecklinkFormat, ...getDecklinkOutputSpecForCode(defaultDecklinkFormat) }
+                : { format_code: '' })
+              : {}),
           });
         }}
       >
@@ -1403,6 +1561,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                         <input
                           type="text"
                           id="dest-srt-remote-user"
+                          autoComplete="off"
                           placeholder="e.g. publisher"
                           className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-brand-lime"
                           value={config.publish_user || config.auth_user || ''}
@@ -1416,6 +1575,9 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                         <input
                           type="password"
                           id="dest-srt-remote-pass"
+                          autoComplete="new-password"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
                           placeholder="••••••••"
                           className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-brand-lime"
                           value={config.publish_pass || config.auth_pass || ''}
@@ -1533,6 +1695,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       type="text"
                       id="dest-srt-streamid"
                       name="streamid"
+                      autoComplete="off"
                       placeholder="e.g. output_stream_1"
                       className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-purple-400"
                       value={config.streamid || ''}
@@ -1549,6 +1712,9 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       type="password"
                       id="dest-srt-passphrase"
                       name="passphrase"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       placeholder={t('destinations.srtPassphrasePlaceholder', 'Enter passphrase (optional)...')}
                       className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs text-[var(--text-primary)] outline-none font-mono focus:border-purple-400"
                       value={config.passphrase || ''}
@@ -2746,7 +2912,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       : 'border-white/10'
                   }`}
                   value={config.device || ''}
-                  onChange={e => update({ device: e.target.value })}
+                  onChange={e => update({ device: e.target.value, device_label: undefined })}
                 />
                 {validationErrors?.device && (
                   <span className="text-[10px] text-red-400 block mt-1">{validationErrors.device}</span>
@@ -2762,18 +2928,37 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                       wrapLabels
                       maxDropdownWidth={440}
                       buttonClassName={`p-1.5 ${validationErrors?.device ? '!border-red-500/50 !bg-red-500/5' : ''}`}
-                      value={config.device || ''}
+                      value={effectiveDecklinkKey}
                       onChange={val => {
                         if (val === '__manual__') {
                           setManualDeviceMode(true);
-                          update({ device: '' });
+                          update({ device: '', device_label: undefined });
                         } else {
-                          update({ device: val });
+                          const cap = decklinkDeviceDetails[val] || null;
+                          update({
+                            device: val,
+                            device_label: val && cap ? formatDecklinkDeviceLabel(val, cap, t) : undefined,
+                          });
                         }
                       }}
                       options={[
                         { value: '', label: t('sources.selectDevice') },
-                        ...devices.map(d => ({ value: d, label: d })),
+                        ...devices.map(d => {
+                          const cap = decklinkDeviceDetails[d] || null;
+                          const evalRes = evaluatePhysicalDeviceUsage(
+                            physicalBindings,
+                            'decklink',
+                            d,
+                            'output',
+                            currentProcessId,
+                            isTask,
+                            cap
+                          );
+                          return {
+                            value: d,
+                            label: `${formatDecklinkDeviceLabel(d, cap, t)}${formatPhysicalDeviceOptionSuffix(evalRes, t, cap)}`,
+                          };
+                        }),
                         { value: '__manual__', label: t('sources.manualInput') },
                       ]}
                     />
@@ -2790,14 +2975,19 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                             : 'border-white/10'
                         }`}
                         value={config.device || ''}
-                        onChange={e => update({ device: e.target.value })}
+                        onChange={e => update({ device: e.target.value, device_label: undefined })}
                       />
                       <button
                         type="button"
                         className="px-2.5 bg-white/10 hover:bg-white/20 rounded-lg text-xs transition-colors"
                         onClick={() => {
                           setManualDeviceMode(false);
-                          update({ device: devices[0] || '' });
+                          const firstDev = devices[0] || '';
+                          const cap = firstDev ? decklinkDeviceDetails[firstDev] || null : null;
+                          update({
+                            device: firstDev,
+                            device_label: firstDev && cap ? formatDecklinkDeviceLabel(firstDev, cap, t) : undefined,
+                          });
                         }}
                       >
                         {t('common.list')}
@@ -2808,8 +2998,41 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                 {validationErrors?.device && (
                   <span className="text-[10px] text-red-400 block mt-1">{validationErrors.device}</span>
                 )}
+                {!manualDeviceMode &&
+                  config.device &&
+                  resolvedDecklinkValue &&
+                  resolvedDecklinkValue !== config.device &&
+                  selectedDecklinkCapability?.is_duplicate_name && (() => {
+                    const humanLabel = formatDecklinkDeviceLabel(resolvedDecklinkValue, selectedDecklinkCapability, t);
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)]">
+                        <span className="text-[var(--text-secondary)]">
+                          ⚠️ {t('physicalDeviceUsage.legacyNameHint', { label: humanLabel })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            update({
+                              device: resolvedDecklinkValue,
+                              device_label: humanLabel,
+                            })
+                          }
+                          className="px-2 py-0.5 rounded bg-brand-lime text-black font-bold text-[10px] hover:opacity-90 cursor-pointer shrink-0"
+                        >
+                          {t('physicalDeviceUsage.pinCardBtn', { label: humanLabel })}
+                        </button>
+                      </div>
+                    );
+                  })()}
               </div>
             )}
+            <PhysicalDeviceUsageBanner
+              evaluation={selectedDecklinkEvaluation}
+              deviceLabel={formatDecklinkDeviceLabel(effectiveDecklinkKey, selectedDecklinkCapability, t)}
+              currentDirection="output"
+              capability={selectedDecklinkCapability}
+              sdkCompatibility={decklinkSdkCompat}
+            />
           </div>
 
           <div>
@@ -2886,13 +3109,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   buttonClassName="p-1.5 font-mono"
                   value={config.format_code || ''}
                   onChange={val => handleFormatChange(val)}
-                  options={[
-                    { value: '', label: t('sources.defaultAutoSdk') },
-                    ...formats.map(f => ({
-                      value: f.code,
-                      label: `${f.code} (${f.description})`,
-                    })),
-                  ]}
+                  options={orderDecklinkFormatOptions(formats, broadcastStandard, t('sources.defaultAutoSdk'))}
                 />
                 
                 {config.format_code && (
@@ -2907,88 +3124,445 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
         </div>
       )}
 
-      {config.type === 'file' && (
-        <div className="space-y-2">
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label htmlFor="dest-file-storage" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
-                {t('destinations.mediaStorage')}<span className="text-red-500 ml-0.5">*</span>
-              </label>
-              <SearchableSelect
-                id="dest-file-storage"
-                accent="lime"
-                wrapLabels
-                maxDropdownWidth={440}
-                buttonClassName={`p-1.5 ${validationErrors?.storage_id || validationErrors?.path ? '!border-red-500/50 !bg-red-500/5' : ''}`}
-                value={config.storage_id ? String(config.storage_id) : ''}
-                onChange={val => {
-                  const sid = val ? Number(val) : null;
-                  const st = storages.find((s: any) => s.id === sid);
-                  const rel = config.relative_path || '';
-                  const full = st?.path ? (rel ? `${st.path.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}` : st.path) : '';
-                  update({ storage_id: sid, path: full });
+      {config.type === 'file' && (() => {
+        const isManagedOutput =
+          config.media_source_mode === 'managed' ||
+          (config.media_source_mode !== 'manual' && Boolean(config.media_folder_id));
+
+        const serviceContainers = hasVideo ? RECORDING_CONTAINERS_VIDEO : RECORDING_CONTAINERS_AUDIO;
+        const effectiveContainerVal = resolveEffectiveFileContainer(config.container, hasVideo, Boolean(isTask));
+        const activeServiceContainerSpec =
+          serviceContainers.find((c) => c.value === effectiveContainerVal) ||
+          serviceContainers[0];
+
+        const segDur = Number(config.segment_duration_seconds) || 1800;
+        const alignToClock = Boolean(config.align_to_clock);
+        const wallclockDurationValid = isValidWallclockSegmentDuration(segDur);
+        const wallclockDurationInvalid = !isTask && alignToClock && !wallclockDurationValid;
+        const isPresetSeg = SEGMENT_DURATION_PRESETS.some((p) => p.seconds === segDur);
+        const maxSegs = Number(config.max_segments ?? 0);
+        const isVideoCopy = codecConfig?.vcodec === 'copy';
+        const effectiveCollision = config.output_collision_mode || (scheduleType === 'recurring' ? 'timestamp' : 'overwrite');
+
+        const cronIntervalSec = isTask && scheduleType === 'recurring'
+          ? estimateCronIntervalSeconds(scheduleCron)
+          : null;
+        const showsContinuousTaskWarning = Boolean(
+          isTask &&
+          scheduleType === 'recurring' &&
+          cronIntervalSec &&
+          (durationType === 'infinite' || (durationType === 'timer' && durationSeconds >= 0.8 * cronIntervalSec))
+        );
+
+        const taskContainers = hasVideo ? CONTAINERS : AUDIO_TASK_CONTAINERS;
+        const activeContainerVal = isTask
+          ? effectiveContainerVal
+          : activeServiceContainerSpec.value;
+
+        const folderDisplay = config.relative_path || (config.media_folder_id ? `#${config.media_folder_id}` : '');
+        const storageDisplay = storages.find((s: any) => s.id === config.storage_id)?.name || '';
+        const livePattern = isManagedOutput
+          ? buildOutputPatternPreview({
+              folderRelativeDir: folderDisplay,
+              filenamePrefix: config.filename_prefix,
+              container: activeContainerVal,
+              isTask,
+              collisionMode: effectiveCollision,
+              alignToClock,
+            })
+          : buildOutputPatternPreview({
+              folderRelativeDir: undefined,
+              filenamePrefix: config.filename_prefix || config.relative_path || config.path,
+              container: activeContainerVal,
+              isTask,
+              collisionMode: effectiveCollision,
+              alignToClock,
+            });
+
+        return (
+          <div className="space-y-3">
+            {/* Dual Mode Toggle: Media Manager vs Manual Path */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 bg-[var(--input-bg)] p-1 rounded-lg border border-[var(--glass-border)] w-fit">
+                <button
+                  type="button"
+                  onClick={() => update({ media_source_mode: 'managed' })}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                    isManagedOutput
+                      ? 'bg-brand-lime text-black shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t('destinations.mediaManagerMode', 'Media Manager')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => update({ media_source_mode: 'manual', media_folder_id: null })}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                    !isManagedOutput
+                      ? 'bg-brand-lime text-black shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t('destinations.manualPathMode', 'Manual Path')}
+                </button>
+              </div>
+
+              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-secondary)]">
+                {isTask
+                  ? t('destinations.taskOutputBadge', 'Task Output (Bounded)')
+                  : t('destinations.serviceRecordingBadge', '24/7 Segmented Recorder')}
+              </span>
+            </div>
+
+            {isManagedOutput ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                <div className="md:col-span-2 p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[9px] uppercase font-bold text-[var(--text-secondary)] block">
+                      {t('destinations.targetFolderLabel', 'Target Media Folder')}
+                    </span>
+                    <div className="text-xs font-mono font-bold text-[var(--text-primary)] truncate">
+                      {config.media_folder_id
+                        ? `${storageDisplay ? `${storageDisplay} / ` : ''}${folderDisplay || 'Local / Owner'}`
+                        : t('destinations.noFolderSelected', 'Select a writable folder...')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMediaFolderPicker(true)}
+                    className="px-3 py-1.5 rounded-lg bg-brand-lime/15 hover:bg-brand-lime/25 text-brand-lime border border-brand-lime/40 text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1.5"
+                  >
+                    <MediaLibraryIcon size={13} />
+                    <span>{t('destinations.selectFolderBtn', 'Select Folder')}</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label htmlFor="dest-file-prefix" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
+                    {t('destinations.filenamePrefix', 'Filename Prefix')}<span className="text-red-500 ml-0.5">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    id="dest-file-prefix"
+                    placeholder={isTask ? 'task_output' : 'recording'}
+                    className={`w-full bg-[var(--input-bg)] border rounded-lg p-2 text-xs font-mono outline-none focus:border-brand-lime text-[var(--text-primary)] ${
+                      validationErrors?.filename_prefix ? 'border-red-500/50 bg-red-500/5' : 'border-[var(--glass-border)]'
+                    }`}
+                    value={config.filename_prefix ?? ''}
+                    onChange={(e) => update({ filename_prefix: e.target.value })}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="dest-file-storage" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
+                    {t('destinations.mediaStorage')}<span className="text-red-500 ml-0.5">*</span>
+                  </label>
+                  <SearchableSelect
+                    id="dest-file-storage"
+                    accent="lime"
+                    wrapLabels
+                    maxDropdownWidth={440}
+                    buttonClassName={`p-1.5 ${validationErrors?.storage_id || validationErrors?.path ? '!border-red-500/50 !bg-red-500/5' : ''}`}
+                    value={config.storage_id ? String(config.storage_id) : ''}
+                    onChange={val => {
+                      const sid = val ? Number(val) : null;
+                      const st = storages.find((s: any) => s.id === sid);
+                      const rel = config.relative_path || '';
+                      const full = st?.path ? (rel ? `${st.path.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}` : st.path) : '';
+                      update({ storage_id: sid, path: full });
+                    }}
+                    options={[
+                      { value: '', label: t('sources.selectStorage') },
+                      ...storages.filter((s: any) => s.type === 'media').map((s: any) => ({
+                        value: String(s.id),
+                        label: `${s.name} (${s.path})`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="dest-file-relative-path" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
+                    {config.storage_id ? t('destinations.relativePathFilename') : t('destinations.manualOutputPath', 'Output Path / Prefix')}
+                    <span className="text-red-500 ml-0.5">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    id="dest-file-relative-path"
+                    name="relative_path"
+                    placeholder="e.g. _cloudhub/recordings/feed.mp4"
+                    className={`w-full bg-[var(--input-bg)] border rounded-lg p-1.5 text-xs outline-none placeholder-[var(--text-secondary)]/40 focus:border-brand-lime text-[var(--text-primary)] font-mono ${
+                      validationErrors?.relative_path || validationErrors?.path
+                        ? 'border-red-500/50 focus:border-red-500 bg-red-500/5'
+                        : validationWarnings?.path
+                          ? 'border-amber-500/50 focus:border-amber-500 bg-amber-500/5'
+                          : 'border-[var(--glass-border)]'
+                    }`}
+                    value={config.storage_id ? (config.relative_path || '') : (config.path || config.relative_path || '')}
+                    onChange={e => {
+                      const rel = e.target.value;
+                      if (config.storage_id) {
+                        const st = storages.find((s: any) => s.id === config.storage_id);
+                        const full = st?.path ? (rel ? `${st.path.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}` : st.path) : '';
+                        update({ relative_path: rel, path: full });
+                      } else {
+                        update({ path: rel, relative_path: rel });
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Container & Entity-Specific Recording Settings */}
+            {!isTask ? (
+              <div className="p-3 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="dest-file-container" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.container')}
+                    </label>
+                    <select
+                      id="dest-file-container"
+                      name="container"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)]"
+                      value={activeServiceContainerSpec.value}
+                      onChange={(e) => update({ container: e.target.value })}
+                    >
+                      {serviceContainers.map((c) => (
+                        <option key={c.value} value={c.value}>
+                          {c.label}{c.recommended ? ` (${t('common.recommended', 'Recommended')})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                      <span
+                        className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                          activeServiceContainerSpec.browserPlayable
+                            ? 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30'
+                            : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--glass-border)]'
+                        }`}
+                      >
+                        {activeServiceContainerSpec.browserPlayable
+                          ? t('destinations.webPreviewYes', 'Web Preview')
+                          : t('destinations.downloadOnlyBadge', 'Download Only')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.segmentDuration', 'Segment Duration')}
+                    </label>
+                    <div className="flex flex-wrap gap-1 mb-1.5">
+                      {SEGMENT_DURATION_PRESETS.map((p) => (
+                        <button
+                          key={p.seconds}
+                          type="button"
+                          onClick={() => update({ segment_duration_seconds: p.seconds })}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                            segDur === p.seconds
+                              ? 'bg-brand-lime text-black border-brand-lime'
+                              : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--glass-border)]'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="number"
+                      min={60}
+                      max={86400}
+                      className={`w-full bg-[var(--bg-card)] border rounded-lg px-2.5 py-1 text-xs font-mono text-[var(--text-primary)] outline-none ${
+                        wallclockDurationInvalid || validationErrors?.segment_duration_seconds
+                          ? 'border-red-500/70 bg-red-500/10 focus:border-red-500'
+                          : 'border-[var(--glass-border)] focus:border-brand-lime'
+                      }`}
+                      value={segDur}
+                      onChange={(e) => update({ segment_duration_seconds: Math.max(60, Math.min(86400, parseInt(e.target.value || '1800', 10) || 1800)) })}
+                    />
+                    {!isPresetSeg && (
+                      <span className="text-[9px] text-[var(--text-secondary)] block mt-0.5">
+                        {Math.round(segDur / 60)} min
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <label htmlFor="dest-max-segments" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.maxSegmentsRetention', 'Max Kept Segments (FIFO)')}
+                    </label>
+                    <input
+                      id="dest-max-segments"
+                      type="number"
+                      min={0}
+                      max={10000}
+                      className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs font-mono text-[var(--text-primary)] outline-none focus:border-brand-lime"
+                      value={maxSegs}
+                      onChange={(e) => update({ max_segments: Math.max(0, parseInt(e.target.value || '0', 10) || 0) })}
+                    />
+                    <span className="text-[9px] text-[var(--text-secondary)] block mt-1">
+                      {maxSegs === 0
+                        ? t('destinations.maxSegmentsUnlimitedHint', '0 = Keep all segments (rely on Media Cleanup task).')
+                        : t('destinations.maxSegmentsLimitHint', 'Deletes oldest closed segment above {{count}}.', { count: maxSegs })}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Wallclock Alignment Option */}
+                <div className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] space-y-1.5">
+                  <label className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={alignToClock}
+                      onChange={(e) => update({ align_to_clock: e.target.checked })}
+                      className="accent-brand-lime w-3.5 h-3.5 cursor-pointer"
+                    />
+                    <span>{t('destinations.alignToWallclock', 'Align segments to wallclock boundaries')}</span>
+                  </label>
+
+                  {alignToClock && !wallclockDurationInvalid && (
+                    <div className="space-y-1 pl-5">
+                      <div className="text-[11px] font-mono text-brand-lime">
+                        {t('destinations.wallclockBoundariesPreview', 'Clock cuts: {{examples}}', {
+                          examples: formatWallclockBoundaryExamples(segDur),
+                        })}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-secondary)] leading-snug">
+                        {t(
+                          'destinations.wallclockFifoDstHint',
+                          'Appends timezone suffix (_TZ) to prevent DST overlap collisions. Partial startup/recovery segments align at the next boundary and count toward Max Kept Segments (FIFO).'
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {wallclockDurationInvalid && (
+                    <div className="pl-5 text-[11px] text-red-400 font-medium leading-snug">
+                      ⚠{' '}
+                      {t(
+                        'destinations.wallclockDurationError',
+                        'Wallclock alignment requires a segment duration that evenly divides 1 hour (60s–3600s, e.g. 5m, 10m, 15m, 20m, 30m, 60m).'
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-[10px] text-[var(--text-secondary)]">
+                  {t('destinations.allContainersCrashSafeNote', 'All selectable recording containers are crash-safe and remain readable on unexpected drops.')}
+                </div>
+
+                {hasVideo && (
+                  <div className="text-[10px] text-[var(--text-secondary)]">
+                    {isVideoCopy
+                      ? t('destinations.copyKeyframeCutHint', 'Video codec is Copy: segments split cleanly on incoming stream keyframes without frame loss.')
+                      : t('destinations.reencodeKeyframeCutHint', 'Re-encoding forces clean keyframes at exact segment boundaries (-force_key_frames).')}
+                  </div>
+                )}
+
+                <div className="text-[11px] font-mono text-brand-lime bg-[var(--bg-card)] px-2.5 py-1.5 rounded-lg border border-brand-lime/25 truncate" title={livePattern}>
+                  {t('destinations.outputPatternPreview', 'Pattern')}: {livePattern}
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] space-y-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="dest-file-container" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.container')}
+                    </label>
+                    <select
+                      id="dest-file-container"
+                      name="container"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)]"
+                      value={activeContainerVal}
+                      onChange={(e) => update({ container: e.target.value })}
+                    >
+                      {taskContainers.map((c) => (
+                        <option key={c.value} value={c.value}>{c.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-1">
+                      {t('destinations.outputCollisionMode', 'File Naming / Collision Mode')}
+                    </label>
+                    <div className="flex items-center gap-1.5 bg-[var(--bg-card)] p-1 rounded-lg border border-[var(--glass-border)]">
+                      <button
+                        type="button"
+                        onClick={() => update({ output_collision_mode: 'timestamp' })}
+                        className={`flex-1 py-1 px-2 rounded text-[10px] font-bold uppercase cursor-pointer transition-all ${
+                          effectiveCollision === 'timestamp'
+                            ? 'bg-brand-lime text-black'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {t('destinations.collisionTimestamp', 'Append Timestamp')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => update({ output_collision_mode: 'overwrite' })}
+                        className={`flex-1 py-1 px-2 rounded text-[10px] font-bold uppercase cursor-pointer transition-all ${
+                          effectiveCollision === 'overwrite'
+                            ? 'bg-brand-orange text-black'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {t('destinations.collisionOverwrite', 'Overwrite (-y)')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-[11px] font-mono text-brand-lime bg-[var(--bg-card)] px-2.5 py-1.5 rounded-lg border border-brand-lime/25 truncate" title={livePattern}>
+                  {t('destinations.outputPatternPreview', 'Output')}: {livePattern}
+                </div>
+
+                {showsContinuousTaskWarning && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-amber-400 text-[11px] leading-snug">
+                    ℹ {t('destinations.taskContinuousAntipatternBanner', 'This recurring task appears configured for near-continuous recording. Consider creating a 24/7 Service with Local Recording output instead: it provides crash-safe segmentation and automatic FIFO segment retention.')}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path || validationErrors?.media_folder_id || validationErrors?.filename_prefix || validationErrors?.segment_duration_seconds) && (
+              <span className="text-[10px] text-red-400 block mt-1">
+                {validationErrors.segment_duration_seconds || validationErrors.media_folder_id || validationErrors.filename_prefix || validationErrors.storage_id || validationErrors.relative_path || validationErrors.path}
+              </span>
+            )}
+            {validationWarnings?.path && !(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path) && (
+              <span className="text-[10px] text-amber-400 block mt-1">{validationWarnings.path}</span>
+            )}
+
+            {showMediaFolderPicker && (
+              <MediaPickerModal
+                mode="selectFolder"
+                initialStorageId={config.storage_id ?? null}
+                initialFolderId={config.media_folder_id ?? null}
+                initialFilenamePrefix={config.filename_prefix || ''}
+                container={activeContainerVal}
+                isTask={isTask}
+                collisionMode={effectiveCollision}
+                onClose={() => setShowMediaFolderPicker(false)}
+                onSelectFolder={({ storage, folder, filenamePrefix }) => {
+                  update({
+                    media_source_mode: 'managed',
+                    media_folder_id: folder.id,
+                    storage_id: storage.id,
+                    relative_path: folder.relative_dir,
+                    filename_prefix: filenamePrefix,
+                  });
                 }}
-                options={[
-                  { value: '', label: t('sources.selectStorage') },
-                  ...storages.filter((s: any) => s.type === 'media').map((s: any) => ({
-                    value: String(s.id),
-                    label: `${s.name} (${s.path})`,
-                  })),
-                ]}
               />
-            </div>
-            <div>
-              <label htmlFor="dest-file-relative-path" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
-                {t('destinations.relativePathFilename')}<span className="text-red-500 ml-0.5">*</span>
-              </label>
-              <input
-                type="text"
-                id="dest-file-relative-path"
-                name="relative_path"
-                placeholder="e.g. movies/clip.mp4"
-                className={`w-full bg-[var(--input-bg)] border rounded-lg p-1.5 text-xs outline-none placeholder-[var(--text-secondary)]/40 focus:border-brand-lime text-[var(--text-primary)] ${
-                  validationErrors?.relative_path || validationErrors?.path
-                    ? 'border-red-500/50 focus:border-red-500 bg-red-500/5'
-                    : validationWarnings?.path
-                      ? 'border-amber-500/50 focus:border-amber-500 bg-amber-500/5'
-                      : 'border-[var(--glass-border)]'
-                }`}
-                value={config.relative_path || ''}
-                onChange={e => {
-                  const rel = e.target.value;
-                  const st = storages.find((s: any) => s.id === config.storage_id);
-                  const full = st?.path ? (rel ? `${st.path.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}` : st.path) : '';
-                  update({ relative_path: rel, path: full });
-                }}
-              />
-            </div>
-            <div>
-              <label htmlFor="dest-file-container" className="text-[9px] text-[var(--text-secondary)] uppercase font-bold block mb-0.5">
-                {t('destinations.container')}
-              </label>
-              <select
-                id="dest-file-container"
-                name="container"
-                className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-1.5 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)]"
-                value={config.container || 'mp4'}
-                onChange={e => update({ container: e.target.value })}
-              >
-                {CONTAINERS.map(c => (
-                  <option key={c.value} value={c.value}>{c.label}</option>
-                ))}
-              </select>
-            </div>
+            )}
           </div>
-          {(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path) && (
-            <span className="text-[10px] text-red-400 block mt-1">
-              {validationErrors.storage_id || validationErrors.relative_path || validationErrors.path}
-            </span>
-          )}
-          {validationWarnings?.path && !(validationErrors?.storage_id || validationErrors?.relative_path || validationErrors?.path) && (
-            <span className="text-[10px] text-amber-400 block mt-1">{validationWarnings.path}</span>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {config.type === 'icecast' && (() => {
         const icecastProviders = providers.filter(p => p.service_type === 'icecast_server');
@@ -3338,6 +3912,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                     type="text"
                     id="dest-icecast-mount"
                     name="icecast_mount"
+                    autoComplete="off"
                     placeholder="/live.mp3"
                     className={`w-full bg-white/5 border rounded-lg p-1.5 text-xs outline-none placeholder-white/20 ${
                       validationErrors?.icecast_mount
@@ -3360,6 +3935,9 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                     type="password"
                     id="dest-icecast-password"
                     name="icecast_password"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
                     placeholder="hackme"
                     className={`w-full bg-white/5 border rounded-lg p-1.5 text-xs outline-none placeholder-white/20 ${
                       validationErrors?.icecast_password
@@ -4326,17 +4904,31 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                     const curDev = (config.device || '').trim();
                     if (!curDev || curDev === 'default') {
                       setSelectedCardId('__default__');
-                      update({ device: 'default' });
+                      update({ device: 'default', device_label: undefined });
                     } else {
-                      const matchCard = alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
+                      const matchCap = findAlsaDeviceCapability(curDev, alsaCards);
+                      const matchCard =
+                        (matchCap?.card_index !== undefined && matchCap?.card_index !== null
+                          ? alsaCards.find(c => String(c.card_id) === String(matchCap.card_index))
+                          : undefined) ||
+                        alsaCards.find(c => (c.devices || []).some((d: any) => d.device === curDev));
                       if (matchCard) {
                         setSelectedCardId(matchCard.card_id);
                       } else if (alsaCards.length > 0 && alsaCards[0].devices?.length > 0) {
                         setSelectedCardId(alsaCards[0].card_id);
-                        update({ device: alsaCards[0].devices[0].device });
+                        const firstDev = pickFirstAvailableAlsaDevice(
+                          alsaCards[0].devices,
+                          physicalBindings,
+                          'output',
+                          currentProcessId,
+                          isTask,
+                          alsaCards[0]
+                        );
+                        const matched = (alsaCards[0].devices || []).find((d: any) => d.device === firstDev);
+                        update({ device: firstDev, device_label: matched?.name || undefined });
                       } else {
                         setSelectedCardId('__default__');
-                        update({ device: 'default' });
+                        update({ device: 'default', device_label: undefined });
                       }
                     }
                   }}
@@ -4396,7 +4988,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   validationErrors?.device ? 'border-red-500/50 bg-red-500/5' : 'border-glass-border'
                 }`}
                 value={config.device || ''}
-                onChange={e => update({ device: e.target.value })}
+                onChange={e => update({ device: e.target.value, device_label: undefined })}
               />
               <span className="text-[10px] text-text-secondary block">
                 {t('sources.alsaDeviceManualHelp', 'Specify custom ALSA device string (e.g. hw:0,0, hw:2,0,1, plughw:1,0 or default).')}
@@ -4418,7 +5010,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   validationErrors?.device ? 'border-red-500/50 bg-red-500/5' : 'border-glass-border'
                 }`}
                 value={config.device || ''}
-                onChange={e => update({ device: e.target.value })}
+                onChange={e => update({ device: e.target.value, device_label: undefined })}
               />
             </div>
           ) : (
@@ -4438,28 +5030,49 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   onChange={newCardId => {
                     if (newCardId === '__default__') {
                       setSelectedCardId('__default__');
-                      update({ device: 'default' });
+                      update({ device: 'default', device_label: undefined });
                       return;
                     }
                     setSelectedCardId(newCardId);
                     if (newCardId === '') {
-                      update({ device: '' });
+                      update({ device: '', device_label: undefined });
                       return;
                     }
                     const card = alsaCards.find(c => String(c.card_id) === String(newCardId));
                     if (card && card.devices && card.devices.length > 0) {
-                      update({ device: card.devices[0].device });
+                      const nextDev = pickFirstAvailableAlsaDevice(
+                        card.devices,
+                        physicalBindings,
+                        'output',
+                        currentProcessId,
+                        isTask,
+                        card
+                      );
+                      const matched = card.devices.find((d: any) => d.device === nextDev);
+                      update({ device: nextDev, device_label: matched?.name || undefined });
                     } else {
-                      update({ device: '' });
+                      update({ device: '', device_label: undefined });
                     }
                   }}
                   options={[
                     { value: '__default__', label: `🌟 ${t('destinations.defaultDevice', 'System Default (default)')}` },
                     { value: '', label: t('destinations.alsaSelectCard') },
-                    ...alsaCards.map(c => ({
-                      value: String(c.card_id),
-                      label: `🎛️ ${c.card_label || `${c.card_name} [Card ${c.card_id}]`}`,
-                    })),
+                    ...alsaCards.map(c => {
+                      const summary = summarizeAlsaCardAvailability(c, physicalBindings, 'output', currentProcessId, isTask);
+                      const statusBadge =
+                        summary.total === 0
+                          ? ''
+                          : summary.available === 0
+                          ? ` · 🔴 ${t('physicalDeviceUsage.alsaCardAllBusy', 'All in use ({{total}})', { total: summary.total })}`
+                          : ` · 🟢 ${t('physicalDeviceUsage.alsaCardAvailable', '{{available}}/{{total}} available', {
+                              available: summary.available,
+                              total: summary.total,
+                            })}`;
+                      return {
+                        value: String(c.card_id),
+                        label: `🎛️ ${c.card_label || `${c.card_name} [Card ${c.card_id}]`}${statusBadge}`,
+                      };
+                    }),
                   ]}
                 />
               </div>
@@ -4473,23 +5086,43 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                   {(() => {
                     const currentCard = alsaCards.find(c => String(c.card_id) === String(selectedCardId));
                     const subdevices = currentCard ? (currentCard.devices || []) : alsaDevices;
+                    const resolvedValue = selectedAlsaCapability?.device || config.device || '';
 
                     return (
                       <SearchableSelect
                         id="dest-alsa-device"
                         accent="lime"
                         wrapLabels
-                        maxDropdownWidth={460}
+                        maxDropdownWidth={560}
                         buttonClassName={validationErrors?.device ? '!border-red-500/50 !bg-red-500/5' : ''}
                         disabled={subdevices.length === 0}
-                        value={config.device || ''}
-                        onChange={val => update({ device: val })}
+                        value={resolvedValue}
+                        onChange={val => {
+                          const matched = subdevices.find((d: any) => d.device === val);
+                          update({ device: val, device_label: matched?.name || undefined });
+                        }}
                         options={[
                           { value: '', label: t('destinations.alsaSelectSubdevice') },
-                          ...subdevices.map((d: any) => ({
-                            value: d.device,
-                            label: `${d.name} (${d.device})`,
-                          })),
+                          ...subdevices.map((d: any) => {
+                            const ev = evaluatePhysicalDeviceUsage(
+                              physicalBindings,
+                              'alsa',
+                              d.device,
+                              'output',
+                              currentProcessId,
+                              isTask,
+                              {
+                                card_index: currentCard?.card_id ?? d.card_index,
+                                card_alsa_id: currentCard?.card_alsa_id ?? d.card_alsa_id,
+                                ...d,
+                              }
+                            );
+                            const suffix = formatPhysicalDeviceOptionSuffix(ev, t);
+                            return {
+                              value: d.device,
+                              label: `${d.name} (${d.device})${suffix}`,
+                            };
+                          }),
                         ]}
                       />
                     );
@@ -4500,6 +5133,15 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {!loadingAlsaDevices && config.device && String(config.device).trim() !== 'default' && (
+            <PhysicalDeviceUsageBanner
+              evaluation={selectedAlsaEvaluation}
+              deviceLabel={selectedAlsaLabel}
+              currentDirection="output"
+              deviceKind="alsa"
+            />
           )}
         </div>
       )}
@@ -4615,7 +5257,15 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
       })()}
 
       {/* ── Recommended Broadcast Recipe Card ── */}
-      {renderBroadcastRecipe(config.type, codecConfig, hasVideo, hasAudio, t)}
+      {renderBroadcastRecipe(
+        config.type,
+        codecConfig,
+        hasVideo,
+        hasAudio,
+        t,
+        config.type === 'file' ? resolveEffectiveFileContainer(config.container, hasVideo, Boolean(isTask)) : undefined,
+        Boolean(isTask)
+      )}
     </div>
   );
 };
@@ -4625,8 +5275,53 @@ const renderBroadcastRecipe = (
   codecConfig: any,
   hasVideo: boolean,
   hasAudio: boolean,
-  t: any
+  t: any,
+  fileContainer?: string,
+  isTask?: boolean
 ) => {
+  const filePolicy = getFileContainerAudioPolicy(fileContainer);
+  const fileContainerLabelMap: Record<string, string> = {
+    mp4_frag: 'MP4 Fragmentado (empty_moov)',
+    mp4: 'MP4',
+    mkv: 'Matroska (MKV)',
+    mov: 'MOV (QuickTime)',
+    mpegts: 'MPEG-TS',
+    ts: 'MPEG-TS',
+    mp3: 'MP3 Audio (.mp3)',
+    ogg: 'OGG (.ogg)',
+    flac: 'FLAC (.flac)',
+    aac: 'AAC ADTS (.aac)',
+    mka: 'Matroska Audio (.mka)',
+    wav: 'WAV PCM (.wav)',
+  };
+  const resolvedContainerLabel =
+    (fileContainer && fileContainerLabelMap[fileContainer]) ||
+    (hasVideo ? 'MP4 / MKV / MPEG-TS' : 'MP3 / OGG / FLAC / AAC / MKA');
+  const fileRecipe = !hasVideo
+    ? {
+        title: isTask
+          ? t('destinations.recipeFileAudioTaskTitle', 'Grabación de Audio (Tarea)')
+          : t('destinations.recipeFileAudioServiceTitle', 'Grabación Continua 24/7 (Solo Audio)'),
+        video: t('destinations.recipeVideoNone', 'Ninguno (Solo Audio)'),
+        audio: filePolicy?.recommendedAudioLabel || 'MP3 (libmp3lame) / Opus / FLAC / AAC / Copy',
+        container: !isTask ? `${resolvedContainerLabel} — Segmentado` : resolvedContainerLabel,
+        details: t(
+          'destinations.recipeFileAudioDetails',
+          'Grabación local solo audio. Ajusta el códec de audio al contenedor elegido (o usa Stream Copy si la fuente ya viene en ese códec).'
+        ),
+      }
+    : {
+        title: isTask
+          ? t('destinations.recipeFileVideoTaskTitle', 'Grabación Local (Tarea)')
+          : t('destinations.recipeFileVideoServiceTitle', 'Grabación Continua 24/7 (Archivo Segmentado)'),
+        video: isTask ? 'ProRes (edición) / H.264 / H.265 / Copy' : 'H.264 (AVC) / H.265 (HEVC) / Copy',
+        audio: filePolicy?.recommendedAudioLabel || 'AAC-LC / PCM / Copy',
+        container: !isTask ? `${resolvedContainerLabel} — Segmentado` : resolvedContainerLabel,
+        details: t(
+          'destinations.recipeFileVideoDetails',
+          'Muxer local para volcado a disco. En Servicios 24/7 segmenta automáticamente en bloques tolerantes a cortes sin pérdida.'
+        ),
+      };
   const recipes: Record<string, { title: string; video: string; audio: string; details: string; container: string }> = {
     udp: {
       title: "UDP Multicast (MPEG-TS)",
@@ -4670,13 +5365,7 @@ const renderBroadcastRecipe = (
       container: "Dispositivo físico",
       details: "Salida de hardware directa para monitores profesionales o matrices SDI. Los códecs deben ser configurados estrictamente sin compresión en la pestaña de códecs."
     },
-    file: {
-      title: "Grabación Local (Archivo)",
-      video: "ProRes (edición) / H.264 / H.265 (distribución)",
-      audio: "PCM (16/24-bit) / AAC-LC",
-      container: "MP4 / MKV / MOV / TS",
-      details: "Muxer universal para volcado a disco local. Elige ProRes para flujos de edición sin pérdidas o H.264/H.265 para distribución final y compacta."
-    },
+    file: fileRecipe,
     hls: {
       title: "HLS Live Streaming (HTTP Live)",
       video: "H.264 (AVC) / H.265 (HEVC)",
@@ -4721,6 +5410,7 @@ const renderBroadcastRecipe = (
     outputType: type,
     vcodec: codecConfig?.vcodec,
     acodec: codecConfig?.acodec,
+    container: fileContainer,
     hasVideo,
     hasAudio,
   });

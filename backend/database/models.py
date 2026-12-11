@@ -1,4 +1,5 @@
 import datetime
+import json
 from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, JSON, ForeignKey, Boolean, Float, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, relationship
 
@@ -348,6 +349,14 @@ class Service(Base):
         self._set_config_key('signal_watchdog', val or {})
 
     @property
+    def fallback_input(self):
+        return self.config.get('fallback_input', {}) if self.config else {}
+
+    @fallback_input.setter
+    def fallback_input(self, val):
+        self._set_config_key('fallback_input', val or {})
+
+    @property
     def mediamtx_config(self):
         return self.config.get('mediamtx_config', {}) if self.config else {}
 
@@ -498,6 +507,70 @@ class Service(Base):
             ))
         return sorted(relays)
 
+    @staticmethod
+    def _coerce_float(val, default: float) -> float:
+        """Convert optional numeric config value to float, falling back to default."""
+        if val is None or val == "":
+            return float(default)
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return float(default)
+
+    @classmethod
+    def _signal_watchdog_cli_signature(cls, cfg: dict) -> tuple:
+        """
+        Normalize only the signal_watchdog fields injected into FFmpeg filter graphs.
+        Live Python evaluator fields (condition_logic, recovery_delay, reaction_mode,
+        backup_service_id) are intentionally excluded so they apply without restart.
+        """
+        sw = cfg.get('signal_watchdog') if isinstance(cfg, dict) else None
+        if not isinstance(sw, dict):
+            return (None, None, None)
+
+        silence_sig = None
+        if bool(sw.get('silence_enabled')):
+            silence_sig = (
+                cls._coerce_float(sw.get('silence_threshold_db'), -50),
+                cls._coerce_float(sw.get('silence_duration'), 15),
+            )
+
+        black_sig = None
+        if bool(sw.get('black_enabled')):
+            raw_pic = sw.get('black_picture_ratio')
+            if raw_pic is None:
+                raw_pic = sw.get('black_pic_th')
+            raw_pix = sw.get('black_threshold')
+            if raw_pix is None:
+                raw_pix = sw.get('black_pix_th')
+            black_sig = (
+                cls._coerce_float(sw.get('black_duration'), 5),
+                cls._coerce_float(raw_pic, 0.98),
+                cls._coerce_float(raw_pix, 0.10),
+            )
+
+        freeze_sig = None
+        if bool(sw.get('freeze_enabled')):
+            freeze_sig = (
+                cls._coerce_float(sw.get('freeze_duration'), 5),
+                cls._coerce_float(sw.get('freeze_noise_db'), -60),
+            )
+
+        try:
+            from core.zmq_fallback import is_zmq_fallback_enabled
+        except ImportError:
+            from backend.core.zmq_fallback import is_zmq_fallback_enabled
+
+        fallback_sig = None
+        if isinstance(cfg, dict) and is_zmq_fallback_enabled(cfg):
+            fallback_sig = (
+                "switch_to_fallback",
+                bool(sw.get("apply_overlays_to_fallback", False)),
+                json.dumps(cfg.get("fallback_input") or {}, sort_keys=True),
+            )
+
+        return (silence_sig, black_sig, freeze_sig, fallback_sig)
+
     @property
     def pending_change_mode(self) -> str:
         """
@@ -578,7 +651,15 @@ class Service(Base):
         c_out, s_out = current_cfg.get('output_config'), started_cfg.get('output_config')
         c_codec, s_codec = current_cfg.get('codec_config'), started_cfg.get('codec_config')
         c_filter, s_filter = current_cfg.get('filter_config'), started_cfg.get('filter_config')
-        changed = (c_in != s_in) or (c_out != s_out) or (c_codec != s_codec) or (c_filter != s_filter)
+        c_sw = self._signal_watchdog_cli_signature(current_cfg)
+        s_sw = self._signal_watchdog_cli_signature(started_cfg)
+        changed = (
+            (c_in != s_in)
+            or (c_out != s_out)
+            or (c_codec != s_codec)
+            or (c_filter != s_filter)
+            or (c_sw != s_sw)
+        )
         return 'restart' if changed else 'none'
 
     @property
@@ -640,6 +721,8 @@ class SystemSettings(Base):
     logo_path = Column(String, nullable=True)     # Path to custom uploaded logo
     accent_color = Column(String, default="#FF6B00")  # Default Brand Orange
     auto_reload_ssl_services = Column(Boolean, default=True)
+    broadcast_standard = Column(String, default="50hz")
+    default_decklink_format = Column(String, nullable=True, default="Hi50")
 
     # LCD Settings
     lcd_enabled = Column(Boolean, default=False)
@@ -838,4 +921,72 @@ class AuditLog(Base):
     target_name = Column(String(200), nullable=True)
     changes = Column(Text, nullable=True)  # Concise semantic delta
     details = Column(Text, nullable=True)
+
+
+class MediaFolder(Base):
+    """Directory node inside a Media Storage carrying ownership and CloudHub visibility."""
+    __tablename__ = 'media_folders'
+    __table_args__ = (
+        UniqueConstraint('storage_id', 'relative_dir', name='uq_media_folders_storage_dir'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    storage_id = Column(Integer, ForeignKey('storages.id'), nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey('media_folders.id'), nullable=True, index=True)
+    name = Column(String, nullable=False)
+    relative_dir = Column(String, nullable=False, default="")
+    is_system = Column(Boolean, default=False)
+    is_owner_folder = Column(Boolean, default=False)
+    owner_username = Column(String, nullable=True)
+    visibility = Column(String, default='shared_write')  # 'private', 'shared_read', 'shared_write'
+    created_by = Column(String, default='system', nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    storage = relationship("Storage")
+    assets = relationship("MediaAsset", back_populates="folder", cascade="all, delete-orphan")
+
+
+class MediaAsset(Base):
+    """Catalogued media file inside a MediaFolder with ffprobe technical metadata."""
+    __tablename__ = 'media_assets'
+    __table_args__ = (
+        UniqueConstraint('storage_id', 'relative_path', name='uq_media_assets_storage_path'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    storage_id = Column(Integer, ForeignKey('storages.id'), nullable=False, index=True)
+    folder_id = Column(Integer, ForeignKey('media_folders.id'), nullable=False, index=True)
+    relative_path = Column(String, nullable=False)
+    filename = Column(String, nullable=False)
+    media_kind = Column(String, default='other', nullable=False)  # 'video', 'audio', 'image', 'other'
+    status = Column(String, default='ingesting', nullable=False)  # 'ingesting', 'recording', 'ready', 'missing', 'error'
+    origin = Column(String, default='upload', nullable=False)     # 'upload', 'ffmpeg_output', 'discovered'
+    size_bytes = Column(BigInteger, default=0)
+    mtime_ns = Column(BigInteger, default=0)
+    mime_type = Column(String, nullable=True)
+    container_format = Column(String, nullable=True)
+    duration_sec = Column(Float, nullable=True)
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
+    fps = Column(Float, nullable=True)
+    video_codec = Column(String, nullable=True)
+    audio_codec = Column(String, nullable=True)
+    audio_channels = Column(Integer, nullable=True)
+    sample_rate = Column(Integer, nullable=True)
+    bitrate_kbps = Column(Integer, nullable=True)
+    has_alpha = Column(Boolean, default=False)
+    browser_playable = Column(Boolean, default=False)
+    probe_error = Column(Text, nullable=True)
+    source_service_id = Column(Integer, nullable=True)
+    source_task_id = Column(Integer, nullable=True)
+    created_by = Column(String, default='system', nullable=False)
+    created_channel = Column(String, default='local_gui', nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    storage = relationship("Storage")
+    folder = relationship("MediaFolder", back_populates="assets")
+
 

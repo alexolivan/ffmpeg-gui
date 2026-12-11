@@ -3,14 +3,66 @@ import datetime
 import logging
 import os
 import re
+import threading
+import time
 from typing import Any, Callable, Optional
 
 from sqlalchemy.orm.attributes import flag_modified
 
-from core.forge_revisions import build_recipe_snapshot, compute_recipe_diff
+from core.forge_revisions import (
+    build_recipe_snapshot,
+    compute_ffmpeg_flag_drift,
+    compute_recipe_diff,
+    compute_recipe_revision_drift,
+)
 from database.models import SoftwareBuild
 
 logger = logging.getLogger("ForgeExecutor")
+
+_HOST_FFMPEG_DEPS_LOCK = threading.Lock()
+_HOST_FFMPEG_DEPS_CACHE: Optional[set[str]] = None
+_HOST_FFMPEG_DEPS_TS: float = 0.0
+_HOST_FFMPEG_DEPS_TTL: float = 60.0
+
+
+def invalidate_host_deps_cache() -> None:
+    """Clear cached host FFmpeg dependency detection results."""
+    global _HOST_FFMPEG_DEPS_CACHE, _HOST_FFMPEG_DEPS_TS
+    with _HOST_FFMPEG_DEPS_LOCK:
+        _HOST_FFMPEG_DEPS_CACHE = None
+        _HOST_FFMPEG_DEPS_TS = 0.0
+
+
+def get_cached_installed_ffmpeg_deps(force_refresh: bool = False) -> set[str]:
+    """Return installed host dependency keys for FFmpeg with a 60s process-wide cache."""
+    global _HOST_FFMPEG_DEPS_CACHE, _HOST_FFMPEG_DEPS_TS
+    now = time.monotonic()
+    with _HOST_FFMPEG_DEPS_LOCK:
+        if (
+            not force_refresh
+            and _HOST_FFMPEG_DEPS_CACHE is not None
+            and (now - _HOST_FFMPEG_DEPS_TS) < _HOST_FFMPEG_DEPS_TTL
+        ):
+            return set(_HOST_FFMPEG_DEPS_CACHE)
+
+    installed: set[str] = set()
+    try:
+        from core.build_manager import BuildManager
+
+        dep_report = BuildManager(".").check_dependencies(software_type="ffmpeg")
+        deps_map = dep_report.get("dependencies", {}) if isinstance(dep_report, dict) else {}
+        installed = {
+            k for k, v in deps_map.items()
+            if isinstance(v, dict) and v.get("installed")
+        }
+    except Exception as exc:
+        logger.debug(f"Failed probing host FFmpeg dependencies: {exc}")
+
+    with _HOST_FFMPEG_DEPS_LOCK:
+        _HOST_FFMPEG_DEPS_CACHE = set(installed)
+        _HOST_FFMPEG_DEPS_TS = time.monotonic()
+
+    return set(installed)
 
 
 def compute_is_outdated(build: SoftwareBuild, stype: str) -> tuple[bool, Optional[str]]:
@@ -36,9 +88,14 @@ def compute_is_outdated(build: SoftwareBuild, stype: str) -> tuple[bool, Optiona
 
 
 def build_needs_recompile(
-    build: SoftwareBuild, stype: Optional[str] = None
+    build: SoftwareBuild,
+    stype: Optional[str] = None,
+    installed_deps: Optional[set[str]] = None,
 ) -> tuple[bool, list[dict[str, Optional[str]]], Optional[dict[str, Any]]]:
     """Evaluate whether a compiled SoftwareBuild requires recompilation."""
+    from forge.recipes import get_recipe_revision
+    from forge.recipes.ffmpeg import FfmpegRecipe
+
     resolved_type = stype or build.software_type or "ffmpeg"
     source_type = getattr(build, "source_type", "compiled") or "compiled"
 
@@ -57,6 +114,21 @@ def build_needs_recompile(
         if compiled_snapshot
         else []
     )
+    if source_type == "compiled" and build.status == "ready":
+        pending_changes.extend(
+            compute_recipe_revision_drift(compiled_snapshot, get_recipe_revision(resolved_type))
+        )
+        if resolved_type == "ffmpeg":
+            deps = installed_deps if installed_deps is not None else get_cached_installed_ffmpeg_deps()
+            pending_changes.extend(
+                compute_ffmpeg_flag_drift(
+                    build.version_output,
+                    deps,
+                    FfmpegRecipe.CORE_CONFIGURE_FLAGS,
+                    FfmpegRecipe.AUTO_CONFIGURE_FLAGS,
+                )
+            )
+
     is_outdated, _ = compute_is_outdated(build, resolved_type)
 
     needs = False
@@ -65,6 +137,27 @@ def build_needs_recompile(
             needs = True
 
     return needs, pending_changes, compiled_snapshot
+
+
+def _log_forge_audit(action: str, build_id: int, build_name: str, details: str) -> None:
+    """Record a Forge build lifecycle transition in audit_logs."""
+    try:
+        try:
+            from core.audit_logger import audit_logger
+        except ImportError:
+            from backend.core.audit_logger import audit_logger
+        audit_logger.log(
+            action=action,
+            target_type="forge",
+            target_id=build_id,
+            target_name=build_name,
+            channel="system",
+            username="forge",
+            ip_address="127.0.0.1",
+            details=details,
+        )
+    except Exception as audit_err:
+        logger.debug(f"Forge audit log failed ({action} #{build_id}): {audit_err}")
 
 
 async def execute_forge_build_pipeline(
@@ -200,6 +293,12 @@ async def execute_forge_build_pipeline(
                 logger.debug(f"extra_log_callback error: {exc}")
 
     try:
+        _log_forge_audit(
+            "FORGE_BUILD_START",
+            build_id,
+            build_name,
+            f"Started {stype} build ({target_version_tag or 'default'})",
+        )
         result = await build_manager.run_build(
             build_id=build_id,
             ffmpeg_version=target_version_tag,
@@ -254,11 +353,14 @@ async def execute_forge_build_pipeline(
                     db_build.sdk_paths = result.get("sdk_paths")
                     flag_modified(db_build, "sdk_paths")
 
+                from forge.recipes import get_recipe_revision
+                resolved_stype = db_build.software_type or "ffmpeg"
                 db_build.compiled_snapshot = build_recipe_snapshot(
                     db_build.version_tag,
                     db_build.build_options,
                     db_build.sdk_paths,
-                    db_build.software_type or "ffmpeg",
+                    resolved_stype,
+                    recipe_revision=get_recipe_revision(resolved_stype),
                 )
                 flag_modified(db_build, "compiled_snapshot")
 
@@ -288,6 +390,12 @@ async def execute_forge_build_pipeline(
                     db_build.is_default = True
 
                 session.commit()
+                _log_forge_audit(
+                    "FORGE_BUILD_SUCCESS",
+                    build_id,
+                    db_build.name,
+                    f"Completed {resolved_stype} build ({db_build.version_tag or 'default'})",
+                )
                 if notify_callback is not None:
                     notify_callback(
                         build_id=build_id,
@@ -319,6 +427,12 @@ async def execute_forge_build_pipeline(
             db_build.build_log_summary = error_msg
             db_build.disk_usage_mb = build_manager.get_disk_usage(build_id, storage_path)
             session.commit()
+            _log_forge_audit(
+                "FORGE_BUILD_FAILED",
+                build_id,
+                db_build.name,
+                f"Build failed: {error_msg}",
+            )
             if notify_callback is not None:
                 notify_callback(
                     build_id=build_id,
@@ -353,6 +467,12 @@ async def execute_forge_build_pipeline(
                 db_build.build_log_summary = str(exc)
                 db_build.disk_usage_mb = build_manager.get_disk_usage(build_id, storage_path)
                 session.commit()
+                _log_forge_audit(
+                    "FORGE_BUILD_FAILED",
+                    build_id,
+                    db_build.name,
+                    f"Build failed with exception: {exc}",
+                )
                 if notify_callback is not None:
                     notify_callback(
                         build_id=build_id,

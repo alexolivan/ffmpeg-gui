@@ -3,6 +3,7 @@ import re
 import ctypes
 import logging
 import threading
+from collections import Counter
 from typing import Dict, List, Any, Optional
 
 logger = logging.getLogger("FFMPEG-GUI.AlsaManager")
@@ -854,49 +855,9 @@ class AlsaManager:
         """Fast-path reading for Jack Sensor states (numids in jack_sensors)."""
         return self.read_realtime_telemetry(card_idx).get("jacks", {})
 
-    def get_kernel_iommu_status(self) -> Dict[str, Any]:
-        """
-        Inspects host kernel cmdline and sysfs to detect Intel VT-d (IOMMU) state
-        and evaluate DMA collision risk with legacy AudioScience adapters.
-        """
-        has_audioscience = any(self.is_card_asihpi(c.get("card_index")) for c in self.get_cards())
-
-        cmdline = ""
-        if os.path.exists("/proc/cmdline"):
-            try:
-                with open("/proc/cmdline", "r") as f:
-                    cmdline = f.read().strip()
-            except Exception as e:
-                logger.debug(f"Could not read /proc/cmdline: {e}")
-
-        # Check sysfs iommu devices
-        iommu_sysfs = os.path.exists("/sys/class/iommu") and bool(os.listdir("/sys/class/iommu")) if os.path.exists("/sys/class/iommu") else False
-
-        # Determine IOMMU operational mode
-        cmd_lower = cmdline.lower()
-        if "intel_iommu=off" in cmd_lower or "iommu=off" in cmd_lower:
-            iommu_mode = "disabled"
-            iommu_active = False
-        elif "intel_iommu=pt" in cmd_lower or "iommu=pt" in cmd_lower:
-            iommu_mode = "passthrough"
-            iommu_active = True
-        elif iommu_sysfs or "intel_iommu=on" in cmd_lower or "iommu=on" in cmd_lower:
-            iommu_mode = "strict"
-            iommu_active = True
-        else:
-            iommu_mode = "disabled"
-            iommu_active = False
-
-        # Hazard exists ONLY if AudioScience card is present and IOMMU is running in strict translation mode
-        hazard_detected = bool(has_audioscience and iommu_active and iommu_mode == "strict")
-
-        return {
-            "has_audioscience": has_audioscience,
-            "iommu_active": iommu_active,
-            "iommu_mode": iommu_mode,
-            "hazard_detected": hazard_detected,
-            "recommended_cmdline": "intel_iommu=pt iommu=pt"
-        }
+    @staticmethod
+    def _normalize_module_name(mod: str) -> str:
+        return (mod or "").strip().lower().replace("-", "_")
 
     @staticmethod
     def _normalize_driver(drv: str, name: str) -> str:
@@ -989,6 +950,18 @@ class AlsaManager:
 
         slots_line = f"options snd slots={','.join(slot_modules)}"
 
+        missing_modules: List[str] = []
+        stale_modules: List[str] = []
+        slots_mismatch = False
+        if is_pinned:
+            configured_norm = [self._normalize_module_name(m) for m in configured_slots if m.strip()]
+            detected_norm = [self._normalize_module_name(m) for m in slot_modules if m.strip()]
+            configured_counts = Counter(configured_norm)
+            detected_counts = Counter(detected_norm)
+            missing_modules = list((detected_counts - configured_counts).elements())
+            stale_modules = list((configured_counts - detected_counts).elements())
+            slots_mismatch = bool(missing_modules or stale_modules)
+
         snippet = (
             "# Forzar orden permanente de tarjetas de sonido\n"
             + "\n".join(options_lines)
@@ -1001,6 +974,10 @@ class AlsaManager:
             "cards_detected": cards,
             "has_multiple_cards": has_multiple_cards,
             "is_pinned": is_pinned,
+            "slots_mismatch": slots_mismatch,
+            "missing_modules": missing_modules,
+            "stale_modules": stale_modules,
+            "detected_slot_modules": slot_modules,
             "conflict_detected": conflict_detected,
             "conflict_file": conflict_file if conflict_detected else None,
             "configured_slots": configured_slots,
@@ -1008,17 +985,18 @@ class AlsaManager:
         }
 
     def get_alsa_advisor_diagnostics(self) -> Dict[str, Any]:
-        """Aggregates all kernel, IOMMU, and ALSA slot pinning diagnostics."""
-        iommu_status = self.get_kernel_iommu_status()
+        """Aggregates ALSA slot pinning and hardware-drift diagnostics."""
         slots_status = self.get_alsa_slots_status()
+        has_audioscience = any(self.is_card_asihpi(c.get("card_index")) for c in slots_status["cards_detected"])
 
         return {
-            "iommu_hazard": iommu_status,
             "slots_advisor": slots_status,
             "summary": {
-                "has_audioscience": iommu_status["has_audioscience"],
-                "iommu_hazard": iommu_status["hazard_detected"],
+                "has_audioscience": has_audioscience,
                 "slots_unpinned": slots_status["has_multiple_cards"] and not slots_status["is_pinned"],
+                "slots_mismatch": slots_status["slots_mismatch"],
+                "missing_modules": slots_status["missing_modules"],
+                "stale_modules": slots_status["stale_modules"],
                 "slots_conflict": slots_status["conflict_detected"],
                 "conflict_file": slots_status.get("conflict_file")
             }

@@ -16,15 +16,19 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 - **In-App Compilation**: Compile custom binaries from source directly from the panel. Select specific repository tags and configure compiler options for multiple software engines:
   - **FFmpeg**: Video/audio transcoding and muxing with full hardware codec bindings.
   - **DeckLink Tools (`decklink-ctl`)**: Headless hardware control and telemetry helper for Blackmagic PCIe devices.
+  - **PipeWire Audio**: Isolated daemon-managed audio router and AES67/RTP hub binaries.
   - **Icecast2**: High-performance audio streaming broadcast server.
   - **MediaMTX**: Multi-protocol zero-dependency media hub (SRT, WebRTC, RTSP).
-  - **Kiosk Cog**: Wayland/X11 web kiosk display browser.
+  - **Web Kiosks (Chromium & Firefox ESR)**: Managed headless browser binaries for virtual display capture.
 - **External SDK Management**: Automated uploading, extraction, and compilation binding for proprietary SDKs:
   - **Blackmagic DeckLink SDK**: Capture and playback support from professional PCIe hardware.
   - **NewTek NDI SDK**: High-quality IP video routing support.
   - **NVIDIA CUDA & NVENC/NVDEC**: Optional hardware-accelerated decoding/encoding integration (compiles cleanly on CPU-only hosts without NVIDIA hardware).
   - **Intel QuickSync (QSV) & VAAPI**: Hardware-accelerated transcoding support for Intel graphics processors.
   - **SRT (Secure Reliable Transport)**: Compiles with `libsrt` support.
+  - **ZeroMQ (`libzmq`)**: Optional filtergraph control binding (`--enable-libzmq`) used for live in-process input switching.
+- **Generic Recipe & Flag Drift Detection**: Compares compiled build snapshots and active configure flags against host libraries (surfacing `+Flags` or `Recipe` revision diffs) so existing profiles flag cleanly for recompilation and scheduled `system://forge_build` nightly tasks keep binaries aligned across updates.
+- **Atomic Revision Swaps & 1-Click Rollback**: Builds compile into isolated revision directories with preserved previous working binaries for instant rollback if needed.
 
 ![FFmpeg Forge Builder](docs/assets/screenshot5.png)
 
@@ -35,6 +39,9 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 - **Virtual Desktop Ingest & Intelligent Audio/FPS Sync**: Ingest uncompressed video from X11 Virtual Desktops with automatic geometry adoption, 1-click framerate alignment, and 1-click ALSA loopback audio pairing (`hw:Loopback,1,X`) to prevent audio desync or FFmpeg stream mapping crashes.
 - **Boot Sequence Hierarchies**: Configure specific startup ordering and delay gaps to synchronize cross-dependent streams (e.g., waiting for an input stream to initialize before starting a transcoder).
 - **GPU/CPU Pipeline Diagramming**: An interactive resource pipeline diagram in the GUI that visually tracks GPU decoding, filtering, encoding, and CPU multiplexing flow.
+- **Services Search & Protocol Filtering**: Filter active and stopped pipelines by engine type (`FFmpeg`, `MediaMTX`, `Icecast`, `Desktop`, `Kiosk`, `PipeWire`), input/output protocol, and free-text query.
+- **Regional Broadcast Video Standard (`50Hz` PAL / `60Hz` NTSC)**: Node-wide video standard setting providing region-aligned DeckLink default formats (`Hi50`/`Hi59`), `25`/`50` fps Virtual Desktop presets, and live host clock/timezone telemetry in the Dashboard `System Info` card.
+- **Optimistic Concurrency Guard (`config_revision` / `HTTP 409`)**: Versioned configuration hashes detect stale concurrent edits across browsers or CloudHub operators before overwriting newer service or task settings.
 - **Unified WebSocket Telemetry**: Live system metrics, service statuses, resource locks, and on-demand process/task logs stream over `/ws/telemetry`, eliminating periodic HTTP polling in views and preview modals.
 - **Live Stream Previews**: Embedded native HLS live video & audio player for HLS broadcast services, plus configurable periodic frame snapshots (MJPEG) with performance toggles for other streaming outputs.
 
@@ -97,7 +104,7 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 - **Blackmagic DeckLink Hardware Control**: Headless SDI/HDMI connector mapping (half/full duplex), real-time signal lock and format telemetry, and card firmware verification/flashing (`BlackmagicFirmwareUpdater`).
 - **Magewell Capture Cards**: Hardware telemetry and routing for Pro Capture / Eco Capture / USB Capture devices (`mwcap-info` / `mwcap-control`), live FPGA temperature monitoring, connector switching, and V4L2/ALSA stream integration.
 - **AudioScience Soundcards**: Advanced ALSA hardware support, resolving topology mapping, crosspoint volume matrix routing, and real-time DSP core load (%) and hardware temperature (°C) telemetry via `hpicontrol.py`.
-- **ALSA & Kernel Hardware Advisor**: Real-time sysadmin diagnostics detecting Intel VT-d (IOMMU) DMA hazards on AudioScience DSP hardware with copyable kernel cmdline remediation (`intel_iommu=pt iommu=pt`), and slot order analyzer preventing asynchronous soundcard index shuffling across reboots via generated `/etc/modprobe.d/alsa-base.conf` configurations.
+- **ALSA Slot Persistence Advisor**: Real-time diagnostics detecting unpinned ALSA cards, conflicting modprobe rules, and hardware-drift mismatches after card additions/removals, generating ready-to-copy `/etc/modprobe.d/alsa-base.conf` slot configurations.
 - **ALSA Loopback (`snd-aloop`) Routing**: Clean 8-subdevice virtual topology in the ALSA mixer with browser audio sandboxing (`asound.conf`), 1-click secondary audio pairing for virtual desktops, and fixed routing indicators (`◄ PCM X Playback`) between playout (`hw:Loopback,0,X`) and broadcast ingest (`hw:Loopback,1,X`).
 - **Graphical Overlay Studio**: Fully graphical editor to place, scale, and preview graphic overlays on top of video streams.
 - **Audio Dynamics & Filters**: Dynamic range compressors, multi-band graphic equalizers, and ALSA loopback routing.
@@ -132,16 +139,17 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 - **Automatic Auto-Start & Circuit Breaker**: Recovers crashed or disconnected streams automatically, while a crash-loop circuit breaker aborts retries on unrecoverable fatal errors (missing binary protocol, format, or codec).
 - **Freeze & Speed Protection**: Actively monitors process FPS, bitrate, and encoding speed, force-restarting streams if frames stall or speed drops below thresholds.
 - **Two-Tier RAM Guardrail & Muxing Queue Ceiling**: Enforces per-service soft RAM limits and a global hard RAM limit (`watchdog_hard_memory_limit_mb`), paired with `-max_muxing_queue_size 1024` on live outputs to prevent unbounded memory growth during asymmetric A/V desync.
-- **In-Band Signal Watchdog & Continuity Failover**: Dedicated `Watchdog` configuration tab injecting pass-through FFmpeg detectors (`silencedetect`, real-time `blackdetect` via metadata print, and `freezedetect`), with automatic VRAM bridge (`hwdownload`/`hwupload`) on hardware pipelines, `OR`/`AND` condition evaluation with recovery hold-off hysteresis, and selectable reactions (`Alert Only`, `Restart Self`, or `Activate Backup` failover leases with 1-hop anti-cascade protection).
+- **In-Band Signal Watchdog & Continuity Failover**: Dedicated `Watchdog` configuration tab injecting pass-through FFmpeg detectors (`silencedetect`, real-time `blackdetect` via metadata print, and `freezedetect`), with automatic VRAM bridge (`hwdownload`/`hwupload`) on hardware pipelines, `OR`/`AND` condition evaluation with recovery hold-off hysteresis, per-sensor trip counters inside the card `WATCHDOG` badge, 10-minute sliding-window flapping detection (surfaced on service cards, Dashboard `Flapping` counter, and Preview modal diagnostics), progressive signal self-restart backoff (`15s–120s`), selectable reactions (`Alert Only`, `Restart Self`, `Activate Backup` failover leases with 1-hop anti-cascade protection, or seamless in-process `Switch to Fallback` via `libzmq`/`streamselect` for continuous local inputs), and live manual/auto input switching controls in the service preview modal.
 - **Jittered Backoff**: Uses exponential backoff delays combined with randomized jitter to break lockstep recovery loops and reduce server resource peaks during network outages.
 
 ![Watchdog & In-Band Signal Failover Configuration](docs/assets/screenshot27.png)
 
 ### ⏰ 10. Task Scheduler & Service Maintenance Orchestration
-- **Automation Jobs**: Schedule recurring (cron-like) or one-shot encoding tasks (e.g., recording daily broadcasts, scheduled stream dumps).
-- **Service Maintenance Restarts**: Preventive, staggered restart tasks (`system://service_restart`) for 24/7 services to cleanly flush memory accumulation (e.g., long-running DeckLink playouts) and reset clocks with configurable inter-service delays and running-only safeguards.
+- **Automation Jobs**: Schedule recurring (cron-like) or one-shot encoding tasks (e.g., recording daily broadcasts, scheduled stream dumps) with an overlap guard that prevents parallel runs when a long media job is still active.
+- **Service Orchestrator (`Start` / `Stop` / `Restart`)**: Scheduled startup (with optional **Reconcile Window on Boot** catch-up for cold reboots inside active Start/Stop windows while respecting operator manual stops), graceful shutdown (closing active recordings cleanly without triggering Watchdog recovery), or staggered restart tasks (`system://service_restart`) for 24/7 services with configurable inter-service delays.
+- **Media Retention & Cleanup (`system://media_cleanup`)**: Scheduled cleanup tasks by maximum retention age (hours) and/or FIFO disk usage threshold (`%`), with optional subfolder recursion, optional pruning of orphaned catalog rows for externally deleted files, dry-run simulation mode, and safeguards protecting active recordings and assets referenced by services or tasks.
 - **Safety Runtime Limits**: Define max duration timers to automatically clean up active tasks.
-- **Bilateral Cloning**: Seamlessly convert any active or stopped media service into a scheduled task template, or duplicate a task config into a running daemon service with a single click.
+- **Bilateral Cloning**: Convert active or stopped media services into scheduled task templates, or duplicate an FFmpeg task config into a daemon service.
 
 ![Scheduled Tasks & Cron Automation](docs/assets/screenshot4.png)
 
@@ -156,13 +164,18 @@ Inspired by high-reliability systems and developer utility, it provides an intui
 - **Selective Section Toggles**: Export and import specific configuration parts (e.g., backing up media services, PipeWire Audio Hubs & AES67 AoIP profiles, virtual desktops, web kiosks, scheduled tasks, storage volumes, software engines, and peer federation credentials while leaving SMTP credentials or network port configs unchanged).
 - **Format Verification & SSOT Synchronization**: Validates file integrity, application signature, and version compatibility before performing atomic SQLite database insertions (`SystemSettings`) and configuration file updates. Dynamic name re-resolution ensures web kiosks bind correctly to restored parent virtual desktops and virtual desktops re-link to designated PipeWire audio hubs.
 
-### 🗄️ 13. Storage, HTTP HLS Routes, Log Retention & Branding
+### 🗄️ 13. Media Manager, Storage, HTTP HLS Routes, Log Retention & Branding
+- **Integrated Media Manager & Continuous Recording**: Folder-scoped media browser over `media` storage volumes with chunked CloudHub-safe uploads, HTTP `Range` (`206`) browser preview, persistent per-storage thumbnails, and 24/7 segmented `file` recording (`mp4_frag`/`mkv`/`mpegts`/`mp3`) with optional wallclock alignment (`-segment_atclocktime 1` on exact 1-hour divisors) and `max_segments` FIFO pruning.
+
+![Integrated Media Manager & Asset Browser](docs/assets/screenshot29.png)
+
 - **Storage Management & HTTP HLS Delivery**: Configure local or mounted storage volumes, monitor disk space usage in real time, and map custom HTTP route paths (`/route_path -> HLS Storage`) with CORS and video caching headers to serve live and archived HLS manifests (`.m3u8`) and segments (`.ts`) directly through the web engine.
 - **Decoupled Logging & Automated Rotation**: Decouples application server logs (`ffmpeg-gui.log`) from HTTP access logs (`access.log`), with noise suppression for media chunks and copytruncate rotation with configurable retention periods.
 - **Branding Customization**: Customize the application name, panel headers, and console branding directly from the interface settings.
 
 ### 🔔 14. State-Based SMTP Notifications
 - **Alert Fatigue Prevention**: Stateful notification queue that filters redundant alerts. Emails are dispatched exclusively on initial stream crashes, recovery success, and final retry exhaustion.
+- **Per-Service Email Mute & Timed Snooze**: Silence outgoing email alerts per service for timed windows (`1h`, `4h`, `24h`) or indefinitely from the service card or preview modal without disabling Watchdogs, logs, or UI telemetry.
 - **In-Band Signal Alarms & Recovery**: Coalesced email alerts when signal watchdog sensors (`silence`, `black`, `freeze`) trip or recover after hold-off hysteresis.
 - **System Health Checks**: Active warnings for pending SSL/TLS certificate expirations, disk space utilization exceeding 90%, and debounced hardware thermal overheating and throttling events.
 
@@ -247,6 +260,16 @@ sudo fail2ban-client reload
 - **Authenticated Prometheus / OpenMetrics v2 Exporter**: Standard `/api/metrics` and `/metrics` scraper endpoints exposing host health, FFmpeg, Icecast2, MediaMTX, PipeWire, task, peer latency, and `ffmpeg_gui_service_signal_alarm` metrics, configurable in Settings with Bearer token authentication, IP/CIDR filtering, and copyable `prometheus.yml` scrape configs. Ready-to-import Prometheus and Grafana dashboard templates are available in [`packaging/prometheus/`](packaging/prometheus/).
 
 ![Prometheus & OpenMetrics Exporter Settings](docs/assets/screenshot28.png)
+
+### 📋 24. Dedicated Logs View, Event Audit & Local-Owner Daemon Log Viewer
+- **Top-Level Navigation View**: Dedicated `Logs` view at the bottom of the 3-zone grouped sidebar, unifying human operational history and automated runtime events in one place.
+- **Operational & Event Audit Timeline (`Activity & Audit`)**: Records human configuration changes (with semantic field diffs and actor/channel attribution) alongside state transitions from Watchdogs (`SERVICE_CRASH`, `WATCHDOG_RESTART`, `WATCHDOG_EXHAUSTED`, `WATCHDOG_RECOVERY`), Signal Failover (`SIGNAL_ALARM`, `FALLBACK_SWITCH`, `FALLBACK_RECOVERY`, `SIGNAL_RECOVERY`), task failures (`TASK_FAILED`), Forge builds, and local login/system events, complete with category, dynamic action, origin, time-range, and search filters.
+- **Row-Level RBAC Scoping**: CloudHub operators with partial permissions only see events linked to their permitted services, tasks, or domains (`media`, `forge`), with IP addresses removed and URL credentials masked below `manage` level.
+- **Local-Owner-Only Daemon Log Viewer (`Daemon Log`)**: Exclusive tab restricted strictly to direct local owner sessions (never exposed over CloudHub tunnels), reading either active log files on disk (bounded EOF tail) or an in-memory ring buffer when running in `journalctl` mode.
+
+![Operational & Event Audit Log](docs/assets/screenshot30.png)
+
+![Local-Owner System Daemon Log Viewer](docs/assets/screenshot31.png)
 
 ---
 

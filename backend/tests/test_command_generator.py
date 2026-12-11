@@ -1239,6 +1239,24 @@ class TestCommandGenerator(unittest.TestCase):
         self.assertNotIn("blackdetect", cmd_str)
         self.assertNotIn("freezedetect", cmd_str)
 
+    def test_signal_watchdog_frontend_black_threshold_keys(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        proc = {
+            "input_config": {"has_video": True, "has_audio": False, "input1": {"type": "srt", "url": "srt://127.0.0.1:9000"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "none"},
+            "filter_config": {},
+            "output_config": {"type": "udp", "url": "udp://127.0.0.1:5000"},
+            "signal_watchdog": {
+                "black_enabled": True,
+                "black_duration": 7,
+                "black_picture_ratio": 0.92,
+                "black_threshold": 0.15,
+            }
+        }
+        cmd = FFmpegCommandBuilder.build_cmd(proc, "ffmpeg")
+        cmd_str = " ".join(cmd)
+        self.assertIn("blackdetect=d=7:pic_th=0.92:pix_th=0.15", cmd_str)
+
     def test_flush_packets_auto_on_icecast_and_override_controls(self):
         from core.builders.ffmpeg_builder import FFmpegCommandBuilder
         # 1. Icecast auto-enables -flush_packets 1 even when filter_config.advanced omits flush_packets
@@ -1266,6 +1284,434 @@ class TestCommandGenerator(unittest.TestCase):
         self.assertNotIn("-flush_packets", " ".join(FFmpegCommandBuilder.build_cmd(srt_proc, "ffmpeg")))
         srt_proc_on = {**srt_proc, "filter_config": {"advanced": {"flush_packets": True}}}
         self.assertIn("-flush_packets 1", " ".join(FFmpegCommandBuilder.build_cmd(srt_proc_on, "ffmpeg")))
+
+    def test_file_input_service_always_loops_and_task_never_loops(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+
+        # Service with file input: ALWAYS -stream_loop -1 -re -i <path> (even when stream_loop=0 in legacy config)
+        svc = {
+            "id": 701,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/media/loop.mp4"}},
+            "codec_config": {"vcodec": "copy", "acodec": "copy"},
+            "filter_config": {"advanced": {"stream_loop": 0}},
+            "output_config": {"type": "srt", "url": "srt://127.0.0.1:9000"},
+        }
+        cmd_svc = FFmpegCommandBuilder.build_cmd(svc, "ffmpeg")
+        cmd_svc_str = " ".join(cmd_svc)
+        self.assertIn("-re", cmd_svc)
+        self.assertIn("-stream_loop -1 -i /media/loop.mp4", cmd_svc_str)
+
+        # Task with file input -> file output: NO -stream_loop and NO -re (full speed transcode)
+        task_f2f = {
+            "id": 801,
+            "type": "task",
+            "schedule_type": "manual",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/media/src.mp4"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {"type": "file", "path": "/media/dst.mp4", "output_collision_mode": "overwrite"},
+        }
+        cmd_task_f2f = FFmpegCommandBuilder.build_cmd(task_f2f, "ffmpeg", execution_id=12)
+        self.assertNotIn("-stream_loop", cmd_task_f2f)
+        self.assertNotIn("-re", cmd_task_f2f)
+
+        # Task with file input -> live SRT output: NO -stream_loop, YES -re
+        task_live = {
+            **task_f2f,
+            "output_config": {"type": "srt", "url": "srt://127.0.0.1:9000"},
+        }
+        cmd_task_live = FFmpegCommandBuilder.build_cmd(task_live, "ffmpeg", execution_id=13)
+        self.assertNotIn("-stream_loop", cmd_task_live)
+        self.assertIn("-re", cmd_task_live)
+
+    def test_service_file_output_segmented_recording_and_audio_only_safety(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+
+        # 1. Service video recording -> fragmented MP4 segmenter + keyframe alignment + segment_list
+        svc_rec = {
+            "id": 710,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "url": "srt://0.0.0.0:9001?mode=listener"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/_cloudhub/rec",
+                "filename_prefix": "cam_live",
+                "container": "mp4_frag",
+                "segment_duration_seconds": 900,
+            },
+        }
+        cmd = FFmpegCommandBuilder.build_cmd(svc_rec, "ffmpeg")
+        cmd_str = " ".join(cmd)
+        self.assertIn("-force_key_frames expr:gte(t,n_forced*900)", cmd_str)
+        self.assertIn("-f segment -segment_time 900 -strftime 1 -reset_timestamps 1", cmd_str)
+        self.assertIn("-segment_format mp4", cmd_str)
+        self.assertIn("movflags=+frag_keyframe+empty_moov+default_base_moof", cmd_str)
+        self.assertIn("-segment_list_type flat", cmd_str)
+        self.assertIn("/media_vol/_cloudhub/rec/cam_live_%Y-%m-%d_%H-%M-%S.mp4", cmd_str)
+
+        # 2. Stream copy omits -force_key_frames
+        svc_copy = {**svc_rec, "codec_config": {"vcodec": "copy", "acodec": "copy"}, "output_config": {**svc_rec["output_config"], "container": "mpegts"}}
+        cmd_copy_str = " ".join(FFmpegCommandBuilder.build_cmd(svc_copy, "ffmpeg"))
+        self.assertNotIn("-force_key_frames", cmd_copy_str)
+        self.assertIn("-segment_format mpegts", cmd_copy_str)
+        self.assertIn("cam_live_%Y-%m-%d_%H-%M-%S.ts", cmd_copy_str)
+
+        # 3. Audio-only recording NEVER maps video or preview image stream (Rule XIII)
+        svc_audio = {
+            "id": 711,
+            "type": "service",
+            "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "alsa", "device": "hw:0,0"}},
+            "codec_config": {"vcodec": "none", "acodec": "flac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/audio",
+                "filename_prefix": "radio_aircheck",
+                "container": "flac",
+                "segment_duration_seconds": 1800,
+            },
+        }
+        cmd_audio = FFmpegCommandBuilder.build_cmd(svc_audio, "ffmpeg")
+        cmd_audio_str = " ".join(cmd_audio)
+        self.assertNotIn("-map 0:v", cmd_audio_str)
+        self.assertNotIn("fps=1,scale=480:-1", cmd_audio_str)
+        self.assertNotIn("-force_key_frames", cmd_audio_str)
+        self.assertIn("-segment_format flac", cmd_audio_str)
+        self.assertIn("/media_vol/audio/radio_aircheck_%Y-%m-%d_%H-%M-%S.flac", cmd_audio_str)
+
+    def test_task_file_output_collision_modes(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        import re
+
+        base_task = {
+            "id": 820,
+            "type": "task",
+            "schedule_type": "recurring",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/media/in.mp4"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/_cloudhub",
+                "filename_prefix": "daily_clip",
+                "container": "mp4",
+                "output_collision_mode": "timestamp",
+            },
+        }
+        cmd_ts = FFmpegCommandBuilder.build_cmd(base_task, "ffmpeg", execution_id=50)
+        self.assertTrue(
+            any(re.search(r"/media_vol/_cloudhub/daily_clip_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4$", arg) for arg in cmd_ts),
+            f"Expected timestamped output path in {cmd_ts}",
+        )
+
+        overwrite_task = {
+            **base_task,
+            "output_config": {**base_task["output_config"], "output_collision_mode": "overwrite"},
+        }
+        cmd_ow = FFmpegCommandBuilder.build_cmd(overwrite_task, "ffmpeg", execution_id=51)
+        self.assertIn("/media_vol/_cloudhub/daily_clip.mp4", cmd_ow)
+
+    def test_service_file_output_wallclock_alignment_and_keyframe_offset(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        from core.media_recording import compute_wallclock_keyframe_expr, is_valid_wallclock_segment_duration
+        import datetime
+
+        self.assertTrue(is_valid_wallclock_segment_duration(3600))
+        self.assertTrue(is_valid_wallclock_segment_duration(1800))
+        self.assertTrue(is_valid_wallclock_segment_duration(300))
+        self.assertFalse(is_valid_wallclock_segment_duration(420))
+        self.assertFalse(is_valid_wallclock_segment_duration(7200))
+
+        # Verify wallclock keyframe offset at 12:17:00 for 3600s -> first boundary in 2580s
+        expr = compute_wallclock_keyframe_expr(3600, now=datetime.datetime(2026, 12, 1, 12, 17, 0))
+        self.assertEqual(expr, "expr:gte(t,2580+n_forced*3600)")
+        expr_exact = compute_wallclock_keyframe_expr(3600, now=datetime.datetime(2026, 12, 1, 13, 0, 0))
+        self.assertEqual(expr_exact, "expr:gte(t,n_forced*3600)")
+
+        svc_video = {
+            "id": 825,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "host": "127.0.0.1", "port": "9000"}},
+            "codec_config": {"vcodec": "libx264", "acodec": "aac"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/rec",
+                "filename_prefix": "ch1",
+                "container": "mp4_frag",
+                "segment_duration_seconds": 3600,
+                "align_to_clock": True,
+            },
+        }
+        cmd = FFmpegCommandBuilder.build_cmd(svc_video, "ffmpeg")
+        cmd_str = " ".join(cmd)
+        self.assertIn("-segment_atclocktime 1", cmd_str)
+        self.assertIn("-segment_time 3600", cmd_str)
+        self.assertIn("/media_vol/rec/ch1_%Y-%m-%d_%H-%M-%S_%Z.mp4", cmd_str)
+        kf_idx = cmd.index("-force_key_frames")
+        self.assertRegex(cmd[kf_idx + 1], r"^expr:gte\(t,(?:\d+\+)?n_forced\*3600\)$")
+
+        # Audio-only with wallclock alignment uses _%Z and -segment_atclocktime 1 without -force_key_frames
+        svc_audio = {
+            "id": 826,
+            "type": "service",
+            "input_config": {"has_video": False, "has_audio": True, "input1": {"type": "http_audio", "url": "http://127.0.0.1:8000/live.mp3"}},
+            "codec_config": {"vcodec": "none", "acodec": "libmp3lame"},
+            "filter_config": {},
+            "output_config": {
+                "type": "file",
+                "_resolved_dir": "/media_vol/audio",
+                "filename_prefix": "radio",
+                "container": "mp3",
+                "segment_duration_seconds": 1800,
+                "align_to_clock": True,
+            },
+        }
+        cmd_a = FFmpegCommandBuilder.build_cmd(svc_audio, "ffmpeg")
+        cmd_a_str = " ".join(cmd_a)
+        self.assertIn("-segment_atclocktime 1", cmd_a_str)
+        self.assertIn("/media_vol/audio/radio_%Y-%m-%d_%H-%M-%S_%Z.mp3", cmd_a_str)
+        self.assertNotIn("-force_key_frames", cmd_a_str)
+
+    def test_decklink_unique_hardware_handle_passthrough(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        proc = {
+            "id": 901,
+            "type": "service",
+            "input_config": {
+                "has_video": True,
+                "has_audio": True,
+                "input1": {"type": "decklink", "device": "81:3d45bb70:00000000", "video_input": "sdi", "format_code": "Hp50"},
+            },
+            "codec_config": {"vcodec": "rawvideo", "acodec": "pcm_s16le"},
+            "filter_config": {},
+            "output_config": {
+                "type": "decklink",
+                "device": "81:696bd271:00000000",
+                "format_code": "Hp50",
+            },
+        }
+        cmd = FFmpegCommandBuilder.build_cmd(proc, "ffmpeg")
+        cmd_str = " ".join(cmd)
+        self.assertIn("-format_code Hp50 -f decklink -i 81:3d45bb70:00000000", cmd_str)
+        self.assertIn("scale=1920:1080,fps=50000/1000,format=uyvy422,setfield=prog", cmd_str)
+        self.assertIn("-field_order progressive -c:v wrapped_avframe", cmd_str)
+        self.assertIn("-fps_mode cfr", cmd_str)
+        self.assertIn("-f decklink -s:v 1920x1080 -r:v 50000/1000 81:696bd271:00000000", cmd_str)
+        self.assertNotIn("-f decklink -format_code", cmd_str)
+
+    def test_decklink_output_interlaced_and_case_sensitive_modes(self):
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+
+        # Hi50 (1080i50 TFF) without explicit video_size/framerate derives geometry & TFF filters
+        proc_hi50 = {
+            "id": 902,
+            "type": "service",
+            "input_config": {
+                "has_video": True,
+                "has_audio": True,
+                "input1": {"type": "file", "path": "/tmp/in.mp4"},
+            },
+            "codec_config": {"vcodec": "rawvideo", "acodec": "pcm_s16le"},
+            "filter_config": {"deinterlace": True},
+            "output_config": {
+                "type": "decklink",
+                "device": "DeckLink Duo (2)",
+                "format_code": "Hi50",
+            },
+        }
+        cmd_hi50 = " ".join(FFmpegCommandBuilder.build_cmd(proc_hi50, "ffmpeg"))
+        self.assertIn("scale=1920:1080,fps=25000/1000,format=uyvy422,setfield=tff,fieldorder=tff", cmd_hi50)
+        self.assertIn("-field_order tt -c:v wrapped_avframe", cmd_hi50)
+        self.assertIn("-fps_mode cfr", cmd_hi50)
+        self.assertIn("-f decklink -s:v 1920x1080 -r:v 25000/1000 DeckLink Duo (2)", cmd_hi50)
+
+        # ntsc (720x486i59.94 BFF)
+        proc_ntsc = {
+            "id": 903,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "rawvideo", "acodec": "pcm_s16le"},
+            "filter_config": {},
+            "output_config": {"type": "decklink", "device": "DeckLink Duo (1)", "format_code": "ntsc"},
+        }
+        cmd_ntsc = " ".join(FFmpegCommandBuilder.build_cmd(proc_ntsc, "ffmpeg"))
+        self.assertIn("scale=720:486,fps=30000/1001,format=uyvy422,setfield=bff,fieldorder=bff", cmd_ntsc)
+        self.assertIn("-field_order bb -c:v wrapped_avframe", cmd_ntsc)
+        self.assertIn("-f decklink -s:v 720x486 -r:v 30000/1001 DeckLink Duo (1)", cmd_ntsc)
+
+        # Case sensitivity: hp50 (720p50) vs Hp50 (1080p50)
+        proc_hp50_lower = {
+            "id": 904,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": False, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "v210"},
+            "filter_config": {},
+            "output_config": {"type": "decklink", "device": "DeckLink Duo (1)", "format_code": "hp50"},
+        }
+        cmd_hp50_lower = " ".join(FFmpegCommandBuilder.build_cmd(proc_hp50_lower, "ffmpeg"))
+        self.assertIn("scale=1280:720,fps=50000/1000,format=yuv422p10le,setfield=prog", cmd_hp50_lower)
+        self.assertIn("-field_order progressive -c:v v210", cmd_hp50_lower)
+        self.assertIn("-f decklink -s:v 1280x720 -r:v 50000/1000 DeckLink Duo (1)", cmd_hp50_lower)
+
+        # v210 + Hi50 uses 10-bit 4:2:2 pixel format
+        proc_v210_hi50 = {
+            "id": 905,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "v210", "acodec": "pcm_s16le"},
+            "filter_config": {},
+            "output_config": {"type": "decklink", "device": "DeckLink Duo (2)", "format_code": "Hi50"},
+        }
+        cmd_v210 = " ".join(FFmpegCommandBuilder.build_cmd(proc_v210_hi50, "ffmpeg"))
+        self.assertIn("scale=1920:1080,fps=25000/1000,format=yuv422p10le,setfield=tff,fieldorder=tff", cmd_v210)
+        self.assertIn("-field_order tt -c:v v210", cmd_v210)
+
+        # Empty format_code does not inject setfield or -field_order
+        proc_auto = {
+            "id": 906,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": False, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "rawvideo"},
+            "filter_config": {},
+            "output_config": {"type": "decklink", "device": "DeckLink Duo (1)", "format_code": ""},
+        }
+        cmd_auto = " ".join(FFmpegCommandBuilder.build_cmd(proc_auto, "ffmpeg"))
+        self.assertNotIn("setfield=", cmd_auto)
+        self.assertNotIn("-field_order", cmd_auto)
+        self.assertIn("format=uyvy422", cmd_auto)
+
+    def test_ndi_output_preserves_stream_name_despite_zombie_storage_id(self):
+        from unittest.mock import patch as mock_patch
+        from core.builders.ffmpeg_builder import FFmpegCommandBuilder
+        from main import sanitize_output_config_data
+
+        proc_ndi = {
+            "id": 907,
+            "type": "service",
+            "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/in.mp4"}},
+            "codec_config": {"vcodec": "wrapped_avframe", "acodec": "pcm_s16le"},
+            "filter_config": {},
+            "output_config": {
+                "type": "ndi",
+                "path": "NIMES Archery stream1",
+                "storage_id": 1,
+                "hls_method": "local",
+                "hls_stream_name": "stream",
+            },
+        }
+        with mock_patch.object(FFmpegCommandBuilder, "_resolve_storage_path", return_value="/var/hls/") as mock_res:
+            cmd = FFmpegCommandBuilder.build_cmd(proc_ndi, "ffmpeg", db_session_factory=object())
+            mock_res.assert_not_called()
+
+        idx = cmd.index("libndi_newtek")
+        self.assertEqual(cmd[idx + 1], "NIMES Archery stream1")
+        self.assertNotIn("/var/hls/", cmd)
+
+        dirty_cfg = dict(proc_ndi["output_config"])
+        self.assertTrue(sanitize_output_config_data(dirty_cfg))
+        self.assertEqual(dirty_cfg["path"], "NIMES Archery stream1")
+        self.assertNotIn("storage_id", dirty_cfg)
+        self.assertNotIn("hls_method", dirty_cfg)
+        self.assertNotIn("hls_stream_name", dirty_cfg)
+
+    def test_sanitize_database_processes_avoids_false_pending_reboot(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from database.models import Base, Service
+        from main import sanitize_database_processes
+
+        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+        Base.metadata.create_all(bind=engine)
+        SessionLocalTest = sessionmaker(bind=engine)
+        db = SessionLocalTest()
+        try:
+            srt_cfg = {
+                "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "port": 9001}},
+                "codec_config": {"vcodec": "copy", "acodec": "copy"},
+                "filter_config": {},
+                "output_config": {
+                    "type": "srt", "host": "10.0.0.2", "port": 9002,
+                    "storage_id": 1, "hls_method": "local", "hls_stream_name": "stream",
+                },
+            }
+            svc_both_dirty = Service(
+                name="SRT Both Dirty",
+                type="service",
+                service_type="ffmpeg_stream",
+                status="running",
+                config=srt_cfg,
+                last_started_config={"name": "SRT Both Dirty", "config": {
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "srt", "port": 9001}},
+                    "codec_config": {"vcodec": "copy", "acodec": "copy"},
+                    "filter_config": {},
+                    "output_config": dict(srt_cfg["output_config"]),
+                }},
+            )
+
+            # Case 2: Already sanitized on earlier startup, only last_started_config still dirty
+            svc_only_last_dirty = Service(
+                name="UDP Prior Startup",
+                type="service",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "udp", "port": 5000}},
+                    "codec_config": {"vcodec": "copy", "acodec": "copy"},
+                    "filter_config": {},
+                    "output_config": {"type": "udp", "host": "239.0.0.1", "port": 5001},
+                },
+                last_started_config={"name": "UDP Prior Startup", "config": {
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "udp", "port": 5000}},
+                    "codec_config": {"vcodec": "copy", "acodec": "copy"},
+                    "filter_config": {},
+                    "output_config": {"type": "udp", "host": "239.0.0.1", "port": 5001, "storage_id": 1, "hls_time": 2},
+                }},
+            )
+
+            # Case 3: NDI with zombie storage_id also sanitizes symmetrically without special cases
+            svc_ndi_clean = Service(
+                name="NDI Uniform",
+                type="service",
+                service_type="ffmpeg_stream",
+                status="running",
+                config={
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/a.mp4"}},
+                    "codec_config": {"vcodec": "wrapped_avframe", "acodec": "pcm_s16le"},
+                    "filter_config": {},
+                    "output_config": {"type": "ndi", "path": "NIMES Archery stream1", "storage_id": 1},
+                },
+                last_started_config={"name": "NDI Uniform", "config": {
+                    "input_config": {"has_video": True, "has_audio": True, "input1": {"type": "file", "path": "/tmp/a.mp4"}},
+                    "codec_config": {"vcodec": "wrapped_avframe", "acodec": "pcm_s16le"},
+                    "filter_config": {},
+                    "output_config": {"type": "ndi", "path": "NIMES Archery stream1", "storage_id": 1},
+                }},
+            )
+
+            db.add_all([svc_both_dirty, svc_only_last_dirty, svc_ndi_clean])
+            db.commit()
+
+            sanitize_database_processes(db)
+            db.expire_all()
+
+            refreshed_srt = db.get(Service, svc_both_dirty.id)
+            refreshed_udp = db.get(Service, svc_only_last_dirty.id)
+            refreshed_ndi = db.get(Service, svc_ndi_clean.id)
+
+            self.assertFalse(refreshed_srt.pending_changes)
+            self.assertEqual(refreshed_srt.pending_change_mode, "none")
+            self.assertFalse(refreshed_udp.pending_changes)
+            self.assertEqual(refreshed_udp.pending_change_mode, "none")
+            self.assertFalse(refreshed_ndi.pending_changes)
+            self.assertEqual(refreshed_ndi.pending_change_mode, "none")
+            self.assertNotIn("storage_id", refreshed_ndi.config["output_config"])
+            self.assertNotIn("storage_id", refreshed_ndi.last_started_config["config"]["output_config"])
+        finally:
+            db.close()
 
 
 if __name__ == '__main__':

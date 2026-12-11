@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { 
   ImportIcon, 
@@ -11,6 +11,18 @@ import { DesktopServiceCard } from '../cards/DesktopServiceCard';
 import { KioskServiceCard } from '../cards/KioskServiceCard';
 import { PipeWireServiceCard } from '../cards/PipeWireServiceCard';
 import { hasVideo, type ServiceItem } from '../cards/UnifiedServiceCard';
+import { ResourceFilterBar } from '../common/ResourceFilterBar';
+import {
+  collectAvailableIoTypes,
+  computeCategoryCounts,
+  DEFAULT_RESOURCE_FILTER_STATE,
+  filterServices,
+  getServiceCategory,
+  hasActiveResourceFilters,
+  loadFilterState,
+  saveFilterState,
+  type ResourceFilterState,
+} from '../../utils/listFilters';
 import {
   canCreateService,
   canCreateTask,
@@ -49,6 +61,17 @@ export const isActiveService = (p: any, actionPending: Record<number, string> = 
   return false;
 };
 
+export const SERVICES_FILTER_STORAGE_KEY = 'ffmpeg_gui_services_filter';
+
+const SERVICE_CATEGORY_ORDER = [
+  'ffmpeg_stream',
+  'mediamtx_hub',
+  'icecast_server',
+  'desktop',
+  'kiosk_browser',
+  'pipewire_hub',
+];
+
 export const ServicesView: React.FC<ServicesViewProps> = ({
   telemetry,
   actionPending,
@@ -69,14 +92,37 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
   API
 }) => {
   const { t } = useTranslation();
+  const [filterState, setFilterState] = useState<ResourceFilterState>(() =>
+    loadFilterState(SERVICES_FILTER_STORAGE_KEY)
+  );
+
+  const handleFilterChange = (next: ResourceFilterState) => {
+    setFilterState(next);
+    saveFilterState(SERVICES_FILTER_STORAGE_KEY, next);
+  };
 
   const canCreateAnyService = canCreateService(permissions);
   const canConvertTask = canCreateTask(permissions);
   const visibleServices = telemetry.filter(
     (p) => (!p.type || p.type === 'service') && hasMinLevel(getServiceLevel(permissions, p), 'monitor')
   );
-  const activeServices = visibleServices.filter(p => isActiveService(p, actionPending));
-  const inactiveServices = visibleServices.filter(p => !isActiveService(p, actionPending));
+
+  const categoryCounts = useMemo(
+    () => computeCategoryCounts(visibleServices, getServiceCategory),
+    [visibleServices]
+  );
+  const { inputTypes, outputTypes } = useMemo(
+    () => collectAvailableIoTypes(visibleServices, (p) => getServiceCategory(p) === 'ffmpeg_stream'),
+    [visibleServices]
+  );
+  const filteredServices = useMemo(
+    () => filterServices(visibleServices, filterState),
+    [visibleServices, filterState]
+  );
+
+  const activeServices = filteredServices.filter(p => isActiveService(p, actionPending));
+  const inactiveServices = filteredServices.filter(p => !isActiveService(p, actionPending));
+  const filtersActive = hasActiveResourceFilters(filterState);
 
   const handleExport = (proc: any) => {
     fetch(`${API}/processes/${proc.id}/export`)
@@ -276,48 +322,90 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
         )}
       </div>
 
-      <div className="space-y-5">
-        {/* Active Running Services Section */}
-        <div className="glass-card p-4 md:p-5">
-          {(() => {
-            const runningCount = activeServices.filter(s => s.status === 'running').length;
-            const retryingCount = activeServices.length - runningCount;
-            const headerTitle = retryingCount > 0
-              ? t('services.activeHeaderDetailed', 'ACTIVE SERVICES ({{running}} running · {{retrying}} retrying)', { running: runningCount, retrying: retryingCount })
-              : t('services.activeHeaderRunning', 'ACTIVE SERVICES ({{count}} running)', { count: runningCount });
-            return (
-              <h3 className="text-xl font-black mb-3 text-[var(--text-primary)]">
-                {headerTitle}
-              </h3>
-            );
-          })()}
-          {activeServices.length === 0 ? (
-            <div className="text-[var(--text-secondary)] py-8 text-center border border-dashed border-white/5 rounded-2xl">
-              {t('services.noActiveServices', 'No active services running')}
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {activeServices.map(renderCard)}
-            </div>
-          )}
-        </div>
+      {visibleServices.length > 0 && (
+        <ResourceFilterBar
+          value={filterState}
+          onChange={handleFilterChange}
+          totalCount={visibleServices.length}
+          filteredCount={filteredServices.length}
+          ffmpegCategoryValue="ffmpeg_stream"
+          searchPlaceholder={t('filtersBar.searchPlaceholderServices', 'Search by name, alias, ID, host, device...')}
+          categories={SERVICE_CATEGORY_ORDER.map((cat) => ({
+            value: cat,
+            label: t(`filtersBar.serviceCat_${cat}`, cat),
+            count: categoryCounts[cat] || 0,
+          }))}
+          inputOptions={inputTypes.map((io) => ({
+            value: io,
+            label: t(`filtersBar.io_${io}`, io.toUpperCase()),
+          }))}
+          outputOptions={outputTypes.map((io) => ({
+            value: io,
+            label: t(`filtersBar.io_${io}`, io.toUpperCase()),
+          }))}
+        />
+      )}
 
-        {/* Inactive Configured Services Section */}
-        <div className="glass-card p-4 md:p-5">
-          <h3 className="text-xl font-black mb-3 text-[var(--text-secondary)]">
-            {t('services.configuredServicesInactive', 'Configured Services (Inactive)')} ({inactiveServices.length})
-          </h3>
-          {inactiveServices.length === 0 ? (
-            <div className="text-[var(--text-secondary)] py-8 text-center border border-dashed border-white/5 rounded-2xl">
-              {t('services.noInactiveServices', 'No inactive services')}
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {inactiveServices.map(renderCard)}
-            </div>
-          )}
+      {filtersActive && filteredServices.length === 0 ? (
+        <div className="glass-card p-8 text-center space-y-3">
+          <p className="text-sm font-bold text-[var(--text-primary)]">
+            {t('filtersBar.noResultsTitle', 'No matches for the active filters')}
+          </p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {t('filtersBar.noResultsHint', 'Try relaxing the search query or resetting category/I/O filters.')}
+          </p>
+          <button
+            type="button"
+            onClick={() => handleFilterChange({ ...DEFAULT_RESOURCE_FILTER_STATE })}
+            className="pill-button bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)] hover:border-brand-lime/40 hover:text-brand-lime text-xs py-1.5 px-4 cursor-pointer"
+          >
+            {t('filtersBar.clear', 'Clear filters')}
+          </button>
         </div>
-      </div>
+      ) : (
+        <div className="space-y-5">
+          {/* Active Running Services Section */}
+          <div className="glass-card p-4 md:p-5">
+            {(() => {
+              const runningCount = activeServices.filter(s => s.status === 'running').length;
+              const retryingCount = activeServices.length - runningCount;
+              const headerTitle = retryingCount > 0
+                ? t('services.activeHeaderDetailed', 'ACTIVE SERVICES ({{running}} running · {{retrying}} retrying)', { running: runningCount, retrying: retryingCount })
+                : t('services.activeHeaderRunning', 'ACTIVE SERVICES ({{count}} running)', { count: runningCount });
+              return (
+                <h3 className="text-xl font-black mb-3 text-[var(--text-primary)]">
+                  {headerTitle}
+                </h3>
+              );
+            })()}
+            {activeServices.length === 0 ? (
+              <div className="text-[var(--text-secondary)] py-8 text-center border border-dashed border-white/5 rounded-2xl">
+                {t('services.noActiveServices', 'No active services running')}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {activeServices.map(renderCard)}
+              </div>
+            )}
+          </div>
+
+          {/* Inactive Configured Services Section */}
+          <div className="glass-card p-4 md:p-5">
+            <h3 className="text-xl font-black mb-3 text-[var(--text-secondary)]">
+              {t('services.configuredServicesInactive', 'Configured Services (Inactive)')} ({inactiveServices.length})
+            </h3>
+            {inactiveServices.length === 0 ? (
+              <div className="text-[var(--text-secondary)] py-8 text-center border border-dashed border-white/5 rounded-2xl">
+                {t('services.noInactiveServices', 'No inactive services')}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {inactiveServices.map(renderCard)}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

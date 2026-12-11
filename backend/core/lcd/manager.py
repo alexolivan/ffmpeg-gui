@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 import struct
+import serial
 from typing import List, Optional
 from .drivers.cfa635 import Cfa635Driver
 from .views.dashboard import DashboardView
@@ -81,6 +82,14 @@ class LCDManager:
             finally:
                 db.close()
         self._last_led_colors = [None] * 4
+
+    @property
+    def is_connected(self) -> bool:
+        """Returns True only when the manager is running and has an open serial handle."""
+        if not self._running or not self.driver:
+            return False
+        ser = getattr(self.driver, "ser", None)
+        return bool(ser is not None and getattr(ser, "is_open", False))
 
     @property
     def locator_active(self) -> bool:
@@ -444,9 +453,10 @@ class LCDManager:
         return states
 
     def start(self):
-        self._running = True
+        self._running = False
         try:
             self.driver.connect()
+            self._running = True
             self.driver.set_backlight(self.active_brightness)
             self.driver.clear()
             self._read_task = asyncio.create_task(self._read_loop())
@@ -457,7 +467,26 @@ class LCDManager:
             self.refresh_display()
             logger.info(f"LCD Manager started successfully on port {self.port}")
         except Exception as e:
+            self._running = False
+            try:
+                if self.driver:
+                    self.driver.disconnect()
+            except Exception:
+                pass
             logger.error(f"Failed to start LCD driver on port {self.port}: {e}")
+
+    def _handle_disconnect(self, reason: Exception) -> None:
+        logger.warning(f"LCD device disconnected on port {self.port}: {reason}")
+        self._running = False
+        self._locator_active = False
+        for task in (self._refresh_task, self._dim_task, self._led_task, self._db_poll_task):
+            if task and not task.done():
+                task.cancel()
+        try:
+            if self.driver:
+                self.driver.disconnect()
+        except Exception:
+            pass
 
     def stop(self):
         self._running = False
@@ -595,31 +624,36 @@ class LCDManager:
     async def _read_loop(self):
         while self._running:
             try:
-                if self.driver.ser and self.driver.ser.is_open:
-                    if self.driver.ser.in_waiting >= 2:
-                        type_byte_arr = self.driver.ser.read(1)
-                        if type_byte_arr:
-                            type_byte = type_byte_arr[0]
-                            length_byte_arr = self.driver.ser.read(1)
-                            if length_byte_arr:
-                                length_byte = length_byte_arr[0]
-                                payload_len = length_byte
-                                data_bytes = self.driver.ser.read(payload_len) if payload_len > 0 else b""
-                                # Consume CRC (2 bytes)
-                                self.driver.ser.read(2)
-                                
-                                # Process keypad event (type 0x80, data length 1)
-                                if type_byte == 0x80 and length_byte == 1 and len(data_bytes) == 1:
-                                    key_code = data_bytes[0]
-                                    if key_code in self.key_map:
-                                        self._register_activity()
-                                        if getattr(self, "locator_active", False):
-                                            self.locator_active = False
-                                            logger.info("Locator mode dismissed via local keypad press.")
-                                        else:
-                                            key_name = self.key_map[key_code]
-                                            self.current_view.handle_key(key_name)
-                                            self.refresh_display()
+                if not self.is_connected:
+                    self._handle_disconnect(RuntimeError("Serial port closed"))
+                    break
+                if self.driver.ser.in_waiting >= 2:
+                    type_byte_arr = self.driver.ser.read(1)
+                    if type_byte_arr:
+                        type_byte = type_byte_arr[0]
+                        length_byte_arr = self.driver.ser.read(1)
+                        if length_byte_arr:
+                            length_byte = length_byte_arr[0]
+                            payload_len = length_byte
+                            data_bytes = self.driver.ser.read(payload_len) if payload_len > 0 else b""
+                            # Consume CRC (2 bytes)
+                            self.driver.ser.read(2)
+
+                            # Process keypad event (type 0x80, data length 1)
+                            if type_byte == 0x80 and length_byte == 1 and len(data_bytes) == 1:
+                                key_code = data_bytes[0]
+                                if key_code in self.key_map:
+                                    self._register_activity()
+                                    if getattr(self, "locator_active", False):
+                                        self.locator_active = False
+                                        logger.info("Locator mode dismissed via local keypad press.")
+                                    else:
+                                        key_name = self.key_map[key_code]
+                                        self.current_view.handle_key(key_name)
+                                        self.refresh_display()
+            except (serial.SerialException, OSError) as e:
+                self._handle_disconnect(e)
+                break
             except Exception as e:
                 logger.error(f"Error in read loop: {e}")
                 await asyncio.sleep(1)
