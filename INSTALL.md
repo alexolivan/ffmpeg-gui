@@ -139,17 +139,17 @@ To run the update:
 # Non-interactive mode (assumes yes to prompts)
 ./update.sh -y
 
-# Update dependencies only (without rebuilding frontend or restarting service)
-./update.sh --dependencies-only
+# Audit and reconcile OS system dependencies only (via install.sh)
+./install.sh --dependencies-only -y
 ```
 
 ### What `update.sh` does:
-1. Verifies network connectivity with air-gap ping fallbacks to prevent update freezes.
-2. Updates the Python virtual environment (`venv`) and installs requirements.
-3. Checks package-lock hash caches to avoid unnecessary `npm install` runs.
-4. Builds minified frontend assets using Vite.
-5. Re-generates systemd configuration capabilities if missing.
-6. Gracefully restarts the `ffmpeg-gui` orchestrator process.
+1. **`[PHASE 0.5/3]` OS Dependency Reconciliation**: Invokes `install.sh --dependencies-only -y` to install newly required system packages (such as `libzmq3-dev`) while skipping redundant checks.
+2. **`[PHASE 1/3]` Python Virtual Environment**: Verifies network connectivity with air-gap timeouts and installs updated `backend/requirements.txt` dependencies (including `pyzmq`).
+3. **`[PHASE 1.2/3]` Database Schema Migrations**: Runs idempotent SQLite schema migrations safely before booting the daemon.
+4. **`[PHASE 1.5/3]` Systemd & Rescue CLI**: Re-generates systemd capabilities/units if missing and installs/updates CLI helpers (`./bin/ffmpeg-gui-admin`, `./bin/ffmpeg-gui-diagnose`, `./bin/ffmpeg-gui-dbquery`).
+5. **`[PHASE 2/3]` Frontend Build**: Uses package-lock hash caching to avoid unnecessary `npm install` runs and builds minified Vite assets.
+6. **`[PHASE 3/3]` Warm Reload**: Gracefully restarts the `ffmpeg-gui` orchestrator process without interrupting active FFmpeg pipelines. Existing Forge builds that lack newly available flags (e.g. `+Flags libzmq`) are automatically flagged as pending recompilation.
 
 ---
 
