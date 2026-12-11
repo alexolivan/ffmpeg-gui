@@ -12,6 +12,10 @@ import {
   LightningIcon,
 } from '../Icons';
 import { EngineLogo } from '../common/EngineLogo';
+import {
+  ServiceNotificationMuteBadge,
+  ServiceNotificationMuteButton,
+} from './ServiceNotificationMuteControl';
 import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import type { ServiceItem } from './UnifiedServiceCard';
@@ -166,6 +170,8 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
             </span>
           )}
 
+          <ServiceNotificationMuteBadge service={service} />
+
           {/* Watchdog */}
           {service.watchdog_enabled && (
             <span
@@ -290,6 +296,8 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
             <ExportIcon size={16} />
           </button>
         )}
+
+        <ServiceNotificationMuteButton service={service} canOperate={canOperate} API={API} />
 
         {/* Restart Button */}
         {canOperate && isRunning && (

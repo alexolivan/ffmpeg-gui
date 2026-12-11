@@ -1172,6 +1172,9 @@ class ProcessManager:
     def notify_service_crash(self, process_id: int, process_name: str, exit_code: int = 1, is_initial_crash: bool = True):
         from core.notification_manager import NotificationManager
         nm = NotificationManager()
+        if nm.is_service_muted(process_id):
+            self.logger.debug(f"Suppressing crash email notification for muted service {process_id} ({process_name})")
+            return
         if nm.is_enabled() and nm.config.get("notify_service_failures", True):
             if nm.should_notify_service_failure(proc_id=process_id, proc_name=process_name, is_initial_crash=is_initial_crash, is_recovered=False):
                 nm.enqueue_notification({
@@ -1182,6 +1185,9 @@ class ProcessManager:
     def notify_service_recovery(self, process_id: int, process_name: str):
         from core.notification_manager import NotificationManager
         nm = NotificationManager()
+        if nm.is_service_muted(process_id):
+            self.logger.debug(f"Suppressing recovery email notification for muted service {process_id} ({process_name})")
+            return
         if nm.is_enabled() and nm.config.get("notify_service_failures", True):
             if nm.should_notify_service_failure(proc_id=process_id, proc_name=process_name, is_initial_crash=False, is_recovered=True):
                 nm.enqueue_notification({
@@ -1192,6 +1198,9 @@ class ProcessManager:
     def notify_service_exhausted(self, process_id: int, process_name: str, retries: int):
         from core.notification_manager import NotificationManager
         nm = NotificationManager()
+        if nm.is_service_muted(process_id):
+            self.logger.debug(f"Suppressing retry-exhausted email notification for muted service {process_id} ({process_name})")
+            return
         if nm.is_enabled() and nm.config.get("notify_service_failures", True):
             nm.enqueue_notification({
                 "subject": f"[FFmpeg-GUI Alert] Service Failed (Max Retries Reached): {process_name}",

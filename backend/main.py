@@ -16,6 +16,7 @@ import socket
 import shlex
 import platform
 import configparser
+import datetime
 import threading
 from PIL import Image
 from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, Response
@@ -32,7 +33,7 @@ from core.preview_manager import PreviewManager
 from core.build_manager import BuildManager
 from core.sdk_manager import SdkManager
 from core.patch_manager import PatchManager
-from core.notification_manager import NotificationManager
+from core.notification_manager import NotificationManager, parse_service_notification_mute
 notification_manager = NotificationManager()
 from core.auth_manager import auth_manager
 from utils.datetime_utils import (
@@ -4415,6 +4416,7 @@ async def telemetry_broadcast_loop():
                         "watchdog_max_memory_duration": p.watchdog_max_memory_duration,
                         "pending_changes": p.pending_changes,
                         "pending_change_mode": p.pending_change_mode,
+                        "notification_mute": parse_service_notification_mute(p.config),
                         "allow_auto_start_deps": getattr(p, 'allow_auto_start_deps', True),
                         "allow_auto_stop_deps": getattr(p, 'allow_auto_stop_deps', True),
                         "active_leases": p_leases,
@@ -5170,6 +5172,12 @@ async def startup_event():
         notification_manager.start_worker()
     except Exception as e:
         logger.error(f"Failed to start notification worker on startup: {e}")
+
+    try:
+        with SessionLocal() as mute_db:
+            notification_manager.sync_service_mutes_from_db(mute_db)
+    except Exception as e:
+        logger.error(f"Failed to hydrate service notification mutes on startup: {e}")
 
     try:
         with SessionLocal() as db:
@@ -6257,6 +6265,7 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
             "dependencies": p_deps,
             "pending_changes": p.pending_changes,
             "pending_change_mode": p.pending_change_mode,
+            "notification_mute": parse_service_notification_mute(p.config),
             "last_start": p.last_start.isoformat() + "Z" if p.last_start else None,
             "last_stop": p.last_stop.isoformat() + "Z" if p.last_stop else None,
             "restart_count": p.restart_count,
@@ -6573,7 +6582,13 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     import copy
     from sqlalchemy.orm.attributes import flag_modified
     if proc_in.config is not None:
-        db_proc.config = proc_in.config
+        prev_cfg = old_state.get("config") or {}
+        next_cfg = dict(proc_in.config)
+        if "notification_mute_mode" not in next_cfg and "notification_mute_mode" in prev_cfg:
+            next_cfg["notification_mute_mode"] = prev_cfg["notification_mute_mode"]
+        if "notification_mute_until" not in next_cfg and "notification_mute_until" in prev_cfg:
+            next_cfg["notification_mute_until"] = prev_cfg["notification_mute_until"]
+        db_proc.config = next_cfg
         try:
             flag_modified(db_proc, "config")
         except Exception:
@@ -6756,6 +6771,7 @@ async def delete_process(process_id: int, request: Request, db: Session = Depend
         await process_manager.stop_process(process_id)
     except Exception as e:
         logger.warning(f"Error stopping process {process_id} before delete: {e}")
+    notification_manager.set_service_mute(process_id, "none", None)
 
     # Physically delete process_{process_id}.log and any rotated archives if they exist
     import glob
@@ -7449,6 +7465,87 @@ async def restart_process(process_id: int, request: Request, db: Session = Depen
     await process_manager.start_process(process_id, is_restart=True)
     audit_service_action("SERVICE_RESTART", process_id, request, db, details="Service restarted")
     return {"status": "restarting", "process_id": process_id}
+
+
+class ServiceNotificationMuteRequest(BaseModel):
+    mode: str = "none"
+    duration_minutes: Optional[int] = None
+    until: Optional[str] = None
+
+
+@app.post("/processes/{process_id}/notification-mute")
+def set_service_notification_mute(
+    process_id: int,
+    payload: ServiceNotificationMuteRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from sqlalchemy.orm.attributes import flag_modified
+    mode = str(payload.mode or "none").strip().lower()
+    if mode not in ("none", "indefinite", "until"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid notification mute mode. Expected 'none', 'indefinite', or 'until'.",
+        )
+
+    until_iso: Optional[str] = None
+    if mode == "until":
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        if payload.until:
+            try:
+                raw_s = str(payload.until).strip()
+                if raw_s.endswith("Z"):
+                    raw_s = raw_s[:-1] + "+00:00"
+                until_dt = datetime.datetime.fromisoformat(raw_s)
+                if until_dt.tzinfo is None:
+                    until_dt = until_dt.replace(tzinfo=datetime.timezone.utc)
+                else:
+                    until_dt = until_dt.astimezone(datetime.timezone.utc)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid 'until' ISO-8601 timestamp.")
+            if until_dt <= now_utc:
+                raise HTTPException(status_code=400, detail="'until' timestamp must be in the future.")
+            until_iso = until_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        elif payload.duration_minutes is not None:
+            if payload.duration_minutes < 1 or payload.duration_minutes > 43200:
+                raise HTTPException(status_code=400, detail="duration_minutes must be between 1 and 43200.")
+            until_dt = now_utc + datetime.timedelta(minutes=payload.duration_minutes)
+            until_iso = until_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Either duration_minutes or until is required when mode is 'until'.",
+            )
+
+    svc = db.query(MediaProcess).get(process_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Process not found")
+
+    cfg = copy.deepcopy(svc.config) if isinstance(svc.config, dict) else {}
+    if mode == "none":
+        cfg.pop("notification_mute_mode", None)
+        cfg.pop("notification_mute_until", None)
+    else:
+        cfg["notification_mute_mode"] = mode
+        if until_iso:
+            cfg["notification_mute_until"] = until_iso
+        else:
+            cfg.pop("notification_mute_until", None)
+
+    svc.config = cfg
+    try:
+        flag_modified(svc, "config")
+    except Exception:
+        pass
+    db.commit()
+
+    mute_state = notification_manager.set_service_mute(process_id, mode, until_iso)
+    detail_msg = (
+        "Email alerts resumed" if mode == "none"
+        else ("Email alerts muted indefinitely" if mode == "indefinite" else f"Email alerts snoozed until {until_iso}")
+    )
+    audit_service_action("SERVICE_NOTIFICATION_MUTE", process_id, request, db, details=detail_msg)
+    return {"process_id": process_id, "notification_mute": mute_state}
 
 
 @app.post("/processes/{process_id}/reload")
@@ -8181,6 +8278,7 @@ def list_services(request: Request = None, db: Session = Depends(get_db)):
             "restart_count": s.restart_count,
             "pending_changes": s.pending_changes,
             "pending_change_mode": s.pending_change_mode,
+            "notification_mute": parse_service_notification_mute(s.config),
             "last_error": getattr(s, "last_error", None),
             "is_shared_with_peers": bool(s.is_shared_with_peers),
             "allow_peer_lease": bool(s.allow_peer_lease),
@@ -9347,6 +9445,7 @@ def _serialize_service(p) -> dict:
         "watchdog_max_memory_duration": p.watchdog_max_memory_duration,
         "pending_changes": p.pending_changes,
         "pending_change_mode": p.pending_change_mode,
+        "notification_mute": parse_service_notification_mute(p.config),
         "last_start": p.last_start.isoformat() + "Z" if p.last_start else None,
         "last_stop": p.last_stop.isoformat() + "Z" if p.last_stop else None,
         "restart_count": p.restart_count,

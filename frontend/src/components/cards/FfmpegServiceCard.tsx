@@ -16,6 +16,10 @@ import {
   PowerIcon
 } from '../Icons';
 import { EngineLogo } from '../common/EngineLogo';
+import {
+  ServiceNotificationMuteBadge,
+  ServiceNotificationMuteButton,
+} from './ServiceNotificationMuteControl';
 import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
@@ -295,6 +299,8 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
             </span>
           )}
 
+          <ServiceNotificationMuteBadge service={service} />
+
           {(() => {
             const sw = service.signal_watchdog || service.config?.signal_watchdog || {};
             const swMasterEnabled = sw.enabled !== false;
@@ -545,6 +551,8 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
             <ExportIcon size={16} />
           </button>
         )}
+
+        <ServiceNotificationMuteButton service={service} canOperate={canOperate} API={API} />
 
         {/* Restart Button (only when running) */}
         {canOperate && isRunning && (

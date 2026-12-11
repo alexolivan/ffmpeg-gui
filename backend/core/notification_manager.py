@@ -1,10 +1,70 @@
 import asyncio
+import datetime
 import logging
 import smtplib
 import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Dict, Any, List, Optional, Tuple
+
+
+def parse_service_notification_mute(
+    cfg: Optional[Dict[str, Any]],
+    now_utc: Optional[datetime.datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Parse persisted `notification_mute_mode` and `notification_mute_until` into
+    an explicit normalized status dict without raising on malformed values.
+    """
+    data = cfg if isinstance(cfg, dict) else {}
+    mode = str(data.get("notification_mute_mode") or "none").strip().lower()
+    until_raw = data.get("notification_mute_until")
+
+    if mode == "indefinite":
+        return {
+            "mode": "indefinite",
+            "until": None,
+            "active": True,
+            "remaining_seconds": None,
+        }
+
+    if mode == "until" and until_raw:
+        now = now_utc or datetime.datetime.now(datetime.timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=datetime.timezone.utc)
+        try:
+            raw_str = str(until_raw).strip()
+            if raw_str.endswith("Z"):
+                raw_str = raw_str[:-1] + "+00:00"
+            until_dt = datetime.datetime.fromisoformat(raw_str)
+            if until_dt.tzinfo is None:
+                until_dt = until_dt.replace(tzinfo=datetime.timezone.utc)
+            else:
+                until_dt = until_dt.astimezone(datetime.timezone.utc)
+
+            delta_s = (until_dt - now).total_seconds()
+            if delta_s > 0:
+                return {
+                    "mode": "until",
+                    "until": until_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "active": True,
+                    "remaining_seconds": max(1, int(delta_s)),
+                }
+            return {
+                "mode": "none",
+                "until": None,
+                "active": False,
+                "remaining_seconds": 0,
+            }
+        except (TypeError, ValueError):
+            pass
+
+    return {
+        "mode": "none",
+        "until": None,
+        "active": False,
+        "remaining_seconds": None,
+    }
 
 class NotificationManager:
     _instance = None
@@ -23,6 +83,7 @@ class NotificationManager:
         self.config = self._default_config()
         self._failed_services = set()
         self._signal_alarm_services = set()
+        self._muted_services: Dict[str, Dict[str, Any]] = {}
         self._last_thermal_status = "normal"
         self._last_thermal_alert_time = 0.0
         self._queue = asyncio.Queue()
@@ -110,6 +171,58 @@ class NotificationManager:
 
     def is_enabled(self) -> bool:
         return bool(self.config.get("enabled", False))
+
+    def set_service_mute(
+        self,
+        proc_id: Any,
+        mode: str = "none",
+        until: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Update in-memory per-service email mute/snooze state."""
+        state = parse_service_notification_mute({
+            "notification_mute_mode": mode,
+            "notification_mute_until": until,
+        })
+        pid_key = str(proc_id)
+        if state["active"]:
+            self._muted_services[pid_key] = {
+                "notification_mute_mode": state["mode"],
+                "notification_mute_until": state["until"],
+            }
+        else:
+            self._muted_services.pop(pid_key, None)
+        return state
+
+    def is_service_muted(
+        self,
+        proc_id: Any,
+        now_utc: Optional[datetime.datetime] = None,
+    ) -> bool:
+        """Return True if per-service email notifications are muted or snoozed cleanly."""
+        pid_key = str(proc_id)
+        entry = self._muted_services.get(pid_key)
+        if not entry:
+            return False
+        state = parse_service_notification_mute(entry, now_utc=now_utc)
+        if not state["active"]:
+            self._muted_services.pop(pid_key, None)
+            return False
+        return True
+
+    def sync_service_mutes_from_db(self, db_session) -> int:
+        """Hydrate per-service mute/snooze state from persisted `services.config` rows."""
+        from database.models import Service
+        self._muted_services.clear()
+        count = 0
+        for svc in db_session.query(Service).all():
+            state = parse_service_notification_mute(svc.config)
+            if state["active"]:
+                self._muted_services[str(svc.id)] = {
+                    "notification_mute_mode": state["mode"],
+                    "notification_mute_until": state["until"],
+                }
+                count += 1
+        return count
 
     def should_notify_service_failure(
         self, proc_id: Any, proc_name: str, is_initial_crash: bool, is_recovered: bool
@@ -209,6 +322,9 @@ class NotificationManager:
         backup_name: Optional[str] = None,
     ) -> bool:
         """Queues a signal-watchdog alarm email with per-service coalescing."""
+        if self.is_service_muted(proc_id):
+            self.logger.debug(f"Suppressing signal alarm email for muted service {proc_id} ({proc_name})")
+            return False
         if not (self.is_enabled() and self.config.get("notify_service_failures", True)):
             return False
         if proc_id in self._signal_alarm_services:
@@ -235,6 +351,10 @@ class NotificationManager:
         backup_name: Optional[str] = None,
     ) -> bool:
         """Queues a signal-watchdog recovery email if the service was previously in alarm."""
+        if self.is_service_muted(proc_id):
+            self._signal_alarm_services.discard(proc_id)
+            self.logger.debug(f"Suppressing signal recovery email for muted service {proc_id} ({proc_name})")
+            return False
         if proc_id not in self._signal_alarm_services:
             return False
         self._signal_alarm_services.discard(proc_id)

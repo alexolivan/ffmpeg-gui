@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.99.0] - 2026-12-11
+
+### Added
+- **Per-Service Email Notification Mute & Timed Snooze (`notification_manager.py`, `process_manager.py`, `authz.py`, `main.py`, `notificationMuteHelpers.ts`, `ServiceNotificationMuteControl.tsx`)**:
+  - Added per-service email silencing supporting indefinite mute (`mode: "indefinite"`) and timed snooze presets (`1h`, `4h`, `24h` stored as UTC ISO-8601 `notification_mute_until`), persisted in `services.config` (no schema change) and hydrated automatically on server startup.
+  - Gated all per-service SMTP email hooks (`notify_service_crash`, `notify_service_recovery`, `notify_service_exhausted`, `notify_signal_alarm`, `notify_signal_recovery`) when muted without disabling process/signal Watchdogs, logs, UI telemetry, or metrics.
+  - Added `POST /processes/{process_id}/notification-mute` under `operate` RBAC authorization with audit logging (`SERVICE_NOTIFICATION_MUTE`), automatic `PENDING REBOOT` immunity, and preservation of mute state across service config updates.
+  - Added `ServiceNotificationMuteBadge` (`🔕 EMAIL MUTED` / `🔕 SNOOZE <remaining>`) and quick action popover `ServiceNotificationMuteButton` across all service cards and `FfmpegPreviewModal` header, with full `en`/`es`/`ca` i18n keys and unit test coverage.
+
 ## [2.98.0] - 2026-12-11
 
 ### Added
