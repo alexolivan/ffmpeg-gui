@@ -1721,6 +1721,8 @@
     "ndiScanError": "Error en el Descobriment de Xarxa NDI",
     "ndiAvahiWarning": "El servei Avahi / mDNS no està actiu en aquest equip.",
     "ndiAvahiCommandHint": "Executa 'sudo systemctl start avahi-daemon' per habilitar el descobriment NDI.",
+    "ndiScanFallbackBuildWarning": "El binari FFmpeg seleccionat/per defecte no té suport NDI; s'ha escanejat amb \"{{buildName}}\". Recorda seleccionar una compilació amb NDI en aquest servei.",
+    "ndiNoBuildInstalled": "No s'ha trobat cap compilació d'FFmpeg amb suport NDI (libndi_newtek) en aquest node.",
     "resolution": "Resolució",
     "framerate": "Freqüència de Quadres (FPS)",
     "defaultUnspecified": "Per defecte / Sense especificar",

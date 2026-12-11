@@ -3998,10 +3998,84 @@ async def get_decklink_formats(device: str):
     return formats
 
 
+def _output_lacks_ndi_support(output: str) -> bool:
+    """Detect whether FFmpeg scan output indicates the selected binary lacks libndi_newtek."""
+    low = (output or "").lower()
+    return (
+        "unknown input format" in low
+        or "unknown demuxer" in low
+        or "requested input format" in low
+        or "unrecognized option 'find_sources'" in low
+    )
+
+
+def _parse_ndi_sources_output(output: str) -> List[str]:
+    """Extract unique NDI source names from FFmpeg libndi_newtek scan output."""
+    sources: List[str] = []
+    for line in (output or "").splitlines():
+        if "[libndi_newtek" in line:
+            quotes = re.findall(r"'([^']+)'", line)
+            if quotes:
+                name = quotes[0]
+                if name not in sources:
+                    sources.append(name)
+                    logger.info(f"Detected NDI source: {name}")
+    return sources
+
+
+async def _run_ndi_scan_subprocess(ffmpeg_bin: str) -> Tuple[Optional[int], str]:
+    """Execute FFmpeg NDI network discovery with a 3-second mDNS/NDI wait window."""
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg_bin, "-f", "libndi_newtek", "-find_sources", "1", "-wait_sources", "3", "-i", "dummy",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=12.0)
+        output = stdout.decode("utf-8", errors="replace") + stderr.decode("utf-8", errors="replace")
+    except asyncio.TimeoutExpired:
+        logger.warning("NDI sources scan timed out. Killing subprocess.")
+        proc.kill()
+        stdout, stderr = await proc.communicate()
+        output = stdout.decode("utf-8", errors="replace") + stderr.decode("utf-8", errors="replace")
+    return proc.returncode, output
+
+
+def _find_ndi_capable_ffmpeg_build(exclude_binary: Optional[str] = None) -> Optional[Tuple[int, str, str]]:
+    """Find a ready FFmpeg build compiled with libndi_newtek as scan fallback."""
+    from database.models import FfmpegBuild
+    from database.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        candidates = (
+            db.query(FfmpegBuild)
+            .filter(FfmpegBuild.status == "ready")
+            .order_by(FfmpegBuild.is_default.desc(), FfmpegBuild.id.asc())
+            .all()
+        )
+        excl_norm = os.path.normpath(exclude_binary) if exclude_binary else None
+        for cand in candidates:
+            if getattr(cand, "software_type", "ffmpeg") not in (None, "ffmpeg"):
+                continue
+            cand_bin = getattr(cand, "ffmpeg_binary", None)
+            if not cand_bin or not os.path.exists(cand_bin):
+                continue
+            if excl_norm and os.path.normpath(cand_bin) == excl_norm:
+                continue
+            opts = getattr(cand, "build_options", None) or {}
+            ver_out = (getattr(cand, "version_output", None) or "").lower()
+            if bool(opts.get("ndi")) or "libndi_newtek" in ver_out:
+                return int(cand.id), str(cand.name), cand_bin
+    except Exception as e:
+        logger.warning(f"Error looking up NDI-capable FFmpeg build: {e}")
+    finally:
+        db.close()
+    return None
+
+
 @app.get("/ndi/sources")
 async def get_ndi_sources(build_id: Optional[int] = None):
-    import re
-    import os
     from database.models import FfmpegBuild
     from database.db import SessionLocal
 
@@ -4021,36 +4095,35 @@ async def get_ndi_sources(build_id: Optional[int] = None):
     if not ffmpeg_bin:
         ffmpeg_bin = get_effective_ffmpeg_path()
 
-    sources = []
+    sources: List[str] = []
+    output = ""
     logger.info(f"Scanning NDI sources using binary: {ffmpeg_bin} (build_id query param: {build_id})")
     try:
-        proc = await asyncio.create_subprocess_exec(
-            ffmpeg_bin, "-f", "libndi_newtek", "-find_sources", "1", "-i", "dummy",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10.0)
-            output = stdout.decode('utf-8', errors='replace') + stderr.decode('utf-8', errors='replace')
-        except asyncio.TimeoutExpired:
-            logger.warning("NDI sources scan timed out. Killing subprocess.")
-            proc.kill()
-            stdout, stderr = await proc.communicate()
-            output = stdout.decode('utf-8', errors='replace') + stderr.decode('utf-8', errors='replace')
-
-        logger.info(f"NDI scan finished with return code {proc.returncode}")
+        rc, output = await _run_ndi_scan_subprocess(ffmpeg_bin)
+        logger.info(f"NDI scan finished with return code {rc}")
         logger.info(f"NDI scan raw output:\n{output}")
-
-        for line in output.splitlines():
-            if "[libndi_newtek" in line:
-                quotes = re.findall(r"'([^']+)'", line)
-                if quotes:
-                    name = quotes[0]
-                    if name not in sources:
-                        sources.append(name)
-                        logger.info(f"Detected NDI source: {name}")
+        sources = _parse_ndi_sources_output(output)
     except Exception as e:
         logger.error(f"Error scanning NDI sources: {e}")
+
+    if not sources and _output_lacks_ndi_support(output):
+        fallback = _find_ndi_capable_ffmpeg_build(exclude_binary=ffmpeg_bin)
+        if fallback is None:
+            return {"sources": [], "warning": "no_ndi_build"}
+        fb_id, fb_name, fb_bin = fallback
+        logger.info(f"Primary build lacks NDI; retrying NDI scan with fallback build #{fb_id} ({fb_name}): {fb_bin}")
+        try:
+            fb_rc, fb_output = await _run_ndi_scan_subprocess(fb_bin)
+            logger.info(f"Fallback NDI scan finished with return code {fb_rc}")
+            sources = _parse_ndi_sources_output(fb_output)
+        except Exception as fb_err:
+            logger.error(f"Fallback NDI scan error: {fb_err}")
+        return {
+            "sources": sources,
+            "warning": "fallback_ndi_build",
+            "fallback_build_id": fb_id,
+            "fallback_build_name": fb_name,
+        }
 
     return {"sources": sources}
 
@@ -5002,6 +5075,24 @@ def sanitize_output_config_data(output_config: dict) -> bool:
 
     is_dirty = False
     out_type = output_config.get("type")
+
+    # Strip storage & HLS fields when destination does not write to disk storage
+    if out_type not in ('file', 'hls'):
+        for key in (
+            'storage_id', 'relative_path', 'hls_method', 'hls_time', 'hls_list_size',
+            'hls_delete_segments', 'hls_abr_enabled', 'hls_stream_name', 'variants'
+        ):
+            if key in output_config:
+                output_config.pop(key, None)
+                is_dirty = True
+    elif out_type == 'file':
+        for key in (
+            'hls_method', 'hls_time', 'hls_list_size',
+            'hls_delete_segments', 'hls_abr_enabled', 'hls_stream_name', 'variants'
+        ):
+            if key in output_config:
+                output_config.pop(key, None)
+                is_dirty = True
 
     # Only srt, rtsp, rtmp, whip, icecast, pipewire, pipewire_hub, aes67 can possibly connect to auxiliary providers
     if out_type not in ('srt', 'rtsp', 'rtmp', 'whip', 'icecast', 'pipewire', 'pipewire_hub', 'aes67'):

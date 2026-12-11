@@ -413,7 +413,13 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const [ndiSources, setNdiSources] = React.useState<string[]>([]);
   const [scanningNdi, setScanningNdi] = React.useState(false);
   const [manualNdiMode, setManualNdiMode] = React.useState(false);
-  const [scanResult, setScanResult] = React.useState<{ success: boolean; count: number; error?: string } | null>(null);
+  const [scanResult, setScanResult] = React.useState<{
+    success: boolean;
+    count: number;
+    error?: string;
+    warning?: string;
+    fallbackBuildName?: string;
+  } | null>(null);
 
   const displayedNdiSources = React.useMemo(() => {
     const list = [...ndiSources];
@@ -433,7 +439,12 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
         const data = await res.json();
         const sourcesList = data.sources || [];
         setNdiSources(sourcesList);
-        setScanResult({ success: true, count: sourcesList.length });
+        setScanResult({
+          success: true,
+          count: sourcesList.length,
+          warning: data.warning,
+          fallbackBuildName: data.fallback_build_name,
+        });
       } else {
         setScanResult({ success: false, count: 0, error: "Failed to scan" });
       }
@@ -3682,6 +3693,23 @@ const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
           )}
           {!scanningNdi && scanResult && (
             <div className="space-y-1 mt-1.5">
+              {scanResult.warning === 'fallback_ndi_build' && (
+                <p className="text-[10px] font-bold text-amber-400">
+                  {t(
+                    'sources.ndiScanFallbackBuildWarning',
+                    'Selected/default FFmpeg build lacks NDI support; scanned using "{{buildName}}". Remember to select an NDI-enabled FFmpeg build in this service.',
+                    { buildName: scanResult.fallbackBuildName || 'NDI Build' }
+                  )}
+                </p>
+              )}
+              {scanResult.warning === 'no_ndi_build' && (
+                <p className="text-[10px] font-bold text-red-400">
+                  {t(
+                    'sources.ndiNoBuildInstalled',
+                    'No FFmpeg build compiled with NDI (libndi_newtek) support was found on this node.'
+                  )}
+                </p>
+              )}
               <p className={`text-[10px] font-bold ${scanResult.success && scanResult.count > 0 ? 'text-brand-lime' : 'text-brand-orange'}`}>
                 {scanResult.success 
                   ? (scanResult.count > 0 

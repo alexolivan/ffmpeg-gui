@@ -838,10 +838,19 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
             rtsp_transport: newType === 'rtsp' ? 'tcp' : undefined,
             container: newType === 'pipewire' || newType === 'alsa' ? undefined : 'mp4',
             icecast_mount: '', icecast_password: '',
-            hls_method: (storages || []).some((s: any) => s.type === 'hls') ? 'local' : 'PUT',
-            storage_id: (storages || []).find((s: any) => s.type === 'hls')?.id || null,
-            hls_time: 2, hls_list_size: 5, hls_delete_segments: true, headers: '',
-            hls_abr_enabled: false, hls_stream_name: 'stream', variants: [],
+            ...(newType === 'hls' ? {
+              hls_method: (storages || []).some((s: any) => s.type === 'hls') ? 'local' : 'PUT',
+              storage_id: (storages || []).find((s: any) => s.type === 'hls')?.id || null,
+              relative_path: '',
+              hls_time: 2, hls_list_size: 5, hls_delete_segments: true, headers: '',
+              hls_abr_enabled: false, hls_stream_name: 'stream', variants: [],
+            } : {
+              hls_method: undefined,
+              storage_id: null,
+              relative_path: '',
+              hls_time: undefined, hls_list_size: undefined, hls_delete_segments: undefined, headers: '',
+              hls_abr_enabled: undefined, hls_stream_name: undefined, variants: undefined,
+            }),
             ...(newType === 'pipewire' ? (() => {
               const pwProviders = providers.filter(p => p.service_type === 'pipewire_hub');
               const firstHub = pwProviders[0];
