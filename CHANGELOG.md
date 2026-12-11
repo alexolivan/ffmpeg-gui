@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.100.0] - 2026-12-11
+
+### Added
+- **Dedicated Logs & Activity View, Expanded Zero-Noise Event Audit & Local-Owner Daemon Log Viewer (`daemon_log_reader.py`, `audit_logger.py`, `authz.py`, `process_manager.py`, `task_manager.py`, `forge_executor.py`, `main.py`, `LogsView.tsx`, `ActivityAuditPanel.tsx`, `DaemonLogPanel.tsx`, `logHelpers.ts`)**:
+  - Promoted Operational & Event Audit from a Settings sub-tab into a dedicated top-level Sidebar navigation view (`Logs`), featuring CloudHub-inspired filter toolbars (Category, dynamic Action, Origin/Channel, Time Range presets, text search, auto-refresh, expandable semantic diff/details, and `audit.log` download for permitted roles).
+  - Expanded zero-noise state-transition instrumentation in `audit_logs`:
+    - Watchdog & Signal failover events (`SERVICE_CRASH`, `WATCHDOG_RESTART`, `WATCHDOG_EXHAUSTED`, `WATCHDOG_RECOVERY`, `SIGNAL_ALARM`, `SIGNAL_RECOVERY`, `FALLBACK_SWITCH`, `FALLBACK_RECOVERY`).
+    - Task execution failures (`TASK_FAILED`), Forge build lifecycle (`FORGE_BUILD_START`, `FORGE_BUILD_SUCCESS`, `FORGE_BUILD_FAILED`), local authentication events (`AUTH_LOGIN`, `AUTH_LOGIN_FAILED`, `AUTH_LOGOUT`), and local daemon lifecycle (`SYSTEM_STARTUP`, `LOGGING_FALLBACK`, `SYSTEM_RESTART_REQUESTED`), with `relay_to_cloudhub=False` on strictly local system/auth events.
+  - Enforced **row-level RBAC scoping** on `GET /api/audit-logs`: operators and scoped CloudHub users only see events targeting their permitted services, tasks, or domains (`media`, `forge`), never see `auth`/`system`/`settings` rows, have `ip_address` stripped, and have URL secrets redacted below `manage` privilege.
+  - Added strict **Local-Owner-Only Daemon Log Viewer** (`GET /api/system/daemon-logs`, `GET /api/system/daemon-logs/download`, `DaemonLogPanel.tsx`) guarded on `ctx.is_local_owner` (local sessions only — never accessible over CloudHub tunnels), reading either active log files on disk (2 MiB bounded tail) or an in-memory `DaemonRingLogHandler` ring buffer in `journalctl` mode.
+
+### Changed
+- Removed the redundant `Audit` tab from `SettingsView` and deleted `AuditLogCard.tsx`.
+
 ## [2.99.0] - 2026-12-11
 
 ### Added

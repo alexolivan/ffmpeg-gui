@@ -56,6 +56,9 @@
     "idle": "0 Leases (Idle)",
     "selectOption": "Select...",
     "searchPlaceholder": "Search...",
+    "search": "Search",
+    "prev": "Previous",
+    "next": "Next",
     "noMatchingOptions": "No matching options",
     "network": {
       "interfaceSelector": {
@@ -82,6 +85,7 @@
   "nav": {
     "dashboard": "Dashboard",
     "forge": "Forge",
+    "logs": "Logs",
     "services": "Services",
     "tasks": "Scheduled Tasks",
     "media": "Media",
@@ -2871,5 +2875,84 @@
     "io_icecast": "Icecast",
     "io_whip": "WHIP",
     "io_null": "Null"
+  },
+  "logs": {
+    "pageTitle": "Logs & Activity",
+    "pageSubtitle": "Inspect operational changes, watchdog triggers, failover transitions, and node events.",
+    "tabs": {
+      "audit": "Activity & Audit",
+      "daemon": "Daemon Log"
+    },
+    "common": {
+      "autoRefresh": "Auto-refresh",
+      "autoRefreshOff": "Auto-refresh: Off",
+      "autoRefresh3s": "Auto-refresh: 3s",
+      "autoRefresh5s": "Auto-refresh: 5s",
+      "autoRefresh10s": "Auto-refresh: 10s",
+      "autoRefresh15s": "Auto-refresh: 15s",
+      "clearFilters": "Reset filters"
+    },
+    "audit": {
+      "title": "Operational & Event Audit",
+      "subtitle": "Unified timeline of human actions, watchdog/failover transitions, task failures, and permitted system events.",
+      "download": "Download audit.log",
+      "downloadTooltip": "Download raw audit.log from disk",
+      "allActions": "All Actions",
+      "allChannels": "All Origins",
+      "timeRange": "Time Range",
+      "rangeAll": "All Time",
+      "range24h": "Last 24h",
+      "range7d": "Last 7 days",
+      "range30d": "Last 30 days",
+      "searchPlaceholder": "Search target, actor, details...",
+      "fetchError": "Failed to load activity audit logs.",
+      "loading": "Loading activity records...",
+      "noRecords": "No audit events match the current filter.",
+      "colTime": "Timestamp",
+      "colChannel": "Origin",
+      "colCategory": "Category",
+      "colUser": "Actor",
+      "colAction": "Action",
+      "colTarget": "Target",
+      "colIp": "IP / Tunnel",
+      "colChanges": "Details & Semantic Diffs",
+      "diffLabel": "Changes:",
+      "detailsLabel": "Details:",
+      "paginationSummary": "Showing {{start}}-{{end}} of {{total}} events",
+      "categories": {
+        "all": "All Categories",
+        "service": "Services & Watchdog",
+        "task": "Scheduled Tasks",
+        "media": "Media & Storage",
+        "forge": "Software Forge",
+        "settings": "Settings & CloudHub",
+        "auth": "Authentication",
+        "system": "System & Daemon"
+      },
+      "channels": {
+        "local_gui": "Local GUI",
+        "cloudhub": "CloudHub",
+        "watchdog": "Watchdog",
+        "scheduler": "Scheduler",
+        "system": "System",
+        "local_cli": "CLI"
+      }
+    },
+    "daemon": {
+      "title": "System Daemon Log",
+      "localOwnerOnlyBadge": "Local Owner Only",
+      "sourceFile": "Source: Log File",
+      "sourceMemory": "Source: Memory Ring Buffer (journalctl mode)",
+      "lineCount": "{{shown}} / {{matched}} lines",
+      "autoScroll": "Auto-scroll",
+      "tailLabel": "Tail Lines",
+      "tailLines": "Last {{count}} lines",
+      "levelLabel": "Log Level",
+      "allLevels": "All Levels",
+      "searchPlaceholder": "Filter log lines...",
+      "fetchError": "Unable to load system daemon logs.",
+      "loading": "Reading daemon logs...",
+      "empty": "No daemon log lines matched the current filters."
+    }
   }
 }

@@ -10,7 +10,6 @@ import { BruteForceProtectionCard } from './settings/BruteForceProtectionCard';
 import { FirewallPortMatrixCard } from './settings/FirewallPortMatrixCard';
 import { CloudHubSettingsCard } from './settings/CloudHubSettingsCard';
 import { MetricsExporterSettingsCard } from './settings/MetricsExporterSettingsCard';
-import { AuditLogCard } from './settings/AuditLogCard';
 
 import { NetworkInterfaceSelector } from '../common/NetworkInterfaceSelector';
 import { AliasField } from '../common/AliasField';
@@ -130,7 +129,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const settingsLevel = getDomainLevel(permissions, 'settings');
   const canManageSettings = canAccessDomain(permissions, 'settings', 'manage');
   const isAdminSettings = canAccessDomain(permissions, 'settings', 'admin');
-  const [activeTab, setActiveTab] = useState<'general' | 'software' | 'lcd' | 'storage' | 'network' | 'security' | 'backup' | 'audit'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'software' | 'lcd' | 'storage' | 'network' | 'security' | 'backup'>('general');
 
   useEffect(() => {
     if (!isAdminSettings && (activeTab === 'security' || activeTab === 'backup')) {
@@ -1153,18 +1152,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </>
         )}
-        <button
-          type="button"
-          onClick={() => setActiveTab('audit')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all whitespace-nowrap shrink-0 ${
-            activeTab === 'audit'
-              ? 'bg-brand-lime/15 text-brand-lime border border-brand-lime/30 shadow-sm'
-              : 'text-text-secondary hover:bg-[var(--input-bg)] hover:text-[var(--text-primary)] border border-transparent'
-          }`}
-        >
-          <span className="text-sm">🛡️</span>
-          {t('settings.tabs.audit', 'AUDIT LOG')}
-        </button>
       </div>
 
 
@@ -3118,9 +3105,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* TAB 5: Backup & Restore */}
         {isAdminSettings && activeTab === 'backup' && <BackupRestoreCard API={API} />}
-
-        {/* TAB 9: Operational Audit Log */}
-        {activeTab === 'audit' && <AuditLogCard API={API} />}
       </div>
 
 

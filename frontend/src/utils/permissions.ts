@@ -2,6 +2,7 @@ export type CapabilityLevel = 'none' | 'monitor' | 'operate' | 'manage' | 'admin
 
 export interface EdgePermissionsSummary {
   is_owner?: boolean;
+  is_local_owner?: boolean;
   channel?: string;
   username?: string;
   scopes?: {
@@ -164,4 +165,26 @@ export function canCreateTask(permissions: EdgePermissionsSummary | undefined | 
     return hasMinLevel(procs.by_type.task, 'admin');
   }
   return hasMinLevel(procs.default, 'admin');
+}
+
+export function isLocalOwner(
+  permissions: EdgePermissionsSummary | undefined | null,
+  isCloudHubSession?: boolean
+): boolean {
+  if (isCloudHubSession) return false;
+  if (!permissions) return false;
+  if (permissions.channel === 'cloudhub') return false;
+  return permissions.is_local_owner === true;
+}
+
+export function canAccessLogsView(permissions: EdgePermissionsSummary | undefined | null): boolean {
+  if (!permissions || permissions.is_owner !== false) return true;
+  if (
+    canAccessDomain(permissions, 'settings', 'monitor') ||
+    canAccessDomain(permissions, 'media', 'monitor') ||
+    canAccessDomain(permissions, 'forge', 'monitor')
+  ) {
+    return true;
+  }
+  return hasAnyProcessAccess(permissions, 'monitor');
 }

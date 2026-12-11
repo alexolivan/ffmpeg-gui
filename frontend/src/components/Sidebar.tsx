@@ -9,9 +9,11 @@ import {
   LogoutIcon,
   SlidersIcon,
   MediaLibraryIcon,
+  ActivityLogIcon,
 } from './Icons';
 import {
   canAccessDomain,
+  canAccessLogsView,
   hasAnyProcessAccess,
   hasAnyServiceAccess,
   hasAnyTaskAccess,
@@ -99,6 +101,12 @@ const Sidebar: React.FC<SidebarProps> = ({
       icon: <ForgeIcon size={20} />,
       label: t('nav.forge', 'Forge'),
       allowed: canAccessDomain(permissions, 'forge', 'monitor'),
+    },
+    {
+      id: 'logs',
+      icon: <ActivityLogIcon size={20} />,
+      label: t('nav.logs', 'Logs'),
+      allowed: canAccessLogsView(permissions),
     },
   ];
   const items = allItems.filter((item) => item.allowed);

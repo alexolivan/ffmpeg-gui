@@ -7,6 +7,7 @@ import { useBuilds } from '../hooks/useBuilds';
 import { useProcesses } from '../hooks/useProcesses';
 import {
   canAccessDomain,
+  canAccessLogsView,
   canCreateService,
   getDomainLevel,
   getServiceLevel,
@@ -22,6 +23,7 @@ import { SettingsView } from './views/SettingsView';
 import { HardwareIOView } from './views/HardwareIOView';
 import { ForgeView } from './views/ForgeView';
 import { MediaManagerView } from './views/MediaManagerView';
+import { LogsView } from './views/LogsView';
 import { FfmpegPreviewModal } from './modals/FfmpegPreviewModal';
 import { MediaMtxPreviewModal } from './modals/MediaMtxPreviewModal';
 import { IcecastPreviewModal } from './modals/IcecastPreviewModal';
@@ -163,6 +165,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
     { id: 'hardware', ok: canAccessDomain(permissions, 'hardware', 'monitor') },
     { id: 'settings', ok: canAccessDomain(permissions, 'settings', 'monitor') },
     { id: 'tools', ok: canAccessDomain(permissions, 'forge', 'monitor') },
+    { id: 'logs', ok: canAccessLogsView(permissions) },
   ]
     .filter((v) => v.ok)
     .map((v) => v.id);
@@ -312,6 +315,15 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
             refreshDiskInfo={refreshDiskInfo}
             refreshDeps={fetchDeps}
             permissions={permissions}
+          />
+        )}
+
+        {/* ════ LOGS & ACTIVITY VIEW ════ */}
+        {activeView === 'logs' && allowedViews.includes('logs') && (
+          <LogsView
+            API={API}
+            permissions={permissions}
+            isCloudHubSession={isCloudHubSession}
           />
         )}
       </main>
