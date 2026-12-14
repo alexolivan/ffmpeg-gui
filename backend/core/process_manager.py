@@ -1957,19 +1957,15 @@ class ProcessManager:
                 '    <relay>',
                 f'        <local-mount>{esc(mount_name)}</local-mount>',
                 f'        <on-demand>{on_demand}</on-demand>',
-                f'        <relay-shoutcast-metadata>{shoutcast_meta}</relay-shoutcast-metadata>',
-            ]
-            if retry_delay is not None:
-                u_lines.append(f'        <retry-delay>{retry_delay}</retry-delay>')
-            u_lines.extend([
                 '        <upstream type="normal">',
                 f'            <uri>{esc(clean_uri)}</uri>',
-            ])
+            ]
             if eff_user:
                 u_lines.append(f'            <username>{esc(eff_user)}</username>')
             if eff_pass:
                 u_lines.append(f'            <password>{esc(eff_pass)}</password>')
             u_lines.extend([
+                f'            <relay-shoutcast-metadata>{shoutcast_meta}</relay-shoutcast-metadata>',
                 '        </upstream>',
                 '    </relay>',
             ])

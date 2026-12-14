@@ -228,9 +228,14 @@ def parse_icecast_xml(xml_text: str) -> Dict[str, Any]:
 
         on_demand = bool(_parse_bool_flag(r_elem.findtext("on-demand"), default=False))
         retry_delay = _parse_int(r_elem.findtext("retry-delay"))
-        shoutcast_meta = _parse_bool_flag(r_elem.findtext("relay-shoutcast-metadata"), default=True)
-
         upstream = r_elem.find("upstream")
+        raw_shoutcast_meta = (
+            upstream.findtext("relay-shoutcast-metadata")
+            if upstream is not None and upstream.find("relay-shoutcast-metadata") is not None
+            else r_elem.findtext("relay-shoutcast-metadata")
+        )
+        shoutcast_meta = _parse_bool_flag(raw_shoutcast_meta, default=True)
+
         if upstream is not None:
             relay_url = (upstream.findtext("uri") or "").strip()
             r_user = (upstream.findtext("username") or "").strip()

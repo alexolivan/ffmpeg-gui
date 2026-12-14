@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.4] - 2026-12-14
+
+### Fixed
+- **Icecast 2.5 `<relay>` XML Tag Placement (`process_manager.py`, `icecast_xml_importer.py`)**: Nested `<relay-shoutcast-metadata>` inside `<upstream type="normal">` and omitted the legacy KH `<retry-delay>` tag from `<relay>` blocks when generating configs for Icecast $\ge 2.5$ (preventing `WARN CONFIG/__found_bad_tag` and `EROR CONFIG/__found_bad_tag` on Icecast 2.5), and updated `parse_icecast_xml()` to read `<upstream><relay-shoutcast-metadata>` cleanly while preserving Icecast 2.4/KH `<relay>` tags verbatim.
+
 ## [3.1.3] - 2026-12-14
 
 ### Fixed
