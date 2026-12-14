@@ -292,7 +292,13 @@ def parse_icecast_xml(xml_text: str) -> Dict[str, Any]:
             m_entry["fallback_mount"] = fb_mount
 
         if m_elem.find("fallback-override") is not None:
-            m_entry["fallback_override"] = bool(_parse_bool_flag(m_elem.findtext("fallback-override"), default=True))
+            fb_ovr_raw = (m_elem.findtext("fallback-override") or "").strip().lower()
+            if fb_ovr_raw == "none":
+                m_entry["fallback_override"] = False
+            elif fb_ovr_raw in ("all", "mount"):
+                m_entry["fallback_override"] = True
+            else:
+                m_entry["fallback_override"] = bool(_parse_bool_flag(fb_ovr_raw, default=True))
         elif fb_mount:
             m_entry["fallback_override"] = True
 

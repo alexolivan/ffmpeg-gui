@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.2] - 2026-12-14
+
+### Fixed
+- **Icecast2 Preview & Web Admin Reverse Proxy Routing (`IcecastPreviewModal`, `main.py`)**: Always routes the preview iframe (`status.xsl`), Status/Web Admin links (`/admin/stats.xsl`), and embedded stream player through `/api/processes/{id}/icecast-proxy/...` instead of direct connections to the GUI management IP, fixing broken previews on multi-socket/VIP-bound Icecast instances and removing embedded credentials from direct browser URLs. Strips internal `_preview_t` cache-buster query parameters before forwarding to upstream Icecast, and improves `externalHost` resolution for copyable external stream URLs using `hostname` or non-loopback VIP socket bindings.
+- **Icecast 2.5+ Mount & Root Alias Compatibility (`process_manager.py`, `icecast_xml_importer.py`)**: Emits version-appropriate `<fallback-override>` values (`all`/`none` for Icecast >= 2.5 vs `1`/`0` for < 2.5), parses `all`/`mount`/`none` in XML imports, and omits orphan `<fallback-override>`/`<fallback-when-full>` tags when no `<fallback-mount>` is configured, eliminating Icecast 2.5 startup `WARN CONFIG` warnings. Validates `<alias source="/" dest="..."/>` against the active build's `webroot`, automatically remapping missing targets (such as `/index.html` imported from Debian 2.4 XMLs on Icecast 2.5 source builds) to `/status.xsl` while preserving `/index.html` when present.
+
 ## [3.1.1] - 2026-12-14
 
 ### Fixed
