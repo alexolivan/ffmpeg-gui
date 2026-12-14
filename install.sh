@@ -37,6 +37,11 @@ fi
 
 PROJ_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+if [ -f "$PROJ_DIR/scripts/ensure_node.sh" ]; then
+    # shellcheck source=scripts/ensure_node.sh
+    source "$PROJ_DIR/scripts/ensure_node.sh"
+fi
+
 # Mostrar resumen inicial e información para el sysadmin
 echo "================================================================="
 echo "                  FFMPEG-GUI INSTALLER                           "
@@ -68,24 +73,19 @@ fi
 
 # Verificar herramientas básicas de instalación
 verify_installer_tools() {
-    local missing=0
-    for cmd in python3 node npm; do
-        if ! command -v "$cmd" &>/dev/null; then
-            echo "Error: '$cmd' is not installed."
-            missing=1
-        fi
-    done
-    if [ "$missing" -eq 1 ]; then
-        echo "Please install python3, nodejs, and npm before proceeding."
+    if ! command -v python3 &>/dev/null; then
+        echo "Error: 'python3' is not installed."
+        echo "Please install python3 before proceeding."
         exit 1
     fi
+    ensure_compatible_node "$PROJ_DIR"
 }
 
 # Paquetes a instalar en Debian/Ubuntu
 install_debian_deps() {
     echo "--> Installing system dependencies via apt-get..."
     apt-get update
-    apt-get install -y python3-venv python3-pip python3-dev nodejs npm \
+    apt-get install -y python3-venv python3-pip python3-dev nodejs npm curl ca-certificates \
                        build-essential cmake git pkg-config yasm nasm meson ninja-build \
                        libx264-dev libx265-dev libssl-dev libva-dev libdrm-dev \
                        libfdk-aac-dev libmp3lame-dev libvorbis-dev libopus-dev libvpx-dev libzmq3-dev \
@@ -102,7 +102,7 @@ install_debian_deps() {
 install_rhel_deps() {
     echo "--> Installing system dependencies via dnf..."
     dnf groupinstall -y "Development Tools"
-    dnf install -y python3-devel nodejs npm cmake git pkgconfig yasm nasm meson ninja-build \
+    dnf install -y python3-devel nodejs npm curl ca-certificates cmake git pkgconfig yasm nasm meson ninja-build \
                    x264-devel x265-devel openssl-devel libva-devel libdrm-devel \
                    fdk-aac-free-devel lame-devel libvorbis-devel opus-devel libvpx-devel zeromq-devel \
                    avahi-devel alsa-lib-devel pulseaudio-libs-devel dbus-devel systemd-devel libsndfile-devel \
@@ -282,8 +282,15 @@ fi
 # ---------------------------------------------------------
 echo ""
 echo "[PHASE 3/5] Building Frontend Assets..."
+ensure_compatible_node "$PROJ_DIR"
 cd "$PROJ_DIR/frontend"
-npm install
+if [ -f "$PROJ_DIR/frontend/package-lock.json" ]; then
+    npm ci --no-audit --fund=false
+    LOCK_HASH=$(sha256sum "$PROJ_DIR/frontend/package-lock.json" 2>/dev/null | cut -d' ' -f1 || sha1sum "$PROJ_DIR/frontend/package-lock.json" | cut -d' ' -f1)
+    echo "${LOCK_HASH}:$(node -v)" > "$PROJ_DIR/frontend/.package_lock_hash"
+else
+    npm install
+fi
 case " ${NODE_OPTIONS:-} " in
     *"--max-old-space-size="*) ;;
     *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1536" ;;

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.1] - 2026-12-14
+
+### Fixed
+- **Isolated Node.js 22 LTS Bootstrap for Older Distros (`scripts/ensure_node.sh`, `install.sh`, `update.sh`)**: Automatically provisions an isolated Node.js 22 LTS runtime inside `$PROJ_DIR/.node/` when the host Node.js binary is missing or older than `20.19` / `22.13` (e.g. Debian 12 Bookworm with Node 18.20.4), preventing `vite build` failures without modifying host `apt`/`dnf` repositories. Ensures `npm ci` rebuilds `node_modules` cleanly upon Node upgrades.
+- **Documentation (`INSTALL.md`)**: Updated documented Node.js requirement to `20.19+` / `22.13+` noting automatic isolated provisioning.
+
 ## [3.1.0] - 2026-12-14
 
 ### Added

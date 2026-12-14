@@ -27,6 +27,7 @@ build/
 ffmpeg_bin/
 
 # Node / Frontend
+.node/
 node_modules/
 dist/
 .vite/

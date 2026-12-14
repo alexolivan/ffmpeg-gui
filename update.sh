@@ -19,6 +19,11 @@ done
 
 PROJ_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+if [ -f "$PROJ_DIR/scripts/ensure_node.sh" ]; then
+    # shellcheck source=scripts/ensure_node.sh
+    source "$PROJ_DIR/scripts/ensure_node.sh"
+fi
+
 # Detección de rama, commit y entorno de ejecución
 BRANCH="unknown"
 COMMIT="unknown"
@@ -240,7 +245,8 @@ fi
 echo ""
 echo "[PHASE 2/3] Building Frontend Assets..."
 HAS_NODE=false
-if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+if (command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1) || [ -x "$PROJ_DIR/.node/bin/node" ]; then
+    ensure_compatible_node "$PROJ_DIR"
     HAS_NODE=true
 fi
 
@@ -252,6 +258,7 @@ if [ "$HAS_NODE" = true ]; then
         if [ -f "$PROJ_DIR/frontend/package-lock.json" ]; then
             CURRENT_HASH=$(sha256sum "$PROJ_DIR/frontend/package-lock.json" 2>/dev/null | cut -d' ' -f1 || sha1sum "$PROJ_DIR/frontend/package-lock.json" | cut -d' ' -f1)
         fi
+        CURRENT_HASH="${CURRENT_HASH}:$(node -v 2>/dev/null || echo unknown)"
         PREV_HASH=""
         if [ -f "$LOCK_HASH_FILE" ]; then
             PREV_HASH=$(cat "$LOCK_HASH_FILE" 2>/dev/null || true)
