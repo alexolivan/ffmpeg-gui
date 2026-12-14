@@ -109,6 +109,43 @@ class TestDaemonResilience(unittest.IsolatedAsyncioTestCase):
         except asyncio.CancelledError:
             pass
 
+    async def test_file_log_tailer_respects_start_offset_on_restart(self):
+        """Verify _file_log_tailer skips prior-run lines when given start_offset."""
+        svc_id = 43
+        self.pm.log_buffers[svc_id] = []
+        log_file = os.path.join(self.tmp_dir.name, "restart_tailer.log")
+        with open(log_file, "w", encoding="utf-8") as f:
+            f.write("--- PROCESS LAUNCH AT 2026-12-14T16:14:16Z ---\n")
+            f.write("OLD RUN WARN CONFIG stale line\n")
+            f.write("--- PROCESS RESTART AT 2026-12-14T16:46:57Z (Attempt 1) ---\n")
+            f.write("EXACT CLI COMMAND:\n/usr/bin/icecast -c /tmp/test.xml\n")
+
+        offset = os.path.getsize(log_file)
+
+        with open(log_file, "a", encoding="utf-8") as f:
+            f.write("NEW RUN INFO Icecast started cleanly\n")
+            f.flush()
+
+        mock_proc = MagicMock()
+        mock_proc.returncode = None
+        self.pm.processes[svc_id] = mock_proc
+
+        tailer_task = asyncio.create_task(
+            self.pm._file_log_tailer(svc_id, log_file, proc=mock_proc, start_offset=offset)
+        )
+        await asyncio.sleep(0.35)
+
+        messages = [e["message"] for e in self.pm.log_buffers[svc_id]]
+        self.assertTrue(any("NEW RUN INFO Icecast started cleanly" in m for m in messages))
+        self.assertFalse(any("OLD RUN WARN CONFIG stale line" in m for m in messages))
+        self.assertFalse(any("PROCESS RESTART AT 2026-12-14T16:46:57Z" in m for m in messages))
+
+        tailer_task.cancel()
+        try:
+            await tailer_task
+        except asyncio.CancelledError:
+            pass
+
     async def test_reattach_process_starts_tailer_for_mediamtx(self):
         """Verify that reattaching a running MediaMTX service initiates log tailing."""
         with self.SessionLocal() as session:
