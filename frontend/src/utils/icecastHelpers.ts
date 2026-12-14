@@ -75,3 +75,36 @@ export function cascadeMountRenameOrRemoval<T extends IcecastMountLike>(
     return { ...m, fallback_mount: normNew };
   });
 }
+
+/**
+ * Extract normalized mountpath from an Icecast status/telemetry source entry,
+ * returning null for dummy/empty placeholder entries (such as Icecast 2.5 `{'dummy': null}`).
+ */
+export function extractIcecastSourceMountName(source: unknown): string | null {
+  if (!source || typeof source !== 'object') return null;
+  const src = source as Record<string, unknown>;
+
+  const explicitMount = normalizeMountPath(
+    typeof src.mount === 'string'
+      ? src.mount
+      : typeof src['@mount'] === 'string'
+        ? src['@mount']
+        : ''
+  );
+  if (explicitMount) return explicitMount;
+
+  const listenUrl = typeof src.listenurl === 'string' ? src.listenurl.trim() : '';
+  if (!listenUrl) return null;
+
+  let pathPart = '';
+  try {
+    const parsed = new URL(listenUrl);
+    pathPart = parsed.pathname || '';
+  } catch {
+    pathPart = listenUrl;
+  }
+
+  const normalized = normalizeMountPath(pathPart);
+  if (!normalized || normalized === '/') return null;
+  return normalized;
+}
