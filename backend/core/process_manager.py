@@ -720,6 +720,7 @@ class ProcessManager:
                 sub_env["PIPEWIRE_RUNTIME_DIR"] = f"/tmp/ffmpeg-gui/pipewire-{pw_provider_id}"
                 sub_env["PULSE_RUNTIME_PATH"] = f"/tmp/ffmpeg-gui/pipewire-{pw_provider_id}"
             
+            tail_start_offset = 0
             try:
                 raw_cmd_str = shlex.join(cmd)
                 config_path = os.environ.get("CONFIG_FILE_PATH", "/etc/ffmpeg-gui/ffmpeg-gui.conf")
@@ -758,6 +759,8 @@ class ProcessManager:
                     for h_line in header_text.strip().splitlines():
                         if h_line.strip():
                             self._handle_log_msg(process_id, h_line.strip(), status_re=None)
+                if os.path.exists(log_path):
+                    tail_start_offset = os.path.getsize(log_path)
             except Exception as file_err:
                 self.logger.error(f"Failed to prepare log file: {file_err}")
                 
@@ -827,7 +830,7 @@ class ProcessManager:
                     except Exception:
                         pass
                     self.processes[process_id] = proc
-                    asyncio.create_task(self._file_log_tailer(process_id, log_path, proc=proc))
+                    asyncio.create_task(self._file_log_tailer(process_id, log_path, proc=proc, start_offset=tail_start_offset))
                     if svc_type == "pipewire_hub":
                         # Fast startup check: verify PipeWire didn't immediately crash due to socket/lock conflict
                         await asyncio.sleep(0.15)
@@ -957,7 +960,7 @@ class ProcessManager:
                         except Exception as xset_err:
                             self.logger.warning(f"xset screensaver notice for display :{display_num}: {xset_err}")
 
-                    asyncio.create_task(self._file_log_tailer(process_id, log_path, proc=proc))
+                    asyncio.create_task(self._file_log_tailer(process_id, log_path, proc=proc, start_offset=tail_start_offset))
                 elif svc_type == "kiosk_browser":
                     log_file_handle = open(log_path, "ab", buffering=0)
                     target_desk_subdevice = None
@@ -1079,7 +1082,7 @@ class ProcessManager:
                         log_file_handle.close()
                     except Exception:
                         pass
-                    asyncio.create_task(self._file_log_tailer(process_id, log_path, proc=proc))
+                    asyncio.create_task(self._file_log_tailer(process_id, log_path, proc=proc, start_offset=tail_start_offset))
                     asyncio.create_task(self._ensure_kiosk_fullscreen(display_num))
                 else:
                     proc = await asyncio.create_subprocess_exec(
@@ -4845,7 +4848,8 @@ class ProcessManager:
         proc: Optional[asyncio.subprocess.Process] = None,
         pid: Optional[int] = None,
         max_log_bytes: Optional[int] = None,
-        sidecar_name: Optional[str] = None
+        sidecar_name: Optional[str] = None,
+        start_offset: int = 0
     ):
         """Tails the physical log file on disk for daemon services and enforces a real-time size circuit breaker."""
         import time
@@ -4859,7 +4863,8 @@ class ProcessManager:
             if not os.path.exists(log_path):
                 return
             with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-                # Read from start of file so early startup logs and initial error messages are always captured
+                if start_offset > 0:
+                    f.seek(min(start_offset, os.path.getsize(log_path)))
                 while True:
                     line = f.readline()
                     if line:
