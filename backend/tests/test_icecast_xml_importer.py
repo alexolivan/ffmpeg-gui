@@ -403,6 +403,53 @@ class TestIcecastXmlImporterAndParity(unittest.TestCase):
                 if os.path.exists(xml_v24):
                     os.remove(xml_v24)
 
+    def test_icecast_v25_relay_upstream_shoutcast_metadata_and_no_retry_delay(self):
+        v25_relay_xml = """<icecast>
+    <authentication>
+        <source-password>src</source-password>
+        <admin-user>admin</admin-user>
+        <admin-password>adm</admin-password>
+    </authentication>
+    <relay>
+        <local-mount>/upstream_v25.mp3</local-mount>
+        <on-demand>0</on-demand>
+        <upstream type="normal">
+            <uri>http://10.20.10.228:8050/</uri>
+            <username>relay</username>
+            <password>secret</password>
+            <relay-shoutcast-metadata>0</relay-shoutcast-metadata>
+        </upstream>
+    </relay>
+</icecast>"""
+        parsed = parse_icecast_xml(v25_relay_xml)
+        cfg = parsed["icecast_config"]
+        self.assertEqual(len(cfg["mounts"]), 1)
+        m = cfg["mounts"][0]
+        self.assertFalse(m["relay_shoutcast_metadata"])
+        m["relay_retry_delay"] = 30
+
+        pm = ProcessManager(MagicMock())
+        svc_v25 = Service(
+            id=45,
+            name="Icecast 2.5 Relay Tags",
+            service_type="icecast_server",
+            config={"software_version": "2.5.0", "icecast_config": cfg},
+        )
+        _, xml_v25 = pm._build_icecast_config_and_cmd(svc_v25, "/usr/bin/icecast", MagicMock())
+        try:
+            with open(xml_v25, "r", encoding="utf-8") as f:
+                root_v25 = ET.fromstring(f.read())
+            relay = root_v25.find("relay")
+            self.assertIsNotNone(relay)
+            self.assertIsNone(relay.find("relay-shoutcast-metadata"))
+            self.assertIsNone(relay.find("retry-delay"))
+            upstream = relay.find("upstream")
+            self.assertIsNotNone(upstream)
+            self.assertEqual(upstream.findtext("relay-shoutcast-metadata"), "0")
+        finally:
+            if os.path.exists(xml_v25):
+                os.remove(xml_v25)
+
 
 if __name__ == "__main__":
     unittest.main()

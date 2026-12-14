@@ -740,6 +740,8 @@ class TestIcecastService(unittest.TestCase):
             self.assertEqual(len(relays_25), 1)
             self.assertEqual(relays_25[0].findtext("local-mount"), "/relayed.mp3")
             self.assertEqual(relays_25[0].findtext("on-demand"), "1")
+            self.assertIsNone(relays_25[0].find("relay-shoutcast-metadata"))
+            self.assertIsNone(relays_25[0].find("retry-delay"))
             upstream = relays_25[0].find("upstream")
             self.assertIsNotNone(upstream)
             self.assertEqual(upstream.attrib.get("type"), "normal")
@@ -749,6 +751,7 @@ class TestIcecastService(unittest.TestCase):
             )
             self.assertEqual(upstream.findtext("username"), "user")
             self.assertEqual(upstream.findtext("password"), "s3cr3t")
+            self.assertEqual(upstream.findtext("relay-shoutcast-metadata"), "1")
         finally:
             if os.path.exists(xml_25):
                 os.remove(xml_25)
