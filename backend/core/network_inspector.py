@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import os
 import re
@@ -101,9 +102,35 @@ def get_network_interfaces() -> List[Dict[str, Any]]:
     return interfaces
 
 
-def resolve_bind_address(configured_host: str, fallback_host: str = "0.0.0.0") -> Tuple[str, bool, Optional[str]]:
+def is_ip_nonlocal_bind_enabled() -> bool:
+    """Return True if Linux kernel sysctl net.ipv4.ip_nonlocal_bind is enabled (1)."""
+    proc_path = "/proc/sys/net/ipv4/ip_nonlocal_bind"
+    try:
+        if os.path.exists(proc_path):
+            with open(proc_path, "r", encoding="utf-8") as f:
+                return f.read().strip() == "1"
+    except Exception:
+        pass
+    return False
+
+
+def _is_ip_literal(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def resolve_bind_address(
+    configured_host: str,
+    fallback_host: str = "0.0.0.0",
+    allow_nonlocal_bind: Optional[bool] = None,
+) -> Tuple[str, bool, Optional[str]]:
     """
     Validate and resolve a configured bind host (IP or interface name) against active host interfaces.
+    When an IP literal is not currently local (e.g. standby VIP), honors Linux ip_nonlocal_bind=1
+    instead of silently rewriting to 0.0.0.0.
     Returns: (effective_host, fell_back: bool, reason: Optional[str])
     """
     clean_host = (configured_host or "").strip()
@@ -162,7 +189,16 @@ def resolve_bind_address(configured_host: str, fallback_host: str = "0.0.0.0") -
             )
         return (clean_host, False, None)
 
-    # If the IP is not bound to any interface on this host (DHCP renewal, network card change, config import)
+    # If the IP is not bound to any interface on this host (standby VIP, DHCP renewal, etc.)
+    if _is_ip_literal(clean_host):
+        nonlocal_ok = is_ip_nonlocal_bind_enabled() if allow_nonlocal_bind is None else bool(allow_nonlocal_bind)
+        if nonlocal_ok:
+            logger.info(
+                "Configured IP '%s' is not assigned locally, but ip_nonlocal_bind is enabled; preserving configured bind address.",
+                clean_host,
+            )
+            return (clean_host, False, None)
+
     return (
         fallback_host,
         True,
@@ -318,9 +354,15 @@ def get_active_port_matrix(db_session, settings: Optional[Dict[str, Any]] = None
 
         elif svc_type == 'icecast_server':
             ice_cfg = cfg.get("icecast_config", {})
-            svc_bind = ice_cfg.get("bind_address") or "0.0.0.0"
-            if ice_cfg.get("http_enabled", True):
-                p_val = int(ice_cfg.get("port", 7000))
+            try:
+                from core.icecast_helpers import get_effective_icecast_sockets
+            except ImportError:
+                from backend.core.icecast_helpers import get_effective_icecast_sockets
+
+            for sock in get_effective_icecast_sockets(ice_cfg, include_default_http=False):
+                p_val = int(sock["port"])
+                svc_bind = sock["bind_address"]
+                is_ssl = bool(sock.get("ssl", False))
                 matrix.append({
                     "port": p_val,
                     "proto": "tcp",
@@ -328,26 +370,11 @@ def get_active_port_matrix(db_session, settings: Optional[Dict[str, Any]] = None
                     "service_name": svc.name,
                     "service_type": svc_type,
                     "category": "auxiliary",
-                    "description": "Icecast2 Audio Stream Server (HTTP)",
+                    "description": f"Icecast2 Audio Stream Server ({'HTTPS/TLS' if is_ssl else 'HTTP'})",
                     "bind_address": svc_bind,
                     "status": svc_status,
                     "is_socket_open": ('tcp', p_val) in open_sockets if is_running else False,
-                    "requires_inbound_firewall": svc_bind not in ("127.0.0.1", "localhost")
-                })
-            if ice_cfg.get("ssl_enabled", False):
-                ssl_p_val = int(ice_cfg.get("ssl_port", 7443))
-                matrix.append({
-                    "port": ssl_p_val,
-                    "proto": "tcp",
-                    "service_id": svc.id,
-                    "service_name": svc.name,
-                    "service_type": svc_type,
-                    "category": "auxiliary",
-                    "description": "Icecast2 Audio Stream Server (HTTPS/TLS)",
-                    "bind_address": svc_bind,
-                    "status": svc_status,
-                    "is_socket_open": ('tcp', ssl_p_val) in open_sockets if is_running else False,
-                    "requires_inbound_firewall": svc_bind not in ("127.0.0.1", "localhost")
+                    "requires_inbound_firewall": svc_bind not in ("127.0.0.1", "localhost", "::1")
                 })
 
         elif svc_type == 'desktop':

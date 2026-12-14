@@ -155,5 +155,103 @@ class TestIcecastPorts(unittest.TestCase):
             output_config={},
         )
 
+    def test_multisocket_distinct_ips_same_port_allowed_while_overlap_rejected(self):
+        db = MagicMock()
+        db.query.return_value.all.return_value = []
+
+        valid_multi_cfg = {
+            "icecast_config": {
+                "listen_sockets": [
+                    {"bind_address": "127.0.0.1", "port": 6130, "ssl": False},
+                    {"bind_address": "10.20.10.80", "port": 6130, "ssl": False},
+                    {"bind_address": "203.0.113.10", "port": 6130, "ssl": True},
+                ]
+            }
+        }
+        validate_icecast_ports(None, "Multi6130", valid_multi_cfg["icecast_config"], db)
+        validate_service_port_conflicts(
+            db=db,
+            service_id=None,
+            service_name="Multi6130",
+            service_type="icecast_server",
+            config=valid_multi_cfg,
+            input_config=None,
+            output_config=None,
+        )
+
+        # Duplicate exact (bind, port) should fail
+        dup_cfg = {
+            "listen_sockets": [
+                {"bind_address": "127.0.0.1", "port": 6130, "ssl": False},
+                {"bind_address": "127.0.0.1", "port": 6130, "ssl": True},
+            ]
+        }
+        with self.assertRaises(HTTPException) as ctx:
+            validate_icecast_ports(None, "DupBind", dup_cfg, db)
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        # Wildcard 0.0.0.0:6130 collides with specific IP 203.0.113.10:6130
+        wildcard_overlap = {
+            "listen_sockets": [
+                {"bind_address": "0.0.0.0", "port": 6130, "ssl": False},
+                {"bind_address": "203.0.113.10", "port": 6130, "ssl": True},
+            ]
+        }
+        with self.assertRaises(HTTPException) as ctx2:
+            validate_icecast_ports(None, "WildcardOverlap", wildcard_overlap, db)
+        self.assertEqual(ctx2.exception.status_code, 400)
+
+    def test_cross_service_icecast_same_port_distinct_ip_allowed(self):
+        db = MagicMock()
+        existing_svc = Service(
+            id=50,
+            name="IcecastNodeA",
+            service_type="icecast_server",
+            config={
+                "icecast_config": {
+                    "listen_sockets": [
+                        {"bind_address": "10.20.10.80", "port": 7000, "ssl": False},
+                    ]
+                }
+            },
+        )
+        db.query.return_value.all.return_value = [existing_svc]
+
+        other_ip_cfg = {
+            "icecast_config": {
+                "listen_sockets": [
+                    {"bind_address": "10.20.10.81", "port": 7000, "ssl": False},
+                ]
+            }
+        }
+        validate_service_port_conflicts(
+            db=db,
+            service_id=None,
+            service_name="IcecastNodeB",
+            service_type="icecast_server",
+            config=other_ip_cfg,
+            input_config=None,
+            output_config=None,
+        )
+
+        same_ip_cfg = {
+            "icecast_config": {
+                "listen_sockets": [
+                    {"bind_address": "10.20.10.80", "port": 7000, "ssl": True},
+                ]
+            }
+        }
+        with self.assertRaises(HTTPException) as ctx:
+            validate_service_port_conflicts(
+                db=db,
+                service_id=None,
+                service_name="IcecastCollide",
+                service_type="icecast_server",
+                config=same_ip_cfg,
+                input_config=None,
+                output_config=None,
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
 if __name__ == "__main__":
     unittest.main()

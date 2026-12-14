@@ -446,6 +446,8 @@ class Service(Base):
         "mounts", "clients_limit", "sources_limit", "burst_size",
         "hostname", "location", "admin_email",
         "source_password", "admin_user", "admin_password", "relay_password",
+        "http_headers", "fileserve", "root_alias", "yp_directory_enabled",
+        "queue_size", "client_timeout", "header_timeout", "source_timeout",
     })
 
     @staticmethod
@@ -478,7 +480,10 @@ class Service(Base):
                 "mount_name": m_name,
                 "max_listeners": m.get("max_listeners") or None,
                 "fallback_mount": fb,
-                "fallback_override": bool(m.get("fallback_override", True)) if fb else True,
+                "fallback_override": bool(m.get("fallback_override", True)) if fb else m.get("fallback_override", True),
+                "fallback_when_full": m.get("fallback_when_full"),
+                "public": m.get("public"),
+                "intro": str(m.get("intro") or "").strip(),
                 "burst_size": m.get("burst_size") or None,
                 "source_password": str(m.get("source_password") or "").strip(),
                 "relay_enabled": relay_en,
@@ -486,6 +491,8 @@ class Service(Base):
                 "relay_on_demand": bool(m.get("relay_on_demand", False)) if relay_en else False,
                 "relay_username": str(m.get("relay_username") or "").strip() if relay_en else "",
                 "relay_password": str(m.get("relay_password") or "").strip() if relay_en else "",
+                "relay_shoutcast_metadata": bool(m.get("relay_shoutcast_metadata", True)) if relay_en else True,
+                "relay_retry_delay": m.get("relay_retry_delay") if relay_en else None,
             })
         return norm
 
@@ -504,6 +511,8 @@ class Service(Base):
                 bool(m.get("relay_on_demand", False)),
                 str(m.get("relay_username") or "").strip(),
                 str(m.get("relay_password") or "").strip(),
+                bool(m.get("relay_shoutcast_metadata", True)),
+                m.get("relay_retry_delay"),
             ))
         return sorted(relays)
 
@@ -620,6 +629,13 @@ class Service(Base):
                 cv, ov = cur_i.get(k), old_i.get(k)
                 if k == 'bind_address':
                     if self._norm_bind_addr(cv) != self._norm_bind_addr(ov):
+                        changed_keys.add(k)
+                elif k == 'listen_sockets':
+                    try:
+                        from core.icecast_helpers import normalize_listen_sockets
+                    except ImportError:
+                        from backend.core.icecast_helpers import normalize_listen_sockets
+                    if normalize_listen_sockets(cv) != normalize_listen_sockets(ov):
                         changed_keys.add(k)
                 elif k == 'mounts':
                     if self._normalize_icecast_mounts(cv) != self._normalize_icecast_mounts(ov):

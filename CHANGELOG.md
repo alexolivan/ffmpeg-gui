@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-14
+
+### Added
+- **Icecast2 `icecast.xml` Importer (`POST /api/icecast/parse-xml`, `IcecastXmlImportModal`)**: Upload or paste existing `icecast.xml` configurations to populate listen sockets, mounts, Icecast 2.4/2.5/Shoutcast DNAS relays, `<http-headers>`, limits, and credentials into the Icecast form with compatibility warnings for YP `<directory>` and unsupported directives.
+- **Icecast2 Multi-Socket Listening (`listen_sockets`)**: Support multiple `<listen-socket>` bindings across distinct IPs (including HTTP + SSL on the same port across separate loopback/LAN/public VIP addresses and multiple SSL ports) across `ProcessManager`, `port_validator`, `network_inspector`, `peer_manager`, `IcecastConfigForm`, `IcecastServiceCard`, and `IcecastPreviewModal`.
+- **Broadcast Icecast HTTP Headers, Privacy & Relay Parity**: Added global `<http-headers>` (with 1-click Broadcast CORS Preset), `<fileserve>`, root `<alias source="/" dest="..."/>`, optional `<directory>` listing flag (off by default), per-mount `<public>`, `<fallback-when-full>`, `<intro>`, configurable `<relay-shoutcast-metadata>` (`0`/`1`), `<retry-delay>`, and strict UTF-8 XML escaping/writing.
+
+### Changed
+- **Icecast Telemetry & Proxy Target Resolution (`icecast_helpers.get_icecast_telemetry_target`)**: Automatically selects the best local HTTP loopback/wildcard socket (falling back cleanly to specific IP or TLS) when polling `/admin/stats.xml` or proxying Web Admin/Status.
+- **Reload vs Reboot Classification (`Service.pending_change_mode`)**: Added `http_headers`, `fileserve`, `root_alias`, `yp_directory_enabled`, and limits tuning to live-reloadable Icecast keys (`SIGHUP`), while keeping `listen_sockets` changes gated behind full restart.
+
+### Fixed
+- **Standby Non-Local VIP Bind Preservation (`network_inspector.resolve_bind_address`)**: When `net.ipv4.ip_nonlocal_bind = 1` is active on Linux, configured non-local IP literals (such as standby VRRP/Floating VIPs) are now preserved intact instead of falling back to `0.0.0.0`, preventing socket collisions on standby HA nodes.
+
 ## [3.0.0] - 2026-12-11
 
 Milestone release consolidating all platform features, reliability improvements, and database migrations (`v2.8.0` -> `v2.10.0`) developed since `v2.79.1`. Detailed minor and patch notes remain preserved below.

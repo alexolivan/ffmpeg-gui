@@ -91,10 +91,14 @@ export const IcecastServiceCard: React.FC<IcecastServiceCardProps> = ({
   const hasRrdOutlier = telemetryItem?.has_rrd_outlier ?? service.has_rrd_outlier ?? false;
 
   const iceCfg = service.config?.icecast_config || (service as any).icecast_config || {};
-  const httpPort = iceCfg.port || 7000;
-  const sslEnabled = iceCfg.ssl_enabled === true;
-  const sslPort = iceCfg.ssl_port || 7443;
-  const httpEnabled = iceCfg.http_enabled !== false;
+  const listenSockets: any[] = Array.isArray(iceCfg.listen_sockets) ? iceCfg.listen_sockets : [];
+  const hasMultiSockets = listenSockets.length > 0;
+  const httpSockets = listenSockets.filter((s) => !s?.ssl);
+  const sslSockets = listenSockets.filter((s) => Boolean(s?.ssl));
+  const httpPort = hasMultiSockets ? (httpSockets[0]?.port || iceCfg.port || 7000) : (iceCfg.port || 7000);
+  const sslEnabled = hasMultiSockets ? sslSockets.length > 0 : (iceCfg.ssl_enabled === true);
+  const sslPort = hasMultiSockets ? (sslSockets[0]?.port || iceCfg.ssl_port || 7443) : (iceCfg.ssl_port || 7443);
+  const httpEnabled = hasMultiSockets ? httpSockets.length > 0 : (iceCfg.http_enabled !== false);
 
   const configuredMounts: any[] = Array.isArray(iceCfg.mounts) ? iceCfg.mounts : [];
 
@@ -246,15 +250,56 @@ export const IcecastServiceCard: React.FC<IcecastServiceCardProps> = ({
         {/* Icecast Ports & Simplified Global Telemetry */}
         <div className="text-xs text-[var(--text-secondary)] font-mono flex items-center gap-2 flex-wrap">
           <span className="text-[10px] uppercase font-bold text-[var(--text-secondary)] tracking-wider">Listeners:</span>
-          {httpEnabled && (
-            <span className="px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 text-[10px]">
-              HTTP :{httpPort}
-            </span>
-          )}
-          {sslEnabled && (
-            <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px]">
-              HTTPS :{sslPort}
-            </span>
+          {hasMultiSockets ? (
+            <>
+              {Array.from(
+                httpSockets.reduce((acc: Map<number, string[]>, s: any) => {
+                  const p = Number(s.port);
+                  const arr = acc.get(p) || [];
+                  arr.push(`${s.bind_address || '0.0.0.0'}:${p}`);
+                  acc.set(p, arr);
+                  return acc;
+                }, new Map<number, string[]>())
+              ).map(([p, addrs]) => (
+                <span
+                  key={`http-${p}`}
+                  className="px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 text-[10px]"
+                  title={addrs.join(', ')}
+                >
+                  HTTP :{p}{addrs.length > 1 ? ` ×${addrs.length}` : ''}
+                </span>
+              ))}
+              {Array.from(
+                sslSockets.reduce((acc: Map<number, string[]>, s: any) => {
+                  const p = Number(s.port);
+                  const arr = acc.get(p) || [];
+                  arr.push(`${s.bind_address || '0.0.0.0'}:${p}`);
+                  acc.set(p, arr);
+                  return acc;
+                }, new Map<number, string[]>())
+              ).map(([p, addrs]) => (
+                <span
+                  key={`https-${p}`}
+                  className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px]"
+                  title={addrs.join(', ')}
+                >
+                  HTTPS :{p}{addrs.length > 1 ? ` ×${addrs.length}` : ''}
+                </span>
+              ))}
+            </>
+          ) : (
+            <>
+              {httpEnabled && (
+                <span className="px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 text-[10px]">
+                  HTTP :{httpPort}
+                </span>
+              )}
+              {sslEnabled && (
+                <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px]">
+                  HTTPS :{sslPort}
+                </span>
+              )}
+            </>
           )}
           {isRunning && (
             <span className="px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px] font-bold">

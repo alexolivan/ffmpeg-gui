@@ -215,12 +215,19 @@ class PeerManager:
             protocols["security"] = mtx.get("security", {})
         elif svc.service_type == "icecast_server":
             ice = cfg.get("icecast_config", {})
-            protocols["http_enabled"] = bool(ice.get("http_enabled", True))
-            protocols["port"] = ice.get("port", 8000)
-            protocols["ssl_port"] = ice.get("ssl_port", 8443)
-            protocols["ssl_enabled"] = bool(ice.get("ssl_enabled", False))
-            protocols["mounts"] = ice.get("mounts", [])
-            protocols["source_password"] = ice.get("source_password", "")
+            try:
+                from core.icecast_helpers import sync_legacy_icecast_port_fields
+            except ImportError:
+                from backend.core.icecast_helpers import sync_legacy_icecast_port_fields
+            ice_norm = sync_legacy_icecast_port_fields(dict(ice or {}))
+            protocols["http_enabled"] = bool(ice_norm.get("http_enabled", True))
+            protocols["port"] = ice_norm.get("port", 8000)
+            protocols["ssl_port"] = ice_norm.get("ssl_port", 8443)
+            protocols["ssl_enabled"] = bool(ice_norm.get("ssl_enabled", False))
+            if ice_norm.get("listen_sockets"):
+                protocols["listen_sockets"] = ice_norm["listen_sockets"]
+            protocols["mounts"] = ice_norm.get("mounts", [])
+            protocols["source_password"] = ice_norm.get("source_password", "")
             protocols["is_legacy"] = is_legacy
             if software_version:
                 protocols["software_version"] = software_version

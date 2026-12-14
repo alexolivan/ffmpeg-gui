@@ -92,10 +92,15 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
   const prevMountsSignatureRef = useRef<string>('');
 
   const iceCfg = currentProcess.config?.icecast_config || currentProcess.icecast_config || {};
-  const httpPort = iceCfg.port || 7000;
-  const sslPort = iceCfg.ssl_port || 7443;
-  const sslEnabled = iceCfg.ssl_enabled === true;
-  const httpEnabled = iceCfg.http_enabled !== false;
+  const listenSockets: any[] = Array.isArray(iceCfg.listen_sockets) ? iceCfg.listen_sockets : [];
+  const hasMultiSockets = listenSockets.length > 0;
+  const httpSockets = listenSockets.filter((s) => !s?.ssl);
+  const sslSockets = listenSockets.filter((s) => Boolean(s?.ssl));
+  const localHttpSock = httpSockets.find((s) => ['127.0.0.1', 'localhost', '0.0.0.0', '::'].includes(s?.bind_address || '0.0.0.0')) || httpSockets[0];
+  const httpPort = hasMultiSockets ? (localHttpSock?.port || iceCfg.port || 7000) : (iceCfg.port || 7000);
+  const sslPort = hasMultiSockets ? (sslSockets[0]?.port || iceCfg.ssl_port || 7443) : (iceCfg.ssl_port || 7443);
+  const sslEnabled = hasMultiSockets ? sslSockets.length > 0 : (iceCfg.ssl_enabled === true);
+  const httpEnabled = hasMultiSockets ? httpSockets.length > 0 : (iceCfg.http_enabled !== false);
 
   const configuredMounts: any[] = Array.isArray(iceCfg.mounts) ? iceCfg.mounts : [];
 

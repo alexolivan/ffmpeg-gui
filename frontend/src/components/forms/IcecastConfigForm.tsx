@@ -16,6 +16,18 @@ import {
   normalizeMountPath,
   shouldDefaultPeerRelayTls,
 } from '../../utils/icecastHelpers';
+import {
+  IcecastXmlImportModal,
+  type ParsedIcecastXmlResult,
+} from './icecast/IcecastXmlImportModal';
+import {
+  IcecastListenSocketsEditor,
+  type ListenSocketConfig,
+} from './icecast/IcecastListenSocketsEditor';
+import {
+  IcecastHttpHeadersEditor,
+  type IcecastHttpHeader,
+} from './icecast/IcecastHttpHeadersEditor';
 
 interface IcecastConfigFormProps {
   initialConfig?: any;
@@ -29,6 +41,9 @@ export interface MountpointConfig {
   max_listeners?: number;
   fallback_mount?: string;
   fallback_override?: boolean;
+  fallback_when_full?: boolean;
+  public?: number | null;
+  intro?: string;
   burst_size?: number;
   source_password?: string;
   relay_enabled?: boolean;
@@ -36,6 +51,8 @@ export interface MountpointConfig {
   relay_on_demand?: boolean;
   relay_username?: string;
   relay_password?: string;
+  relay_shoutcast_metadata?: boolean;
+  relay_retry_delay?: number;
   relay_mode?: 'manual' | 'peer';
   relay_peer_node_id?: number;
   relay_peer_service_id?: number;
@@ -62,10 +79,33 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
   const [bindAddress, setBindAddress] = useState<string>(iceCfg.bind_address || '0.0.0.0');
 
   // Ports & Protocol
+  const initialListenSockets: ListenSocketConfig[] = Array.isArray(iceCfg.listen_sockets)
+    ? iceCfg.listen_sockets
+    : [];
+  const [multiSocketMode, setMultiSocketMode] = useState<boolean>(initialListenSockets.length > 0);
+  const [listenSockets, setListenSockets] = useState<ListenSocketConfig[]>(initialListenSockets);
   const [httpEnabled, setHttpEnabled] = useState(iceCfg.http_enabled !== false);
   const [port, setPort] = useState(iceCfg.port || 7000);
   const [sslEnabled, setSslEnabled] = useState(iceCfg.ssl_enabled === true);
   const [sslPort, setSslPort] = useState(iceCfg.ssl_port || 7443);
+
+  // Advanced HTTP Headers, Web Root Alias, Directory, Advanced Limits
+  const [httpHeaders, setHttpHeaders] = useState<IcecastHttpHeader[]>(
+    Array.isArray(iceCfg.http_headers) ? iceCfg.http_headers : []
+  );
+  const [fileserve, setFileserve] = useState<boolean>(iceCfg.fileserve !== false);
+  const [ypDirectoryEnabled, setYpDirectoryEnabled] = useState<boolean>(
+    iceCfg.yp_directory_enabled === true
+  );
+  const [rootAlias, setRootAlias] = useState<string>(iceCfg.root_alias || '');
+  const [queueSize, setQueueSize] = useState<number | undefined>(iceCfg.queue_size);
+  const [clientTimeout, setClientTimeout] = useState<number | undefined>(iceCfg.client_timeout);
+  const [headerTimeout, setHeaderTimeout] = useState<number | undefined>(iceCfg.header_timeout);
+  const [sourceTimeout, setSourceTimeout] = useState<number | undefined>(iceCfg.source_timeout);
+
+  // XML Import Modal & Report
+  const [xmlImportOpen, setXmlImportOpen] = useState(false);
+  const [importReport, setImportReport] = useState<ParsedIcecastXmlResult | null>(null);
 
   // Authentication
   const [sourcePassword, setSourcePassword] = useState(iceCfg.source_password || 'hackme');
@@ -99,6 +139,9 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
     max_listeners: undefined,
     fallback_mount: '',
     fallback_override: true,
+    fallback_when_full: false,
+    public: null,
+    intro: '',
     burst_size: 65536,
     source_password: '',
     relay_enabled: false,
@@ -106,6 +149,8 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
     relay_on_demand: false,
     relay_username: '',
     relay_password: '',
+    relay_shoutcast_metadata: true,
+    relay_retry_delay: undefined,
     relay_mode: 'manual',
     relay_peer_node_id: undefined,
     relay_peer_service_id: undefined,
@@ -216,6 +261,9 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
       max_listeners: undefined,
       fallback_mount: '',
       fallback_override: true,
+      fallback_when_full: false,
+      public: null,
+      intro: '',
       burst_size: 65536,
       source_password: '',
       relay_enabled: false,
@@ -223,6 +271,8 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
       relay_on_demand: false,
       relay_username: '',
       relay_password: '',
+      relay_shoutcast_metadata: true,
+      relay_retry_delay: undefined,
       relay_mode: 'manual',
       relay_peer_node_id: undefined,
       relay_peer_service_id: undefined,
@@ -241,6 +291,11 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
       relay_on_demand: false,
       relay_username: '',
       relay_password: '',
+      relay_shoutcast_metadata: true,
+      relay_retry_delay: undefined,
+      fallback_when_full: false,
+      public: null,
+      intro: '',
       relay_mode: 'manual',
       relay_peer_node_id: undefined,
       relay_peer_service_id: undefined,
@@ -288,12 +343,17 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
       ...mountForm,
       mount_name: cleanName,
       fallback_mount: cleanFallback,
-      fallback_override: cleanFallback ? (mountForm.fallback_override !== false) : true,
+      fallback_override: mountForm.fallback_override !== false,
+      fallback_when_full: Boolean(mountForm.fallback_when_full),
+      public: mountForm.public !== undefined && mountForm.public !== null ? Number(mountForm.public) : null,
+      intro: (mountForm.intro || '').trim() || undefined,
       relay_enabled: relayEnabled,
       relay_url: relayEnabled ? (mountForm.relay_url || '').trim() : '',
       relay_on_demand: relayEnabled ? Boolean(mountForm.relay_on_demand) : false,
       relay_username: relayEnabled ? (mountForm.relay_username || '').trim() : '',
       relay_password: relayEnabled ? (mountForm.relay_password || '').trim() : '',
+      relay_shoutcast_metadata: relayEnabled ? (mountForm.relay_shoutcast_metadata !== false) : true,
+      relay_retry_delay: relayEnabled && mountForm.relay_retry_delay ? Number(mountForm.relay_retry_delay) : undefined,
       relay_mode: isPeerMode ? 'peer' : 'manual',
       relay_peer_node_id: isPeerMode ? mountForm.relay_peer_node_id : undefined,
       relay_peer_service_id: isPeerMode ? mountForm.relay_peer_service_id : undefined,
@@ -320,6 +380,82 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
     const deletedName = normalizeMountPath(mounts[index]?.mount_name);
     const remaining = mounts.filter((_, i) => i !== index);
     setMounts(deletedName ? cascadeMountRenameOrRemoval(remaining, deletedName) : remaining);
+  };
+
+  const handleApplyXmlImport = (res: ParsedIcecastXmlResult) => {
+    const ic = res.icecast_config || {};
+    if (!initialConfig && res.suggested_name && (name === 'Icecast Server' || !name.trim())) {
+      setName(res.suggested_name);
+    }
+    if (ic.bind_address) setBindAddress(ic.bind_address);
+    const nextSockets: ListenSocketConfig[] = Array.isArray(ic.listen_sockets) ? ic.listen_sockets : [];
+    if (nextSockets.length > 0) {
+      setMultiSocketMode(true);
+      setListenSockets(nextSockets);
+    } else {
+      setMultiSocketMode(false);
+      setListenSockets([]);
+    }
+    setHttpEnabled(ic.http_enabled !== false);
+    if (ic.port) setPort(ic.port);
+    setSslEnabled(Boolean(ic.ssl_enabled));
+    if (ic.ssl_port) setSslPort(ic.ssl_port);
+
+    if (ic.source_password !== undefined) setSourcePassword(ic.source_password);
+    if (ic.relay_password !== undefined) setRelayPassword(ic.relay_password);
+    if (ic.admin_user !== undefined) setAdminUser(ic.admin_user);
+    if (ic.admin_password !== undefined) setAdminPassword(ic.admin_password);
+
+    if (ic.hostname !== undefined) setHostname(ic.hostname);
+    if (ic.location !== undefined) setLocation(ic.location);
+    if (ic.admin_email !== undefined) setAdminEmail(ic.admin_email);
+    if (ic.clients_limit !== undefined) setClientsLimit(ic.clients_limit);
+    if (ic.sources_limit !== undefined) setSourcesLimit(ic.sources_limit);
+    if (ic.burst_size !== undefined) setBurstSize(ic.burst_size);
+    setQueueSize(ic.queue_size);
+    setClientTimeout(ic.client_timeout);
+    setHeaderTimeout(ic.header_timeout);
+    setSourceTimeout(ic.source_timeout);
+
+    setHttpHeaders(Array.isArray(ic.http_headers) ? ic.http_headers : []);
+    setFileserve(ic.fileserve !== false);
+    setYpDirectoryEnabled(ic.yp_directory_enabled === true);
+    setRootAlias(ic.root_alias || '');
+
+    if (Array.isArray(ic.mounts)) {
+      setMounts(ic.mounts);
+    }
+    setImportReport(res);
+  };
+
+  const handleToggleMultiSocket = (enabled: boolean) => {
+    setMultiSocketMode(enabled);
+    if (enabled && listenSockets.length === 0) {
+      const seed: ListenSocketConfig[] = [];
+      if (httpEnabled) {
+        seed.push({ bind_address: bindAddress || '0.0.0.0', port: Number(port) || 7000, ssl: false });
+      }
+      if (sslEnabled) {
+        seed.push({ bind_address: bindAddress || '0.0.0.0', port: Number(sslPort) || 7443, ssl: true });
+      }
+      if (seed.length === 0) {
+        seed.push({ bind_address: bindAddress || '0.0.0.0', port: Number(port) || 7000, ssl: false });
+      }
+      setListenSockets(seed);
+    } else if (!enabled && listenSockets.length > 0) {
+      const firstHttp = listenSockets.find((s) => !s.ssl);
+      const firstSsl = listenSockets.find((s) => s.ssl);
+      setHttpEnabled(Boolean(firstHttp));
+      if (firstHttp) {
+        setPort(firstHttp.port);
+        setBindAddress(firstHttp.bind_address);
+      }
+      setSslEnabled(Boolean(firstSsl));
+      if (firstSsl) {
+        setSslPort(firstSsl.port);
+      }
+      setListenSockets([]);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -363,6 +499,7 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
           http_enabled: httpEnabled,
           ssl_enabled: sslEnabled,
           ssl_port: Number(sslPort),
+          listen_sockets: multiSocketMode ? listenSockets : [],
           source_password: sourcePassword,
           admin_user: adminUser,
           admin_password: adminPassword,
@@ -373,6 +510,14 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
           clients_limit: Number(clientsLimit),
           sources_limit: Number(sourcesLimit),
           burst_size: Number(burstSize),
+          ...(queueSize !== undefined ? { queue_size: Number(queueSize) } : {}),
+          ...(clientTimeout !== undefined ? { client_timeout: Number(clientTimeout) } : {}),
+          ...(headerTimeout !== undefined ? { header_timeout: Number(headerTimeout) } : {}),
+          ...(sourceTimeout !== undefined ? { source_timeout: Number(sourceTimeout) } : {}),
+          http_headers: httpHeaders.filter((h) => h.name.trim() !== ''),
+          fileserve,
+          yp_directory_enabled: ypDirectoryEnabled,
+          ...(rootAlias.trim() ? { root_alias: rootAlias.trim() } : {}),
           mounts
         }
       }
@@ -391,13 +536,51 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
     <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs text-[var(--text-primary)]">
       {/* ── Scrollable Body with custom scrollbar ── */}
       <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-1.5 custom-scrollbar">
+        {/* ── XML Import Banner / Warnings ── */}
+        {importReport && (
+          <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-xl p-2.5 text-[11px] space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-cyan-400">
+                {t('services.icecast.xmlImportedBanner', 'Imported icecast.xml configuration')}:{' '}
+                {importReport.summary?.sockets || 0} {t('services.icecast.xmlSummarySockets', 'sockets')},{' '}
+                {importReport.summary?.mounts || 0} {t('services.icecast.mountsBadge', 'Mounts')},{' '}
+                {importReport.summary?.relays || 0} relays,{' '}
+                {importReport.summary?.headers || 0} headers
+              </span>
+              <button
+                type="button"
+                onClick={() => setImportReport(null)}
+                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            {Array.isArray(importReport.warnings) && importReport.warnings.length > 0 && (
+              <ul className="list-disc pl-4 text-amber-300 space-y-0.5 text-[10.5px]">
+                {importReport.warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         {/* ── Section 1: Identity & Engine ── */}
         <div className="bg-[var(--input-bg)]/35 p-3 rounded-xl border border-[var(--glass-border)] space-y-2.5">
-          <div className="flex items-center gap-2 border-b border-[var(--glass-border)] pb-1.5">
-            <span className="w-2 h-2 rounded-full bg-brand-lime" />
-            <h4 className="text-[11px] font-bold uppercase tracking-wider text-brand-lime">
-              1. {t('services.icecast.identityTitle', 'Identidad del Servidor Icecast')}
-            </h4>
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--glass-border)] pb-1.5">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-brand-lime" />
+              <h4 className="text-[11px] font-bold uppercase tracking-wider text-brand-lime">
+                1. {t('services.icecast.identityTitle', 'Identidad del Servidor Icecast')}
+              </h4>
+            </div>
+            <button
+              type="button"
+              onClick={() => setXmlImportOpen(true)}
+              className="px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 text-[10px] font-bold uppercase tracking-wider hover:bg-cyan-500/20 transition-colors cursor-pointer"
+            >
+              {t('services.icecast.importXmlBtn', 'Import icecast.xml')}
+            </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -451,7 +634,7 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
 
         {/* ── Section 2: Network Ports & TLS/SSL ── */}
         <div className="bg-[var(--input-bg)]/35 p-3 rounded-xl border border-[var(--glass-border)] space-y-2.5">
-          <div className="flex items-center justify-between border-b border-[var(--glass-border)] pb-1.5">
+          <div className="flex items-center justify-between border-b border-[var(--glass-border)] pb-1.5 flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-cyan-400" />
               <h4 className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
@@ -459,76 +642,111 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
               </h4>
             </div>
 
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <span className="text-[11px] text-[var(--text-secondary)] font-semibold uppercase">
-                {t('services.icecast.enableSsl', 'Habilitar TLS / SSL')}
-              </span>
-              <input
-                type="checkbox"
-                checked={sslEnabled}
-                onChange={(e) => setSslEnabled(e.target.checked)}
-                className="accent-brand-lime w-3.5 h-3.5 cursor-pointer"
-              />
-            </label>
-          </div>
+            <div className="flex items-center gap-3">
+              <div className="flex bg-[var(--bg-card)] p-0.5 rounded-lg border border-[var(--glass-border)] text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => handleToggleMultiSocket(false)}
+                  className={`px-2 py-0.5 rounded font-bold cursor-pointer transition-colors ${
+                    !multiSocketMode
+                      ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t('services.icecast.simpleSocketMode', 'Simple')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleMultiSocket(true)}
+                  className={`px-2 py-0.5 rounded font-bold cursor-pointer transition-colors ${
+                    multiSocketMode
+                      ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t('services.icecast.multiSocketMode', 'Multi-Socket')}
+                </button>
+              </div>
 
-          <div className="p-3 bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg">
-            <NetworkInterfaceSelector
-              value={bindAddress}
-              onChange={setBindAddress}
-              label={t('services.icecast.listenInterface', 'Server Network Listen Interface')}
-              API={API}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            <div className={`p-2.5 rounded-lg border ${httpEnabled ? 'border-[var(--glass-border)] bg-[var(--input-bg)]' : 'border-dashed border-[var(--glass-border)]/50 opacity-60'}`}>
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-bold uppercase text-[var(--text-primary)]">
-                  {t('services.icecast.httpPortLabel', 'Puerto HTTP (Plano / Legacy)')}
-                </span>
-                <label className="flex items-center gap-1 cursor-pointer text-[10px]">
+              {!multiSocketMode && (
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <span className="text-[11px] text-[var(--text-secondary)] font-semibold uppercase">
+                    {t('services.icecast.enableSsl', 'Habilitar TLS / SSL')}
+                  </span>
                   <input
                     type="checkbox"
-                    checked={httpEnabled}
-                    onChange={(e) => setHttpEnabled(e.target.checked)}
-                    className="accent-brand-lime w-3 h-3"
+                    checked={sslEnabled}
+                    onChange={(e) => setSslEnabled(e.target.checked)}
+                    className="accent-brand-lime w-3.5 h-3.5 cursor-pointer"
                   />
-                  <span className="text-[var(--text-secondary)]">{t('common.enabled', 'Activo')}</span>
                 </label>
-              </div>
-              <input
-                type="number"
-                disabled={!httpEnabled}
-                value={port}
-                onChange={(e) => setPort(Number(e.target.value))}
-                className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1 text-xs font-mono focus:outline-none focus:border-brand-lime"
-                placeholder="7000"
-              />
-            </div>
-
-            <div className={`p-2.5 rounded-lg border ${sslEnabled ? 'border-brand-lime/40 bg-brand-lime/5' : 'border-dashed border-[var(--glass-border)]/50 opacity-60'}`}>
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-bold uppercase text-[var(--text-primary)] flex items-center gap-1">
-                  <ShieldIcon size={12} className="text-brand-lime" />
-                  {t('services.icecast.sslPortLabel', 'Puerto HTTPS / TLS (Seguro)')}
-                </span>
-                <span className="text-[10px] text-brand-lime font-mono">
-                  {hasCertificates ? '✓ Cert Detectado' : 'Requiere SSL'}
-                </span>
-              </div>
-              <input
-                type="number"
-                disabled={!sslEnabled}
-                value={sslPort}
-                onChange={(e) => setSslPort(Number(e.target.value))}
-                className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1 text-xs font-mono focus:outline-none focus:border-brand-lime"
-                placeholder="7443"
-              />
+              )}
             </div>
           </div>
 
-          {sslEnabled && hasCertificates && (
+          {multiSocketMode ? (
+            <IcecastListenSocketsEditor sockets={listenSockets} onChange={setListenSockets} />
+          ) : (
+            <>
+              <div className="p-3 bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg">
+                <NetworkInterfaceSelector
+                  value={bindAddress}
+                  onChange={setBindAddress}
+                  label={t('services.icecast.listenInterface', 'Server Network Listen Interface')}
+                  API={API}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <div className={`p-2.5 rounded-lg border ${httpEnabled ? 'border-[var(--glass-border)] bg-[var(--input-bg)]' : 'border-dashed border-[var(--glass-border)]/50 opacity-60'}`}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-bold uppercase text-[var(--text-primary)]">
+                      {t('services.icecast.httpPortLabel', 'Puerto HTTP (Plano / Legacy)')}
+                    </span>
+                    <label className="flex items-center gap-1 cursor-pointer text-[10px]">
+                      <input
+                        type="checkbox"
+                        checked={httpEnabled}
+                        onChange={(e) => setHttpEnabled(e.target.checked)}
+                        className="accent-brand-lime w-3 h-3"
+                      />
+                      <span className="text-[var(--text-secondary)]">{t('common.enabled', 'Activo')}</span>
+                    </label>
+                  </div>
+                  <input
+                    type="number"
+                    disabled={!httpEnabled}
+                    value={port}
+                    onChange={(e) => setPort(Number(e.target.value))}
+                    className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1 text-xs font-mono focus:outline-none focus:border-brand-lime"
+                    placeholder="7000"
+                  />
+                </div>
+
+                <div className={`p-2.5 rounded-lg border ${sslEnabled ? 'border-brand-lime/40 bg-brand-lime/5' : 'border-dashed border-[var(--glass-border)]/50 opacity-60'}`}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-bold uppercase text-[var(--text-primary)] flex items-center gap-1">
+                      <ShieldIcon size={12} className="text-brand-lime" />
+                      {t('services.icecast.sslPortLabel', 'Puerto HTTPS / TLS (Seguro)')}
+                    </span>
+                    <span className="text-[10px] text-brand-lime font-mono">
+                      {hasCertificates ? '✓ Cert Detectado' : 'Requiere SSL'}
+                    </span>
+                  </div>
+                  <input
+                    type="number"
+                    disabled={!sslEnabled}
+                    value={sslPort}
+                    onChange={(e) => setSslPort(Number(e.target.value))}
+                    className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1 text-xs font-mono focus:outline-none focus:border-brand-lime"
+                    placeholder="7443"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {(multiSocketMode ? listenSockets.some((s) => s.ssl) : sslEnabled) && hasCertificates && (
             <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] p-2 rounded-lg flex items-center gap-2">
               <ShieldIcon size={14} className="text-emerald-400 shrink-0" />
               <span>
@@ -537,7 +755,7 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
             </div>
           )}
 
-          {sslEnabled && !hasCertificates && (
+          {(multiSocketMode ? listenSockets.some((s) => s.ssl) : sslEnabled) && !hasCertificates && (
             <div className="bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] p-2 rounded-lg flex items-center gap-2">
               <span>⚠️</span>
               <span>{t('services.icecast.noCertWarning', 'Aviso: No se detectó un certificado SSL en Ajustes → Certificados. El servidor generará un bundle una vez que configures tus certificados SSL en el panel.')}</span>
@@ -667,6 +885,14 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
                       <td className="py-1.5 px-2.5 font-mono font-bold text-brand-lime">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span>{m.mount_name}</span>
+                          {m.public === 0 && (
+                            <span
+                              className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-sans font-bold"
+                              title={t('services.icecast.mountPrivateTitle', 'Hidden from public YP directory (public=0)')}
+                            >
+                              {t('services.icecast.mountPrivateBadge', 'PRIVATE')}
+                            </span>
+                          )}
                           {m.relay_enabled && m.relay_url && (
                             <>
                               <span
@@ -823,6 +1049,17 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
               />
             </div>
           </div>
+
+          <IcecastHttpHeadersEditor
+            headers={httpHeaders}
+            onChangeHeaders={setHttpHeaders}
+            fileserve={fileserve}
+            onChangeFileserve={setFileserve}
+            ypDirectoryEnabled={ypDirectoryEnabled}
+            onChangeYpDirectoryEnabled={setYpDirectoryEnabled}
+            rootAlias={rootAlias}
+            onChangeRootAlias={setRootAlias}
+          />
         </div>
 
         {/* ── Section 6: Dedicated Log Storage Volume ── */}
@@ -1081,6 +1318,54 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
                 />
               </div>
             </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-[var(--text-secondary)] mb-1">
+                  {t('services.icecast.mountPublicLabel', 'Directory Visibility (<public>)')}
+                </label>
+                <select
+                  value={mountForm.public === null || mountForm.public === undefined ? '' : String(mountForm.public)}
+                  onChange={(e) =>
+                    setMountForm({
+                      ...mountForm,
+                      public: e.target.value === '' ? null : Number(e.target.value),
+                    })
+                  }
+                  className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1 text-xs text-[var(--text-primary)] focus:outline-none focus:border-brand-lime"
+                >
+                  <option value="">{t('services.icecast.mountPublicDefault', 'Default (Omitted)')}</option>
+                  <option value="0">{t('services.icecast.mountPublicPrivate', 'Private (0)')}</option>
+                  <option value="1">{t('services.icecast.mountPublicPublic', 'Public (1)')}</option>
+                  <option value="-1">{t('services.icecast.mountPublicUnlisted', 'Force Unlisted (-1)')}</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-[var(--text-secondary)] mb-1">
+                  {t('services.icecast.mountIntroLabel', 'Intro File (<intro>)')}
+                </label>
+                <input
+                  type="text"
+                  value={mountForm.intro || ''}
+                  onChange={(e) => setMountForm({ ...mountForm, intro: e.target.value })}
+                  className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1 text-xs font-mono focus:outline-none focus:border-brand-lime"
+                  placeholder="/intro.mp3"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(mountForm.fallback_when_full)}
+                onChange={(e) => setMountForm({ ...mountForm, fallback_when_full: e.target.checked })}
+                className="accent-brand-lime w-3.5 h-3.5"
+              />
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                {t('services.icecast.fallbackWhenFull', 'Route to fallback when max listeners reached (<fallback-when-full>)')}
+              </span>
+            </label>
 
             {(() => {
               const fallbackCandidates = getAvailableFallbackMounts(mounts, editingMountIndex, mountForm.mount_name);
@@ -1436,6 +1721,41 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
                         {t('services.icecast.relayOnDemand', 'Relay bajo demanda (conectar solo cuando haya oyentes activos)')}
                       </span>
                     </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center pt-0.5">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={mountForm.relay_shoutcast_metadata !== false}
+                          onChange={(e) =>
+                            setMountForm({ ...mountForm, relay_shoutcast_metadata: e.target.checked })
+                          }
+                          className="accent-cyan-400 w-3.5 h-3.5"
+                        />
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          {t('services.icecast.relayShoutcastMeta', 'Shoutcast metadata (<relay-shoutcast-metadata>)')}
+                        </span>
+                      </label>
+
+                      <div className="flex items-center gap-2">
+                        <label className="text-[10px] font-semibold uppercase text-[var(--text-secondary)] shrink-0">
+                          {t('services.icecast.relayRetryDelay', 'Retry Delay (s)')}:
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={mountForm.relay_retry_delay ?? ''}
+                          onChange={(e) =>
+                            setMountForm({
+                              ...mountForm,
+                              relay_retry_delay: e.target.value ? Number(e.target.value) : undefined,
+                            })
+                          }
+                          placeholder="30"
+                          className="w-20 bg-[var(--input-bg)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-cyan-400"
+                        />
+                      </div>
+                    </div>
                     <p className="text-[10px] text-[var(--text-secondary)] leading-snug">
                       {t('services.icecast.relayDisabledHint', 'Alimentado por relay remoto — no estará disponible como destino para procesos FFmpeg locales (sigue disponible como origen).')}
                     </p>
@@ -1464,6 +1784,13 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
           </div>
         </div>
       )}
+
+      <IcecastXmlImportModal
+        open={xmlImportOpen}
+        onClose={() => setXmlImportOpen(false)}
+        onImported={handleApplyXmlImport}
+        API={API}
+      />
     </form>
   );
 };

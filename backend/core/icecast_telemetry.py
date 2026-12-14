@@ -46,7 +46,8 @@ def fetch_icecast_telemetry(
     admin_password: str = "hackme",
     has_status_json: bool = True,
     is_legacy: bool = False,
-    use_ssl: bool = False
+    use_ssl: bool = False,
+    host: str = "127.0.0.1",
 ) -> Optional[Dict[str, Any]]:
     """
     Fetches real-time Icecast telemetry.
@@ -59,10 +60,13 @@ def fetch_icecast_telemetry(
     ssl_ctx = ssl._create_unverified_context() if use_ssl else None
     proto = "https" if use_ssl else "http"
 
+    target_host = (host or "127.0.0.1").strip() or "127.0.0.1"
+    url_host = f"[{target_host}]" if ":" in target_host and not target_host.startswith("[") else target_host
+
     # 1. Attempt /status-json.xsl only if explicitly enabled, not legacy, and not marked missing
     if has_status_json and not is_legacy and port not in _MISSING_STATUS_JSON_PORTS:
         try:
-            url = f"{proto}://127.0.0.1:{port}/status-json.xsl"
+            url = f"{proto}://{url_host}:{port}/status-json.xsl"
             req = urllib.request.Request(url, headers={"User-Agent": "ffmpeg-gui"})
             with urllib.request.urlopen(req, timeout=1.5, context=ssl_ctx) as resp:
                 if resp.status == 200:
@@ -82,7 +86,7 @@ def fetch_icecast_telemetry(
 
     # 2. Universal fallback: /admin/stats.xml (supported natively by Icecast 2.0 through 2.5+)
     try:
-        url = f"{proto}://127.0.0.1:{port}/admin/stats.xml"
+        url = f"{proto}://{url_host}:{port}/admin/stats.xml"
         req = urllib.request.Request(url, headers={"User-Agent": "ffmpeg-gui"})
         if admin_user and admin_password:
             auth_str = f"{admin_user}:{admin_password}"
@@ -112,7 +116,7 @@ def fetch_icecast_telemetry(
 
                     s_data = {
                         "mount": mount,
-                        "listenurl": s_elem.findtext("listenurl") or f"http://127.0.0.1:{port}{mount}",
+                        "listenurl": s_elem.findtext("listenurl") or f"{proto}://{url_host}:{port}{mount}",
                         "listeners": _get_int("listeners", 0),
                         "listener_peak": _get_int("listener_peak", 0),
                         "bitrate": _get_int("bitrate", 0),

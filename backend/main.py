@@ -6625,18 +6625,23 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
     output_cfg = dict(proc_in.output_config) if proc_in.output_config is not None else None
     codec_cfg = dict(proc_in.codec_config) if proc_in.codec_config is not None else None
 
+    proc_cfg = dict(proc_in.config) if proc_in.config is not None else {}
+    if svc_type == "icecast_server" and isinstance(proc_cfg.get("icecast_config"), dict):
+        from core.icecast_helpers import sync_legacy_icecast_port_fields
+        ice_copy = dict(proc_cfg["icecast_config"])
+        sync_legacy_icecast_port_fields(ice_copy)
+        proc_cfg["icecast_config"] = ice_copy
+
     from utils.port_validator import validate_service_port_conflicts
     validate_service_port_conflicts(
         db=db,
         service_id=None,
         service_name=proc_in.name,
         service_type=svc_type,
-        config=proc_in.config,
+        config=proc_cfg,
         input_config=input_cfg,
         output_config=output_cfg
     )
-
-    proc_cfg = dict(proc_in.config) if proc_in.config is not None else {}
     if proc_in.signal_watchdog is not None:
         proc_cfg["signal_watchdog"] = proc_in.signal_watchdog
     if proc_in.fallback_input is not None:
@@ -6726,6 +6731,32 @@ def get_mediamtx_next_available_ports(exclude_service_id: Optional[int] = Query(
 def get_icecast_next_available_ports_endpoint(db: Session = Depends(get_db)):
     from utils.port_validator import get_next_available_icecast_ports
     return get_next_available_icecast_ports(db)
+
+
+class IcecastXmlParseRequest(BaseModel):
+    xml_content: str
+
+
+@app.post("/api/icecast/parse-xml")
+@app.post("/icecast/parse-xml")
+def parse_icecast_xml_endpoint(payload: IcecastXmlParseRequest, request: Request):
+    ctx = AuthzContext.from_request(request)
+    if not (
+        ctx.is_owner
+        or ctx.can_create_service("icecast_server")
+        or ctx.has_domain("processes", "manage")
+    ):
+        raise HTTPException(status_code=403, detail="Insufficient permissions to parse Icecast XML configurations")
+
+    raw_xml = payload.xml_content or ""
+    if len(raw_xml.encode("utf-8", errors="ignore")) > 512 * 1024:
+        raise HTTPException(status_code=400, detail="XML payload exceeds 512 KB maximum size limit")
+
+    from core.icecast_xml_importer import parse_icecast_xml
+    try:
+        return parse_icecast_xml(raw_xml)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 @app.get("/api/services/desktop/next-available-ports")
 @app.get("/services/desktop/next-available-ports")
@@ -6944,6 +6975,18 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     if proc_in.log_storage_id is not None: db_proc.log_storage_id = proc_in.log_storage_id
     if proc_in.is_shared_with_peers is not None: db_proc.is_shared_with_peers = bool(proc_in.is_shared_with_peers)
     if proc_in.allow_peer_lease is not None: db_proc.allow_peer_lease = bool(proc_in.allow_peer_lease)
+
+    if db_proc.service_type == "icecast_server" and isinstance((db_proc.config or {}).get("icecast_config"), dict):
+        from core.icecast_helpers import sync_legacy_icecast_port_fields
+        cfg_copy = dict(db_proc.config)
+        ice_copy = dict(cfg_copy["icecast_config"])
+        sync_legacy_icecast_port_fields(ice_copy)
+        cfg_copy["icecast_config"] = ice_copy
+        db_proc.config = cfg_copy
+        try:
+            flag_modified(db_proc, "config")
+        except Exception:
+            pass
 
     from utils.port_validator import validate_service_port_conflicts
     validate_service_port_conflicts(
@@ -7478,10 +7521,8 @@ def get_icecast_process_status(process_id: int, db: Session = Depends(get_db)):
     
     cfg = db_proc.config or {}
     ice_cfg = cfg.get("icecast_config") or {}
-    http_enabled = ice_cfg.get("http_enabled", True)
-    ssl_enabled = ice_cfg.get("ssl_enabled", False)
-    use_ssl = (not http_enabled) and ssl_enabled
-    port = ice_cfg.get("ssl_port", 7443) if use_ssl else ice_cfg.get("port", 7000)
+    from core.icecast_helpers import get_icecast_telemetry_target
+    t_host, port, use_ssl = get_icecast_telemetry_target(ice_cfg)
     admin_user = ice_cfg.get("admin_user", "admin")
     admin_password = ice_cfg.get("admin_password", "hackme")
     v_tag = getattr(db_proc, 'software_version', None) or (cfg.get('software_version') if isinstance(cfg, dict) else None)
@@ -7500,7 +7541,7 @@ def get_icecast_process_status(process_id: int, db: Session = Depends(get_db)):
     
     try:
         from core.icecast_telemetry import fetch_icecast_telemetry
-        telemetry = fetch_icecast_telemetry(port, admin_user, admin_password, has_status_json=has_status_json, is_legacy=is_legacy, use_ssl=use_ssl)
+        telemetry = fetch_icecast_telemetry(port, admin_user, admin_password, has_status_json=has_status_json, is_legacy=is_legacy, use_ssl=use_ssl, host=t_host)
         if telemetry:
             return telemetry
     except Exception:
@@ -7536,15 +7577,14 @@ async def proxy_icecast_service(
 
     cfg = db_proc.config or {}
     ice_cfg = cfg.get("icecast_config") or {}
-    http_enabled = ice_cfg.get("http_enabled", True)
-    ssl_enabled = ice_cfg.get("ssl_enabled", False)
-    use_ssl = (not http_enabled) and ssl_enabled
-    port = int(ice_cfg.get("ssl_port", 7443) if use_ssl else ice_cfg.get("port", 7000))
+    from core.icecast_helpers import get_icecast_telemetry_target
+    t_host, port, use_ssl = get_icecast_telemetry_target(ice_cfg)
     scheme = "https" if use_ssl else "http"
+    url_host = f"[{t_host}]" if ":" in t_host and not t_host.startswith("[") else t_host
 
     subpath_clean = subpath.lstrip("/")
     query = request.url.query
-    target_url = f"{scheme}://127.0.0.1:{port}/{subpath_clean}" + (f"?{query}" if query else "")
+    target_url = f"{scheme}://{url_host}:{port}/{subpath_clean}" + (f"?{query}" if query else "")
 
     fwd_headers: Dict[str, str] = {}
     for h_name in ("accept", "range", "icy-metadata", "user-agent", "content-type"):

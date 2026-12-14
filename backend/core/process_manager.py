@@ -1925,6 +1925,14 @@ class ProcessManager:
         if parsed.query:
             remote_mount = f"{remote_mount}?{parsed.query}"
         on_demand = 1 if mount_dict.get("relay_on_demand", False) else 0
+        shoutcast_meta = 1 if mount_dict.get("relay_shoutcast_metadata", True) else 0
+        raw_retry = mount_dict.get("relay_retry_delay")
+        retry_delay = None
+        if raw_retry is not None and raw_retry != "":
+            try:
+                retry_delay = int(raw_retry)
+            except (TypeError, ValueError):
+                retry_delay = None
         esc = saxutils.escape
 
         # Resolve upstream credentials: explicit form fields take precedence over URL user:pass@;
@@ -1946,9 +1954,14 @@ class ProcessManager:
                 '    <relay>',
                 f'        <local-mount>{esc(mount_name)}</local-mount>',
                 f'        <on-demand>{on_demand}</on-demand>',
+                f'        <relay-shoutcast-metadata>{shoutcast_meta}</relay-shoutcast-metadata>',
+            ]
+            if retry_delay is not None:
+                u_lines.append(f'        <retry-delay>{retry_delay}</retry-delay>')
+            u_lines.extend([
                 '        <upstream type="normal">',
                 f'            <uri>{esc(clean_uri)}</uri>',
-            ]
+            ])
             if eff_user:
                 u_lines.append(f'            <username>{esc(eff_user)}</username>')
             if eff_pass:
@@ -1966,8 +1979,10 @@ class ProcessManager:
             f'        <mount>{esc(remote_mount)}</mount>',
             f'        <local-mount>{esc(mount_name)}</local-mount>',
             f'        <on-demand>{on_demand}</on-demand>',
-            '        <relay-shoutcast-metadata>1</relay-shoutcast-metadata>',
+            f'        <relay-shoutcast-metadata>{shoutcast_meta}</relay-shoutcast-metadata>',
         ]
+        if retry_delay is not None:
+            r_lines.append(f'        <retry-delay>{retry_delay}</retry-delay>')
         if eff_user:
             r_lines.append(f'        <username>{esc(eff_user)}</username>')
         if eff_pass:
@@ -2351,26 +2366,24 @@ class ProcessManager:
                 if major > 2 or (major == 2 and minor >= 5):
                     is_v25_or_newer = True
 
-        # SSL Configuration and Certificate Bundling
+        # SSL Configuration, Certificate Bundling & Multi-Socket Generation
+        try:
+            from core.icecast_helpers import get_effective_icecast_sockets
+        except ImportError:
+            from backend.core.icecast_helpers import get_effective_icecast_sockets
+        try:
+            from core.network_inspector import resolve_bind_address
+        except ImportError:
+            from backend.core.network_inspector import resolve_bind_address
+
+        effective_sockets = get_effective_icecast_sockets(ice_cfg, include_default_http=True)
+        needs_ssl = bool(ssl_enabled) or any(bool(s.get("ssl")) for s in effective_sockets)
+
         ssl_cert_xml = ""
-        ssl_socket_xml = ""
         security_xml = ""
         bundle_path = None
-        # Resolve bind address with fail-safe fallback
-        ice_bind_host = (ice_cfg.get("bind_address") or "").strip()
-        bind_address_xml = ""
-        if ice_bind_host and ice_bind_host not in ("0.0.0.0", "::"):
-            try:
-                from core.network_inspector import resolve_bind_address
-            except ImportError:
-                from backend.core.network_inspector import resolve_bind_address
-            effective_bind, fell_back, reason = resolve_bind_address(ice_bind_host, fallback_host="0.0.0.0")
-            if fell_back:
-                self.logger.warning(f"[Icecast] Fail-safe fallback: {reason}")
-            elif effective_bind not in ("0.0.0.0", "::"):
-                bind_address_xml = f"\n        <bind-address>{effective_bind}</bind-address>"
 
-        if ssl_enabled:
+        if needs_ssl:
             server_key = ice_cfg.get("server_key")
             server_cert = ice_cfg.get("server_cert")
             if not server_key or not server_cert:
@@ -2387,43 +2400,95 @@ class ProcessManager:
             if server_key and server_cert and os.path.exists(server_key) and os.path.exists(server_cert):
                 bundle_path = f"{ephem_file}.ssl.pem"
                 try:
-                    with open(server_cert, "r") as f_c:
+                    with open(server_cert, "r", encoding="utf-8") as f_c:
                         cert_txt = f_c.read().strip()
-                    with open(server_key, "r") as f_k:
+                    with open(server_key, "r", encoding="utf-8") as f_k:
                         key_txt = f_k.read().strip()
                     self._write_file_atomic(bundle_path, f"{cert_txt}\n\n{key_txt}\n", mode=0o600)
 
                     if not is_v25_or_newer:
-                        ssl_cert_xml = f"<ssl-certificate>{bundle_path}</ssl-certificate>"
-
-                    ssl_socket_xml = f"""
-    <listen-socket>
-        <port>{ssl_port}</port>
-        <ssl>1</ssl>{bind_address_xml}
-    </listen-socket>"""
+                        ssl_cert_xml = f"<ssl-certificate>{saxutils.escape(bundle_path)}</ssl-certificate>"
                 except Exception as b_err:
                     self.logger.error(f"[Icecast] Failed to generate concatenated SSL bundle: {b_err}")
+                    bundle_path = None
+
+        # Root alias inside <paths>
+        root_alias = str(ice_cfg.get("root_alias") or "").strip()
+        if root_alias:
+            alias_xml = f'\n        <alias source="/" dest={saxutils.quoteattr(root_alias)}/>'
+            ssl_cert_xml = f"{alias_xml}{f'{chr(10)}        {ssl_cert_xml}' if ssl_cert_xml else ''}"
 
         # In Icecast 2.5+, <tls-context> and <prng-seed> belong inside <security> block
         if is_v25_or_newer:
             tls_part = ""
-            if ssl_enabled and bundle_path:
+            if needs_ssl and bundle_path:
                 tls_part = f"""
         <tls-context>
-            <tls-certificate>{bundle_path}</tls-certificate>
+            <tls-certificate>{saxutils.escape(bundle_path)}</tls-certificate>
         </tls-context>"""
             security_xml = f"""
     <security>
         <prng-seed type="device" size="32">/dev/urandom</prng-seed>{tls_part}
     </security>"""
 
-        # HTTP Listen socket
-        http_socket_xml = ""
-        if http_enabled or not ssl_socket_xml:
-            http_socket_xml = f"""
+        listen_socket_blocks = []
+        for sock in effective_sockets:
+            sock_is_ssl = bool(sock.get("ssl", False))
+            if sock_is_ssl and not bundle_path:
+                self.logger.warning(
+                    f"[Icecast] Skipping SSL listen-socket {sock.get('bind_address')}:{sock.get('port')} because SSL bundle is not ready."
+                )
+                continue
+            raw_bind = (sock.get("bind_address") or "").strip()
+            bind_xml = ""
+            if raw_bind and raw_bind not in ("0.0.0.0", "::"):
+                effective_bind, fell_back, reason = resolve_bind_address(raw_bind, fallback_host="0.0.0.0")
+                if fell_back:
+                    self.logger.warning(f"[Icecast] Fail-safe fallback: {reason}")
+                elif effective_bind not in ("0.0.0.0", "::"):
+                    bind_xml = f"\n        <bind-address>{saxutils.escape(effective_bind)}</bind-address>"
+            ssl_line = "\n        <ssl>1</ssl>" if sock_is_ssl else ""
+            listen_socket_blocks.append(f"""
+    <listen-socket>{bind_xml}
+        <port>{int(sock['port'])}</port>{ssl_line}
+    </listen-socket>""")
+
+        if not listen_socket_blocks:
+            listen_socket_blocks.append(f"""
     <listen-socket>
-        <port>{port}</port>{bind_address_xml}
-    </listen-socket>"""
+        <port>{port}</port>
+    </listen-socket>""")
+
+        sockets_block = "".join(listen_socket_blocks)
+
+        # Global HTTP Headers
+        http_headers_block = ""
+        raw_headers = ice_cfg.get("http_headers")
+        if isinstance(raw_headers, list):
+            header_lines = []
+            for hdr in raw_headers:
+                if not isinstance(hdr, dict):
+                    continue
+                h_name = str(hdr.get("name") or "").strip()
+                h_val = hdr.get("value")
+                if h_name and h_val is not None:
+                    header_lines.append(
+                        f"        <header name={saxutils.quoteattr(h_name)} value={saxutils.quoteattr(str(h_val))} />"
+                    )
+            if header_lines:
+                http_headers_block = "\n    <http-headers>\n" + "\n".join(header_lines) + "\n    </http-headers>"
+
+        fileserve_block = ""
+        if ice_cfg.get("fileserve") is not None:
+            fileserve_block = f"\n    <fileserve>{1 if ice_cfg.get('fileserve') else 0}</fileserve>"
+
+        directory_block = ""
+        if ice_cfg.get("yp_directory_enabled") is True:
+            directory_block = """
+    <directory>
+        <yp-url-timeout>15</yp-url-timeout>
+        <yp-url>http://dir.xiph.org/cgi-bin/yp-cgi</yp-url>
+    </directory>"""
 
         # Mountpoints & Remote Relays
         mounts_list = ice_cfg.get("mounts", [])
@@ -2443,16 +2508,26 @@ class ProcessManager:
                 if fallback and not fallback.startswith("/"):
                     fallback = "/" + fallback
                 fallback_ovr = m.get("fallback_override", True)
+                fallback_when_full = m.get("fallback_when_full")
+                m_public = m.get("public")
+                m_intro = str(m.get("intro") or "").strip()
                 m_burst = m.get("burst_size")
                 m_pass = m.get("source_password", "").strip()
 
-                m_lines = [f'    <mount type="normal">', f'        <mount-name>{saxutils.escape(m_name)}</mount-name>']
-                if m_max:
+                m_lines = ['    <mount type="normal">', f'        <mount-name>{saxutils.escape(m_name)}</mount-name>']
+                if m_max is not None and m_max != "":
                     m_lines.append(f'        <max-listeners>{int(m_max)}</max-listeners>')
                 if fallback:
                     m_lines.append(f'        <fallback-mount>{saxutils.escape(fallback)}</fallback-mount>')
+                if fallback or ("fallback_override" in m and m.get("fallback_override") is not None):
                     m_lines.append(f'        <fallback-override>{1 if fallback_ovr else 0}</fallback-override>')
-                if m_burst:
+                if fallback_when_full is not None:
+                    m_lines.append(f'        <fallback-when-full>{1 if fallback_when_full else 0}</fallback-when-full>')
+                if m_public is not None and m_public != "":
+                    m_lines.append(f'        <public>{int(m_public)}</public>')
+                if m_intro:
+                    m_lines.append(f'        <intro>{saxutils.escape(m_intro)}</intro>')
+                if m_burst is not None and m_burst != "":
                     m_lines.append(f'        <burst-size>{int(m_burst)}</burst-size>')
                 if m_pass:
                     m_lines.append(f'        <password>{saxutils.escape(m_pass)}</password>')
@@ -2466,6 +2541,11 @@ class ProcessManager:
 
         mounts_block = "\n".join(mounts_xml_parts)
         relays_block = "\n".join(relays_xml_parts)
+
+        queue_size = int(ice_cfg.get("queue_size") or 524288)
+        client_timeout = int(ice_cfg.get("client_timeout") or 30)
+        header_timeout = int(ice_cfg.get("header_timeout") or 15)
+        source_timeout = int(ice_cfg.get("source_timeout") or 10)
 
         # Resolve logsize from config (KiB)
         logsize_kb = 10240
@@ -2482,37 +2562,39 @@ class ProcessManager:
             except Exception:
                 pass
 
+        esc = saxutils.escape
         xml_content = f"""<icecast>
-    <location>{location}</location>
-    <admin>{admin_email}</admin>
-    <hostname>{hostname}</hostname>
+    <location>{esc(str(location))}</location>
+    <admin>{esc(str(admin_email))}</admin>
+    <hostname>{esc(str(hostname))}</hostname>
 {security_xml}
     <limits>
         <clients>{clients_limit}</clients>
         <sources>{sources_limit}</sources>
-        <queue-size>524288</queue-size>
-        <client-timeout>30</client-timeout>
-        <header-timeout>15</header-timeout>
-        <source-timeout>10</source-timeout>
+        <queue-size>{queue_size}</queue-size>
+        <client-timeout>{client_timeout}</client-timeout>
+        <header-timeout>{header_timeout}</header-timeout>
+        <source-timeout>{source_timeout}</source-timeout>
         <burst-size>{burst_size}</burst-size>
     </limits>
 
     <authentication>
-        <source-password>{source_password}</source-password>
-        <relay-password>{relay_password}</relay-password>
-        <admin-user>{admin_user}</admin-user>
-        <admin-password>{admin_password}</admin-password>
+        <source-password>{esc(str(source_password))}</source-password>
+        <relay-password>{esc(str(relay_password))}</relay-password>
+        <admin-user>{esc(str(admin_user))}</admin-user>
+        <admin-password>{esc(str(admin_password))}</admin-password>
     </authentication>
-{http_socket_xml}
-{ssl_socket_xml}
+{sockets_block}
+{http_headers_block}
 {mounts_block}
 {relays_block}
+{fileserve_block}
+{directory_block}
 
     <paths>
-        <logdir>{log_dir}</logdir>
-        <webroot>{webroot}</webroot>
-        <adminroot>{adminroot}</adminroot>
-        {ssl_cert_xml}
+        <logdir>{esc(log_dir)}</logdir>
+        <webroot>{esc(webroot)}</webroot>
+        <adminroot>{esc(adminroot)}</adminroot>{ssl_cert_xml}
     </paths>
 
     <logging>
@@ -5129,10 +5211,11 @@ class ProcessManager:
                             is_icecast = (getattr(media_proc, 'service_type', '') == 'icecast_server')
                             if is_icecast:
                                 ice_cfg = media_proc.config.get('icecast_config', {}) if media_proc.config else {}
-                                http_enabled = ice_cfg.get("http_enabled", True)
-                                ssl_enabled = ice_cfg.get("ssl_enabled", False)
-                                use_ssl = (not http_enabled) and ssl_enabled
-                                h_port = ice_cfg.get("ssl_port", 7443) if use_ssl else ice_cfg.get("port", 7000)
+                                try:
+                                    from core.icecast_helpers import get_icecast_telemetry_target
+                                except ImportError:
+                                    from backend.core.icecast_helpers import get_icecast_telemetry_target
+                                h_host, h_port, use_ssl = get_icecast_telemetry_target(ice_cfg)
                                 admin_user = ice_cfg.get('admin_user', 'admin')
                                 admin_password = ice_cfg.get('admin_password', 'hackme')
                                 v_tag = getattr(media_proc, 'software_version', None) or (media_proc.config.get('software_version') if media_proc.config else None)
@@ -5150,7 +5233,7 @@ class ProcessManager:
                                 has_status_json = not is_legacy
                                 try:
                                     from core.icecast_telemetry import fetch_icecast_telemetry
-                                    data = fetch_icecast_telemetry(h_port, admin_user, admin_password, has_status_json=has_status_json, is_legacy=is_legacy, use_ssl=use_ssl)
+                                    data = fetch_icecast_telemetry(h_port, admin_user, admin_password, has_status_json=has_status_json, is_legacy=is_legacy, use_ssl=use_ssl, host=h_host)
                                     if data:
                                         icestats = data.get("icestats", {})
                                         sources = icestats.get("source", [])

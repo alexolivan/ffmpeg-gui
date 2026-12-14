@@ -105,22 +105,33 @@ def extract_ports_from_service(
 
     elif s_type == "icecast_server":
         ice = cfg.get("icecast_config", cfg)
-        if ice.get("http_enabled", True) and ice.get("port"):
-            try: ports.append((int(ice["port"]), "Icecast HTTP", service_name, service_id, "tcp"))
-            except (ValueError, TypeError): pass
-        elif ice.get("port") and ice.get("http_enabled") is not False:
-            try: ports.append((int(ice["port"]), "Icecast HTTP", service_name, service_id, "tcp"))
-            except (ValueError, TypeError): pass
+        try:
+            from core.icecast_helpers import get_effective_icecast_sockets, normalize_listen_sockets
+        except ImportError:
+            from backend.core.icecast_helpers import get_effective_icecast_sockets, normalize_listen_sockets
 
-        if ice.get("ssl_enabled", False):
-            if ice.get("ssl_port"):
+        explicit_socks = normalize_listen_sockets(ice.get("listen_sockets"))
+        if explicit_socks:
+            for s in explicit_socks:
+                label = f"Icecast {'HTTPS/TLS' if s['ssl'] else 'HTTP'} ({s['bind_address']})"
+                ports.append((s["port"], label, service_name, service_id, "tcp"))
+        else:
+            if ice.get("http_enabled", True) and ice.get("port"):
+                try: ports.append((int(ice["port"]), "Icecast HTTP", service_name, service_id, "tcp"))
+                except (ValueError, TypeError): pass
+            elif ice.get("port") and ice.get("http_enabled") is not False:
+                try: ports.append((int(ice["port"]), "Icecast HTTP", service_name, service_id, "tcp"))
+                except (ValueError, TypeError): pass
+
+            if ice.get("ssl_enabled", False):
+                if ice.get("ssl_port"):
+                    try: ports.append((int(ice["ssl_port"]), "Icecast HTTPS/TLS", service_name, service_id, "tcp"))
+                    except (ValueError, TypeError): pass
+                else:
+                    ports.append((7443, "Icecast HTTPS/TLS (Default)", service_name, service_id, "tcp"))
+            elif ice.get("ssl_port") and ice.get("ssl_enabled") is not False:
                 try: ports.append((int(ice["ssl_port"]), "Icecast HTTPS/TLS", service_name, service_id, "tcp"))
                 except (ValueError, TypeError): pass
-            else:
-                ports.append((7443, "Icecast HTTPS/TLS (Default)", service_name, service_id, "tcp"))
-        elif ice.get("ssl_port") and ice.get("ssl_enabled") is not False:
-            try: ports.append((int(ice["ssl_port"]), "Icecast HTTPS/TLS", service_name, service_id, "tcp"))
-            except (ValueError, TypeError): pass
 
     elif s_type == "ffmpeg_stream":
         # Check inputs that ACTUALLY bind a local listening port:
@@ -294,6 +305,28 @@ def validate_service_port_conflicts(
                     seen_multicast_streams[stream_key] = s_label
                 except (ValueError, TypeError):
                     pass
+    elif service_type == "icecast_server":
+        try:
+            from core.icecast_helpers import get_effective_icecast_sockets, icecast_sockets_collide
+        except ImportError:
+            from backend.core.icecast_helpers import get_effective_icecast_sockets, icecast_sockets_collide
+
+        ice = (config or {}).get("icecast_config", config or {})
+        eff_socks = get_effective_icecast_sockets(ice, include_default_http=False)
+        for i in range(len(eff_socks)):
+            for j in range(i + 1, len(eff_socks)):
+                if icecast_sockets_collide(eff_socks[i], eff_socks[j]):
+                    sa, sb = eff_socks[i], eff_socks[j]
+                    la = "Icecast HTTPS/TLS" if sa["ssl"] else "Icecast HTTP"
+                    lb = "Icecast HTTPS/TLS" if sb["ssl"] else "Icecast HTTP"
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Port conflict within Icecast configuration: "
+                            f"{sa['bind_address']}:{sa['port']} ({la}) collides with "
+                            f"{sb['bind_address']}:{sb['port']} ({lb})."
+                        )
+                    )
     else:
         seen_in_payload = {}
         for port, label, _, _, proto in target_ports:
@@ -310,6 +343,29 @@ def validate_service_port_conflicts(
     
     for other in other_services:
         other_type = getattr(other, "service_type", "ffmpeg_stream")
+        if service_type == "icecast_server" and other_type == "icecast_server":
+            try:
+                from core.icecast_helpers import get_effective_icecast_sockets, icecast_sockets_collide
+            except ImportError:
+                from backend.core.icecast_helpers import get_effective_icecast_sockets, icecast_sockets_collide
+            target_ice = (config or {}).get("icecast_config", config or {})
+            other_ice = (other.config or {}).get("icecast_config", other.config or {})
+            t_socks = get_effective_icecast_sockets(target_ice, include_default_http=False)
+            o_socks = get_effective_icecast_sockets(other_ice, include_default_http=False)
+            for ts in t_socks:
+                for os_sock in o_socks:
+                    if icecast_sockets_collide(ts, os_sock):
+                        tlabel = f"Icecast {'HTTPS/TLS' if ts['ssl'] else 'HTTP'} ({ts['bind_address']})"
+                        olabel = f"Icecast {'HTTPS/TLS' if os_sock['ssl'] else 'HTTP'} ({os_sock['bind_address']})"
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                f"Port collision: Port {ts['port']}/TCP ({tlabel}) is already in use by "
+                                f"service '{other.name}' (ID: {other.id}, {olabel} [TCP])."
+                            )
+                        )
+            continue
+
         other_ports = extract_ports_from_service(
             service_id=other.id,
             service_name=other.name,
@@ -555,49 +611,58 @@ def validate_icecast_ports(
     db: Session
 ) -> None:
     """
-    Validates that proposed Icecast ports do not collide with active services.
+    Validates that proposed Icecast ports do not collide internally or with active services,
+    respecting distinct bind_address pairs in multi-socket listen_sockets configurations.
     Raises HTTPException(status_code=400) on collision.
     """
-    proposed_specs = []
-    http_enabled = icecast_config.get("http_enabled", True)
-    http_port = icecast_config.get("port")
-    if http_enabled and http_port:
-        try:
-            p = int(http_port)
-            proposed_specs.append((p, "Icecast HTTP", "tcp"))
-        except (ValueError, TypeError):
-            pass
+    try:
+        from core.icecast_helpers import get_effective_icecast_sockets, icecast_sockets_collide
+    except ImportError:
+        from backend.core.icecast_helpers import get_effective_icecast_sockets, icecast_sockets_collide
 
-    ssl_enabled = icecast_config.get("ssl_enabled", False)
-    ssl_port = icecast_config.get("ssl_port")
-    if ssl_enabled:
-        p = int(ssl_port) if ssl_port else 7443
-        proposed_specs.append((p, "Icecast HTTPS/TLS", "tcp"))
+    proposed_socks = get_effective_icecast_sockets(icecast_config, include_default_http=False)
+    for i in range(len(proposed_socks)):
+        for j in range(i + 1, len(proposed_socks)):
+            if icecast_sockets_collide(proposed_socks[i], proposed_socks[j]):
+                sa, sb = proposed_socks[i], proposed_socks[j]
+                la = "Icecast HTTPS/TLS" if sa["ssl"] else "Icecast HTTP"
+                lb = "Icecast HTTPS/TLS" if sb["ssl"] else "Icecast HTTP"
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Port conflict within Icecast configuration: Port {sa['port']}/TCP "
+                        f"({sa['bind_address']} '{la}' vs {sb['bind_address']} '{lb}')."
+                    )
+                )
 
-    # Check internal duplicate between HTTP and HTTPS
-    seen = {}
-    for p, label, proto in proposed_specs:
-        if (p, proto) in seen:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Port conflict within Icecast configuration: Port {p}/{proto.upper()} is defined for both '{seen[(p, proto)]}' and '{label}'."
-            )
-        seen[(p, proto)] = label
-
-    # Check against database
     services = db.query(Service).all()
     for svc in services:
         if service_id and svc.id == service_id:
             continue
+        other_type = getattr(svc, "service_type", "ffmpeg_stream")
+        if other_type == "icecast_server":
+            other_ice = (svc.config or {}).get("icecast_config", svc.config or {})
+            for ps in proposed_socks:
+                for os_sock in get_effective_icecast_sockets(other_ice, include_default_http=False):
+                    if icecast_sockets_collide(ps, os_sock):
+                        plabel = f"Icecast {'HTTPS/TLS' if ps['ssl'] else 'HTTP'} ({ps['bind_address']})"
+                        olabel = f"Icecast {'HTTPS/TLS' if os_sock['ssl'] else 'HTTP'} ({os_sock['bind_address']})"
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Port collision on {ps['port']}/TCP ({plabel}): already in use by service '{svc.name}' ({olabel})."
+                        )
+            continue
+
         existing_ports = extract_ports_from_service(
             svc.id, svc.name, svc.service_type, svc.config, svc.input_config, svc.output_config
         )
         for ep, elabel, esvc_name, _, eproto in existing_ports:
-            for pp, plabel, pproto in proposed_specs:
-                if pp == ep and pproto == eproto:
+            for ps in proposed_socks:
+                plabel = "Icecast HTTPS/TLS" if ps["ssl"] else "Icecast HTTP"
+                if ps["port"] == ep and eproto in ("tcp", "any"):
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Port collision on {pp}/{pproto.upper()} ({plabel}): already in use by service '{esvc_name}' ({elabel})."
+                        detail=f"Port collision on {ps['port']}/TCP ({plabel}): already in use by service '{esvc_name}' ({elabel})."
                     )
 
 
