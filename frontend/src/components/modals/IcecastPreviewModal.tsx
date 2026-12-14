@@ -104,22 +104,27 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
 
   const configuredMounts: any[] = Array.isArray(iceCfg.mounts) ? iceCfg.mounts : [];
 
-  // Host & admin authentication resolver
+  // Host & internal reverse proxy URL resolver
   const isCloudHub = Boolean(
     isCloudHubSession || (typeof window !== 'undefined' && window.location.pathname.includes('/proxy/'))
   );
   const host = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : '127.0.0.1';
-  const externalHost = isCloudHub ? (settings?.primary_ip || host) : host;
-  const adminUser = iceCfg.admin_user || 'admin';
-  const adminPass = iceCfg.admin_password || '';
-  const adminAuthPrefix = adminPass ? `${encodeURIComponent(adminUser)}:${encodeURIComponent(adminPass)}@` : '';
+  const isNonRoutableLocal = (addr?: string) =>
+    !addr || ['127.0.0.1', 'localhost', '::1', '0.0.0.0', '::'].includes(addr.trim());
+  const socketBindCandidate = hasMultiSockets
+    ? (sslEnabled
+        ? sslSockets.find((s) => !isNonRoutableLocal(s?.bind_address))?.bind_address
+        : undefined) ||
+      httpSockets.find((s) => !isNonRoutableLocal(s?.bind_address))?.bind_address ||
+      listenSockets.find((s) => !isNonRoutableLocal(s?.bind_address))?.bind_address
+    : undefined;
+  const hostnameCandidate = !isNonRoutableLocal(iceCfg.hostname) ? String(iceCfg.hostname).trim() : undefined;
+  const externalHost = hasMultiSockets
+    ? (hostnameCandidate || socketBindCandidate || (isCloudHub ? (settings?.primary_ip || host) : host))
+    : (isCloudHub ? (settings?.primary_ip || host) : host);
   const icecastProxyBase = `${API}/api/processes/${currentProcess.id}/icecast-proxy`;
-  const webConsoleUrl = isCloudHub
-    ? `${icecastProxyBase}/admin/`
-    : (sslEnabled ? `https://${adminAuthPrefix}${host}:${sslPort}/admin/` : `http://${adminAuthPrefix}${host}:${httpPort}/admin/`);
-  const webStatusUrl = isCloudHub
-    ? `${icecastProxyBase}/status.xsl`
-    : (sslEnabled ? `https://${host}:${sslPort}/status.xsl` : `http://${host}:${httpPort}/status.xsl`);
+  const webConsoleUrl = `${icecastProxyBase}/admin/stats.xsl`;
+  const webStatusUrl = `${icecastProxyBase}/status.xsl`;
 
   // Scale iframe to match 1280x720 virtual desktop in aspect-video box
   useEffect(() => {
@@ -757,9 +762,7 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
                       const mountPath = m.mount_name || '';
                       const normalizedMount = mountPath.startsWith('/') ? mountPath : `/${mountPath}`;
                       const externalStreamUrl = `${sslEnabled ? 'https' : 'http'}://${externalHost}:${sslEnabled ? sslPort : httpPort}${normalizedMount}`;
-                      const playerStreamUrl = isCloudHub
-                        ? `${icecastProxyBase}${normalizedMount}`
-                        : externalStreamUrl;
+                      const playerStreamUrl = `${icecastProxyBase}${normalizedMount}`;
                       const isSourceLive = m.isActive;
                       const activePublisher = getActiveMountPublisher(mountPath);
 

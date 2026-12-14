@@ -7583,7 +7583,17 @@ async def proxy_icecast_service(
     url_host = f"[{t_host}]" if ":" in t_host and not t_host.startswith("[") else t_host
 
     subpath_clean = subpath.lstrip("/")
-    query = request.url.query
+    raw_query = request.url.query
+    if raw_query:
+        from urllib.parse import parse_qsl, urlencode
+        filtered_pairs = [
+            (k, v)
+            for k, v in parse_qsl(raw_query, keep_blank_values=True)
+            if k != "_preview_t"
+        ]
+        query = urlencode(filtered_pairs, safe="/")
+    else:
+        query = ""
     target_url = f"{scheme}://{url_host}:{port}/{subpath_clean}" + (f"?{query}" if query else "")
 
     fwd_headers: Dict[str, str] = {}

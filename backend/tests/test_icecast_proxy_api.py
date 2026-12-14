@@ -145,5 +145,50 @@ class TestIcecastProxyAPI(unittest.TestCase):
         self.assertEqual(body, b"mp3-frame-1-mp3-frame-2")
 
 
+    def test_icecast_proxy_strips_preview_t_query_param_and_preserves_others(self):
+        captured_urls = []
+
+        class FakeUpstreamResp:
+            def __init__(self):
+                self.status_code = 200
+                self.headers = {"content-type": "text/html; charset=utf-8"}
+
+            async def aread(self):
+                return b"<html><body>OK</body></html>"
+
+            async def aclose(self):
+                pass
+
+        class FakeAsyncClient:
+            def __init__(self, **kwargs):
+                pass
+
+            def build_request(self, method, url, headers=None, content=None):
+                captured_urls.append(url)
+                return MagicMock()
+
+            async def send(self, req, stream=True):
+                return FakeUpstreamResp()
+
+            async def aclose(self):
+                pass
+
+        with patch("httpx.AsyncClient", FakeAsyncClient):
+            res1 = self.client.get(f"/api/processes/{self.icecast_proc.id}/icecast-proxy/status.xsl?_preview_t=12345")
+            res2 = self.client.get(
+                f"/api/processes/{self.icecast_proc.id}/icecast-proxy/admin/listclients.xsl?mount=/live.mp3&_preview_t=123"
+            )
+
+        self.assertEqual(res1.status_code, 200)
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(
+            captured_urls,
+            [
+                "http://127.0.0.1:7010/status.xsl",
+                "http://127.0.0.1:7010/admin/listclients.xsl?mount=/live.mp3",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

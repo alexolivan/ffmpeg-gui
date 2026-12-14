@@ -214,8 +214,11 @@ class TestIcecastXmlImporterAndParity(unittest.TestCase):
 
                 mounts = root.findall("mount")
                 self.assertEqual(mounts[0].findtext("public"), "0")
-                self.assertEqual(mounts[0].findtext("fallback-when-full"), "0")
+                self.assertIsNone(mounts[0].find("fallback-override"))
+                self.assertIsNone(mounts[0].find("fallback-when-full"))
                 self.assertEqual(mounts[1].findtext("fallback-mount"), "/station_a_transport.mp3")
+                self.assertEqual(mounts[1].findtext("fallback-override"), "1")
+                self.assertEqual(mounts[1].findtext("fallback-when-full"), "0")
 
                 relays = root.findall("relay")
                 self.assertEqual(len(relays), 1)
@@ -298,6 +301,107 @@ class TestIcecastXmlImporterAndParity(unittest.TestCase):
 
         bad_resp = client.post("/api/icecast/parse-xml", json={"xml_content": "<bad"})
         self.assertEqual(bad_resp.status_code, 400)
+
+
+    def test_icecast_v25_fallback_override_and_missing_root_alias_remap(self):
+        v25_xml = """<icecast>
+    <authentication>
+        <source-password>src</source-password>
+        <admin-user>admin</admin-user>
+        <admin-password>adm</admin-password>
+    </authentication>
+    <listen-socket>
+        <bind-address>127.0.0.1</bind-address>
+        <port>7000</port>
+    </listen-socket>
+    <mount>
+        <mount-name>/no_fb.mp3</mount-name>
+        <fallback-override>all</fallback-override>
+        <fallback-when-full>0</fallback-when-full>
+    </mount>
+    <mount>
+        <mount-name>/with_fb_all.mp3</mount-name>
+        <fallback-mount>/no_fb.mp3</fallback-mount>
+        <fallback-override>all</fallback-override>
+    </mount>
+    <mount>
+        <mount-name>/with_fb_none.mp3</mount-name>
+        <fallback-mount>/no_fb.mp3</fallback-mount>
+        <fallback-override>none</fallback-override>
+    </mount>
+    <paths>
+        <alias source="/" dest="/index.html"/>
+    </paths>
+</icecast>"""
+        parsed = parse_icecast_xml(v25_xml)
+        cfg = parsed["icecast_config"]
+        self.assertTrue(cfg["mounts"][0]["fallback_override"])
+        self.assertTrue(cfg["mounts"][1]["fallback_override"])
+        self.assertFalse(cfg["mounts"][2]["fallback_override"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, "bin")
+            web_dir = os.path.join(tmp, "share", "icecast", "web")
+            admin_dir = os.path.join(tmp, "share", "icecast", "admin")
+            os.makedirs(bin_dir, exist_ok=True)
+            os.makedirs(web_dir, exist_ok=True)
+            os.makedirs(admin_dir, exist_ok=True)
+            fake_bin = os.path.join(bin_dir, "icecast")
+            with open(fake_bin, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n")
+            with open(os.path.join(web_dir, "status.xsl"), "w", encoding="utf-8") as f:
+                f.write("<xsl/>")
+
+            pm = ProcessManager(MagicMock())
+
+            # Icecast 2.5.0: /index.html missing -> remaps to /status.xsl; all/none emitted only when fallback_mount exists
+            svc_v25 = Service(
+                id=43,
+                name="Icecast 2.5",
+                service_type="icecast_server",
+                config={"software_version": "2.5.0", "icecast_config": cfg},
+            )
+            _, xml_v25 = pm._build_icecast_config_and_cmd(svc_v25, fake_bin, MagicMock())
+            try:
+                with open(xml_v25, "r", encoding="utf-8") as f:
+                    root_v25 = ET.fromstring(f.read())
+                alias = root_v25.find("paths").find("alias")
+                self.assertIsNotNone(alias)
+                self.assertEqual(alias.get("dest"), "/status.xsl")
+
+                mounts_v25 = root_v25.findall("mount")
+                self.assertIsNone(mounts_v25[0].find("fallback-override"))
+                self.assertIsNone(mounts_v25[0].find("fallback-when-full"))
+                self.assertEqual(mounts_v25[1].findtext("fallback-override"), "all")
+                self.assertEqual(mounts_v25[2].findtext("fallback-override"), "none")
+            finally:
+                if os.path.exists(xml_v25):
+                    os.remove(xml_v25)
+
+            # Icecast 2.4.4 with existing index.html: keeps /index.html and emits 1/0
+            with open(os.path.join(web_dir, "index.html"), "w", encoding="utf-8") as f:
+                f.write("<html></html>")
+            svc_v24 = Service(
+                id=44,
+                name="Icecast 2.4",
+                service_type="icecast_server",
+                config={"software_version": "2.4.4", "icecast_config": cfg},
+            )
+            _, xml_v24 = pm._build_icecast_config_and_cmd(svc_v24, fake_bin, MagicMock())
+            try:
+                with open(xml_v24, "r", encoding="utf-8") as f:
+                    root_v24 = ET.fromstring(f.read())
+                alias = root_v24.find("paths").find("alias")
+                self.assertIsNotNone(alias)
+                self.assertEqual(alias.get("dest"), "/index.html")
+
+                mounts_v24 = root_v24.findall("mount")
+                self.assertIsNone(mounts_v24[0].find("fallback-override"))
+                self.assertEqual(mounts_v24[1].findtext("fallback-override"), "1")
+                self.assertEqual(mounts_v24[2].findtext("fallback-override"), "0")
+            finally:
+                if os.path.exists(xml_v24):
+                    os.remove(xml_v24)
 
 
 if __name__ == "__main__":

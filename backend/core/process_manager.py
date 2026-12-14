@@ -2413,9 +2413,22 @@ class ProcessManager:
                     bundle_path = None
 
         # Root alias inside <paths>
-        root_alias = str(ice_cfg.get("root_alias") or "").strip()
-        if root_alias:
-            alias_xml = f'\n        <alias source="/" dest={saxutils.quoteattr(root_alias)}/>'
+        effective_root_alias = str(ice_cfg.get("root_alias") or "").strip()
+        if effective_root_alias and os.path.isdir(webroot):
+            clean_rel = effective_root_alias.lstrip("/").split("?", 1)[0]
+            if clean_rel and not os.path.exists(os.path.join(webroot, clean_rel)):
+                if os.path.exists(os.path.join(webroot, "status.xsl")):
+                    self.logger.info(
+                        f"[Icecast] Root alias '{effective_root_alias}' missing in webroot '{webroot}'; remapping to '/status.xsl'"
+                    )
+                    effective_root_alias = "/status.xsl"
+                else:
+                    self.logger.warning(
+                        f"[Icecast] Root alias '{effective_root_alias}' missing in webroot '{webroot}' and no 'status.xsl' found; omitting root alias"
+                    )
+                    effective_root_alias = ""
+        if effective_root_alias:
+            alias_xml = f'\n        <alias source="/" dest={saxutils.quoteattr(effective_root_alias)}/>'
             ssl_cert_xml = f"{alias_xml}{f'{chr(10)}        {ssl_cert_xml}' if ssl_cert_xml else ''}"
 
         # In Icecast 2.5+, <tls-context> and <prng-seed> belong inside <security> block
@@ -2519,10 +2532,13 @@ class ProcessManager:
                     m_lines.append(f'        <max-listeners>{int(m_max)}</max-listeners>')
                 if fallback:
                     m_lines.append(f'        <fallback-mount>{saxutils.escape(fallback)}</fallback-mount>')
-                if fallback or ("fallback_override" in m and m.get("fallback_override") is not None):
-                    m_lines.append(f'        <fallback-override>{1 if fallback_ovr else 0}</fallback-override>')
-                if fallback_when_full is not None:
-                    m_lines.append(f'        <fallback-when-full>{1 if fallback_when_full else 0}</fallback-when-full>')
+                    if is_v25_or_newer:
+                        fb_override_val = "all" if fallback_ovr else "none"
+                    else:
+                        fb_override_val = "1" if fallback_ovr else "0"
+                    m_lines.append(f'        <fallback-override>{fb_override_val}</fallback-override>')
+                    if fallback_when_full is not None:
+                        m_lines.append(f'        <fallback-when-full>{1 if fallback_when_full else 0}</fallback-when-full>')
                 if m_public is not None and m_public != "":
                     m_lines.append(f'        <public>{int(m_public)}</public>')
                 if m_intro:
