@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.5] - 2026-12-14
+
+### Fixed
+- **Phantom `/stream` Icecast2 Mountpoint Elimination (`icecast_telemetry.py`, `icecastHelpers.ts`, `IcecastPreviewModal`)**: Filtered out Icecast 2.5 dummy/empty source placeholders (such as `{"dummy": null}` when 0 streams are live) in `fetch_icecast_telemetry()` and replaced the fallback `'/stream'` mountpoint synthesis in `IcecastPreviewModal` with explicit `extractIcecastSourceMountName()` parsing so unconfigured phantom `/stream` mounts no longer appear.
+
 ## [3.1.4] - 2026-12-14
 
 ### Fixed

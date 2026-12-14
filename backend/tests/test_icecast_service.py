@@ -585,6 +585,35 @@ class TestIcecastService(unittest.TestCase):
             self.assertEqual(res["icestats"]["listeners"], 5)
             self.assertEqual(len(res["icestats"]["source"]), 2)
 
+    def test_fetch_icecast_telemetry_25_filters_dummy_placeholder_source(self):
+        from core.icecast_telemetry import fetch_icecast_telemetry, clear_status_json_cache
+        clear_status_json_cache()
+
+        dummy_only_json = b'{"icestats": {"source": {"dummy": null}}}'
+        mock_resp_1 = MagicMock()
+        mock_resp_1.status = 200
+        mock_resp_1.read.return_value = dummy_only_json
+        mock_resp_1.__enter__.return_value = mock_resp_1
+
+        with patch("urllib.request.urlopen", return_value=mock_resp_1):
+            res1 = fetch_icecast_telemetry(port=7000, has_status_json=True)
+            self.assertIsNotNone(res1)
+            self.assertEqual(res1["icestats"]["source"], [])
+            self.assertEqual(res1["icestats"]["listeners"], 0)
+
+        mixed_json = b'{"icestats": {"source": [{"dummy": null}, {"listenurl": "http://127.0.0.1:7000/live.mp3", "listeners": 2}]}}'
+        mock_resp_2 = MagicMock()
+        mock_resp_2.status = 200
+        mock_resp_2.read.return_value = mixed_json
+        mock_resp_2.__enter__.return_value = mock_resp_2
+
+        with patch("urllib.request.urlopen", return_value=mock_resp_2):
+            res2 = fetch_icecast_telemetry(port=7000, has_status_json=True)
+            self.assertIsNotNone(res2)
+            self.assertEqual(len(res2["icestats"]["source"]), 1)
+            self.assertEqual(res2["icestats"]["source"][0]["listenurl"], "http://127.0.0.1:7000/live.mp3")
+            self.assertEqual(res2["icestats"]["listeners"], 2)
+
     def test_icecast_stats_telemetry_listeners_summation_and_peak_preservation(self):
         # Verify ProcessManager telemetry logic with root listeners missing and peak preservation
         media_proc = Service(

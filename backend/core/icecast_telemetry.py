@@ -40,6 +40,22 @@ def mark_status_json_missing(port: int):
 def clear_status_json_cache():
     _MISSING_STATUS_JSON_PORTS.clear()
 
+def _filter_valid_sources(raw_sources: Any) -> list:
+    """Drop placeholder Icecast source objects (e.g. Icecast 2.5's {'dummy': null}) lacking mount/listenurl."""
+    if isinstance(raw_sources, dict):
+        items = [raw_sources]
+    elif isinstance(raw_sources, list):
+        items = raw_sources
+    else:
+        return []
+    return [
+        s
+        for s in items
+        if isinstance(s, dict)
+        and (str(s.get("listenurl") or "").strip() or str(s.get("mount") or s.get("@mount") or "").strip())
+    ]
+
+
 def fetch_icecast_telemetry(
     port: int,
     admin_user: str = "admin",
@@ -73,13 +89,14 @@ def fetch_icecast_telemetry(
                     raw_data = pyjson.loads(resp.read().decode("utf-8"))
                     if isinstance(raw_data, dict) and "icestats" in raw_data:
                         icestats = raw_data["icestats"]
-                        if "listeners" not in icestats:
-                            srcs = icestats.get("source", [])
-                            if isinstance(srcs, dict):
-                                srcs = [srcs]
-                            elif not isinstance(srcs, list):
-                                srcs = []
-                            icestats["listeners"] = sum(int(s.get("listeners", 0) or 0) for s in srcs if isinstance(s, dict))
+                        if isinstance(icestats, dict):
+                            valid_srcs = _filter_valid_sources(icestats.get("source"))
+                            if "source" in icestats:
+                                icestats["source"] = valid_srcs
+                            if "listeners" not in icestats:
+                                icestats["listeners"] = sum(
+                                    int(s.get("listeners", 0) or 0) for s in valid_srcs
+                                )
                     return raw_data
         except Exception:
             _MISSING_STATUS_JSON_PORTS.add(port)
@@ -105,7 +122,10 @@ def fetch_icecast_telemetry(
 
                 sources = []
                 for s_elem in root.findall("source"):
-                    mount = s_elem.get("mount") or ""
+                    mount = (s_elem.get("mount") or "").strip()
+                    listenurl = (s_elem.findtext("listenurl") or "").strip()
+                    if not mount and not listenurl:
+                        continue
 
                     def _get_int(tag, default=0):
                         val = s_elem.findtext(tag)
@@ -116,7 +136,7 @@ def fetch_icecast_telemetry(
 
                     s_data = {
                         "mount": mount,
-                        "listenurl": s_elem.findtext("listenurl") or f"{proto}://{url_host}:{port}{mount}",
+                        "listenurl": listenurl or f"{proto}://{url_host}:{port}{mount}",
                         "listeners": _get_int("listeners", 0),
                         "listener_peak": _get_int("listener_peak", 0),
                         "bitrate": _get_int("bitrate", 0),

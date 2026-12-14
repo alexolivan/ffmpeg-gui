@@ -16,6 +16,7 @@ import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { getReloadButtonState, getRestartButtonState } from '../../utils/serviceActionStyles';
+import { extractIcecastSourceMountName } from '../../utils/icecastHelpers';
 
 interface IcecastPreviewModalProps {
   selectedProcess: any;
@@ -248,10 +249,8 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
 
     // Merge active sources from Icecast
     rawSources.forEach((s: any) => {
-      let listenUrl = s.listenurl || s.mount || '';
-      let mName = listenUrl.includes(`:${httpPort}`) ? listenUrl.split(`:${httpPort}`)[1] : listenUrl;
-      if (mName && !mName.startsWith('/')) mName = '/' + mName;
-      if (!mName) mName = '/stream';
+      const mName = extractIcecastSourceMountName(s);
+      if (!mName) return;
 
       const existing = map.get(mName) || { mount_name: mName };
       map.set(mName, {

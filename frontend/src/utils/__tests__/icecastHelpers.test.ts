@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   cascadeMountRenameOrRemoval,
+  extractIcecastSourceMountName,
   getAvailableFallbackMounts,
   normalizeMountPath,
   shouldDefaultPeerRelayTls,
@@ -57,5 +58,13 @@ describe('icecastHelpers', () => {
       { mount_name: '/main.mp3', fallback_mount: undefined },
       { mount_name: '/aux.mp3', fallback_mount: '/other.mp3' },
     ]);
+  });
+
+  it('extracts mount name from Icecast telemetry source and drops dummy placeholders', () => {
+    expect(extractIcecastSourceMountName({ dummy: null })).toBeNull();
+    expect(extractIcecastSourceMountName({})).toBeNull();
+    expect(extractIcecastSourceMountName({ mount: '/live.mp3' })).toBe('/live.mp3');
+    expect(extractIcecastSourceMountName({ listenurl: 'https://ingest.example.com:7001/radio.aac' })).toBe('/radio.aac');
+    expect(extractIcecastSourceMountName({ listenurl: 'http://127.0.0.1:7000' })).toBeNull();
   });
 });
