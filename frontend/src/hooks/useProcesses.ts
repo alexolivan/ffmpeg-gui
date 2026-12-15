@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTelemetry } from '../context/TelemetryContext';
+import { isHaStandbyBlockedError } from '../utils/haHelpers';
 
 const API = '';
 
@@ -85,7 +86,20 @@ export function useProcesses() {
     setLogs([]);
     setActionPending(prev => ({ ...prev, [procId]: 'starting' }));
     try {
-      await fetch(`${API}/processes/${procId}/start`, { method: 'POST' });
+      const res = await fetch(`${API}/processes/${procId}/start`, { method: 'POST' });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (res.status === 409 && isHaStandbyBlockedError(body?.detail)) {
+          alert(
+            t(
+              'ha.errors.standbyBlocked',
+              'Cannot start this HA master_only service manually while this node is STANDBY. Use Arm/Disarm so it launches automatically on failover.'
+            )
+          );
+        } else if (body?.detail) {
+          alert(typeof body.detail === 'string' ? body.detail : body.detail?.message || `HTTP ${res.status}`);
+        }
+      }
     } catch (err) {
       console.error("Error starting process:", err);
     } finally {
@@ -213,6 +227,23 @@ export function useProcesses() {
     }
   };
 
+  const handleHaArmService = async (procId: number, armed: boolean) => {
+    try {
+      const res = await fetch(`${API}/api/processes/${procId}/ha-arm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ armed }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(typeof body?.detail === 'string' ? body.detail : body?.detail?.message || `HTTP ${res.status}`);
+      }
+    } catch (err: any) {
+      console.error('Error toggling HA arm state:', err);
+      alert(`${t('ha.errors.armFailed', 'Failed to update HA armed state')}: ${err?.message || err}`);
+    }
+  };
+
   const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -263,6 +294,7 @@ export function useProcesses() {
     handleCloneProcess,
     handleRestartService,
     handleReloadService,
+    handleHaArmService,
     reloadingIds,
     reloadedAckIds,
     handleImportFileChange,

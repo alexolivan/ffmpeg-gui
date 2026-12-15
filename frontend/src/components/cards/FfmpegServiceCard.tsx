@@ -23,6 +23,7 @@ import {
 import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { hasMinLevel, type CapabilityLevel } from '../../utils/permissions';
 import {
   getWatchdogCounterSummary,
@@ -82,6 +83,12 @@ export interface ServiceItem {
   is_pinned?: boolean;
   allow_auto_start_deps?: boolean;
   allow_auto_stop_deps?: boolean;
+  ha_enabled?: boolean;
+  ha_uuid?: string | null;
+  ha_trigger_key?: string | null;
+  ha_policy?: string | null;
+  ha_critical_for_health?: boolean;
+  ha_desired_running?: boolean;
 }
 
 interface UnifiedServiceCardProps {
@@ -92,6 +99,7 @@ interface UnifiedServiceCardProps {
   onStartService: (procId: number) => void;
   onStopService: (procId: number, name?: string) => void;
   onRestartService: (procId: number, name: string) => void;
+  onHaArmService?: (procId: number, armed: boolean) => Promise<void> | void;
   onEditProcess: (service: ServiceItem) => void;
   onCloneProcess?: (service: ServiceItem) => void;
   onDeleteProcess: (service: ServiceItem) => void;
@@ -167,6 +175,7 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
   onStartService,
   onStopService,
   onRestartService,
+  onHaArmService,
   onEditProcess,
   onCloneProcess,
   onDeleteProcess,
@@ -300,6 +309,7 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
           )}
 
           <ServiceNotificationMuteBadge service={service} />
+          <ServiceHaBadge service={service} />
 
           {(() => {
             const sw = service.signal_watchdog || service.config?.signal_watchdog || {};
@@ -629,6 +639,15 @@ export const FfmpegServiceCard: React.FC<UnifiedServiceCardProps> = ({
             )}
           </button>
         ))}
+
+        {!isRunning && (
+          <ServiceHaArmButton
+            service={service}
+            canOperate={canOperate}
+            API={API}
+            onHaArmService={onHaArmService}
+          />
+        )}
 
         {/* Delete Button */}
         {canAdmin && (

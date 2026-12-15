@@ -5,6 +5,7 @@ import { RefreshIcon, ClipboardIcon, CheckIcon } from '../Icons';
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaBadge } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 
 interface PipeWirePreviewModalProps {
@@ -473,6 +474,7 @@ export const PipeWirePreviewModal: React.FC<PipeWirePreviewModalProps> = ({
                   {t('services.pipewire.service_name', 'PipeWire Audio Hub')}
                 </span>
                 <PermissionLevelBadge level={svcLevel} />
+                <ServiceHaBadge service={currentProcess} />
                 {isRunning ? (
                   <span className="text-[9px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded font-bold flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />

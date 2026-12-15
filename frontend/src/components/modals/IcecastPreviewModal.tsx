@@ -14,6 +14,7 @@ import {
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { getReloadButtonState, getRestartButtonState } from '../../utils/serviceActionStyles';
 import { extractIcecastSourceMountName } from '../../utils/icecastHelpers';
@@ -32,6 +33,7 @@ interface IcecastPreviewModalProps {
   onStopService: (id: number, name?: string) => void;
   onRestartService: (id: number, name: string) => void;
   onReloadService?: (id: number, name?: string) => void;
+  onHaArmService?: (id: number, armed: boolean) => Promise<void> | void;
   API: string;
   settings?: any;
   isCloudHubSession?: boolean;
@@ -68,6 +70,7 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
   onStopService,
   onRestartService,
   onReloadService,
+  onHaArmService,
   API,
   settings,
   isCloudHubSession = false,
@@ -379,6 +382,7 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
                   </span>
                 )}
                 <PermissionLevelBadge level={svcLevel} />
+                <ServiceHaBadge service={currentProcess} />
               </div>
               <p className="text-[var(--text-secondary)] text-xs flex items-center gap-2 mt-0.5">
                 <span>{t('services.icecast.preview.title', 'Servidor de Audio Icecast2')}</span>
@@ -470,6 +474,15 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
                 <span className="hidden sm:inline">{t('common.start', 'Iniciar')}</span>
               </button>
             ))}
+
+            {!isRunning && (
+              <ServiceHaArmButton
+                service={currentProcess}
+                canOperate={canOperate}
+                API={API}
+                onHaArmService={onHaArmService}
+              />
+            )}
 
             {canManage && (
               <>

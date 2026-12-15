@@ -20,6 +20,7 @@ import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import type { ServiceItem } from './UnifiedServiceCard';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { hasMinLevel, type CapabilityLevel } from '../../utils/permissions';
 
 interface KioskServiceCardProps {
@@ -29,6 +30,7 @@ interface KioskServiceCardProps {
   onStartService: (procId: number) => void;
   onStopService: (procId: number, name?: string) => void;
   onRestartService: (procId: number, name: string) => void;
+  onHaArmService?: (procId: number, armed: boolean) => Promise<void> | void;
   onEditProcess: (service: ServiceItem) => void;
   onCloneProcess?: (service: ServiceItem) => void;
   onDeleteProcess: (service: ServiceItem) => void;
@@ -61,6 +63,7 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
   onStartService,
   onStopService,
   onRestartService,
+  onHaArmService,
   onEditProcess,
   onCloneProcess,
   onDeleteProcess,
@@ -171,6 +174,7 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
           )}
 
           <ServiceNotificationMuteBadge service={service} />
+          <ServiceHaBadge service={service} />
 
           {/* Watchdog */}
           {service.watchdog_enabled && (
@@ -343,6 +347,15 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
             )}
           </button>
         ))}
+
+        {!isRunning && (
+          <ServiceHaArmButton
+            service={service}
+            canOperate={canOperate}
+            API={API}
+            onHaArmService={onHaArmService}
+          />
+        )}
 
         {/* Delete Button */}
         {canAdmin && (

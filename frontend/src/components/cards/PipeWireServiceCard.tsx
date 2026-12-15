@@ -18,6 +18,7 @@ import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import type { ServiceItem } from './UnifiedServiceCard';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaBadge } from '../common/ServiceHaBadge';
 import { hasMinLevel, type CapabilityLevel } from '../../utils/permissions';
 
 interface PipeWireServiceCardProps {
@@ -27,6 +28,7 @@ interface PipeWireServiceCardProps {
   onStartService: (procId: number) => void;
   onStopService: (procId: number, name?: string) => void;
   onRestartService: (procId: number, name: string) => void;
+  onHaArmService?: (procId: number, armed: boolean) => Promise<void> | void;
   onEditProcess: (service: ServiceItem) => void;
   onCloneProcess?: (service: ServiceItem) => void;
   onDeleteProcess: (service: ServiceItem) => void;
@@ -59,6 +61,7 @@ export const PipeWireServiceCard: React.FC<PipeWireServiceCardProps> = ({
   onStartService,
   onStopService,
   onRestartService,
+  onHaArmService,
   onEditProcess,
   onCloneProcess,
   onDeleteProcess,
@@ -164,6 +167,7 @@ export const PipeWireServiceCard: React.FC<PipeWireServiceCardProps> = ({
           )}
 
           <ServiceNotificationMuteBadge service={service} />
+          <ServiceHaBadge service={service} />
 
           {/* Watchdog */}
           {service.watchdog_enabled && (
@@ -360,15 +364,18 @@ export const PipeWireServiceCard: React.FC<PipeWireServiceCardProps> = ({
         <ServiceLifecycleButtons
           serviceId={service.id}
           serviceName={service.name}
+          service={service}
           canOperate={canOperate}
           isRunning={isRunning}
           isRetrying={isRetrying}
           actionPending={actionPending}
           pendingChanges={service.pending_changes}
           pendingChangeMode={service.pending_change_mode}
+          API={API}
           onStartService={onStartService}
           onStopService={onStopService}
           onRestartService={onRestartService}
+          onHaArmService={onHaArmService}
         />
 
         {/* Delete Process Button */}

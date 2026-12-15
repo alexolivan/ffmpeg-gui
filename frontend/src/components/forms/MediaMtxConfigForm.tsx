@@ -10,6 +10,7 @@ import {
 import { NetworkInterfaceSelector } from '../common/NetworkInterfaceSelector';
 import { AliasField } from '../common/AliasField';
 import { SearchableSelect } from '../common/SearchableSelect';
+import { ServiceHaSection } from './ServiceHaSection';
 
 interface MediaMtxConfigFormProps {
   initialConfig?: any;
@@ -93,6 +94,16 @@ export const MediaMtxConfigForm: React.FC<MediaMtxConfigFormProps> = ({
   // Peer Federation & Sharing
   const [isSharedWithPeers, setIsSharedWithPeers] = useState<boolean>(Boolean(initialConfig?.is_shared_with_peers));
   const [allowPeerLease, setAllowPeerLease] = useState<boolean>(Boolean(initialConfig?.allow_peer_lease));
+
+  // High Availability (HA-1)
+  const [haEnabled, setHaEnabled] = useState<boolean>(Boolean(initialConfig?.ha_enabled));
+  const [haTriggerKey, setHaTriggerKey] = useState<string>(initialConfig?.ha_trigger_key || '');
+  const [haPolicy, setHaPolicy] = useState<'master_only' | 'always_on'>(
+    initialConfig?.ha_policy === 'always_on' ? 'always_on' : 'master_only'
+  );
+  const [haCriticalForHealth, setHaCriticalForHealth] = useState<boolean>(
+    Boolean(initialConfig?.ha_critical_for_health)
+  );
 
   const [publishAuthEnabled, setPublishAuthEnabled] = useState<boolean>(
     Boolean(initPubUser || initPubPass)
@@ -489,7 +500,11 @@ export const MediaMtxConfigForm: React.FC<MediaMtxConfigFormProps> = ({
       watchdog_enabled: watchdogEnabled,
       log_storage_id: logStorageId ? Number(logStorageId) : null,
       is_shared_with_peers: isSharedWithPeers,
-      allow_peer_lease: allowPeerLease,
+      allow_peer_lease: haEnabled ? false : allowPeerLease,
+      ha_enabled: haEnabled,
+      ha_trigger_key: haEnabled ? haTriggerKey || null : null,
+      ha_policy: haPolicy,
+      ha_critical_for_health: haEnabled ? haCriticalForHealth : false,
       config: {
         mediamtx_config: {
           bind_address: bindAddress,
@@ -1632,13 +1647,13 @@ export const MediaMtxConfigForm: React.FC<MediaMtxConfigFormProps> = ({
 
           <label
             className={`flex items-start gap-2.5 select-none transition-opacity ${
-              !isSharedWithPeers ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+              !isSharedWithPeers || haEnabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
             }`}
           >
             <input
               type="checkbox"
-              disabled={!isSharedWithPeers}
-              checked={isSharedWithPeers && allowPeerLease}
+              disabled={!isSharedWithPeers || haEnabled}
+              checked={!haEnabled && isSharedWithPeers && allowPeerLease}
               onChange={(e) => setAllowPeerLease(e.target.checked)}
               className="mt-0.5 rounded text-cyan-400 disabled:cursor-not-allowed"
             />
@@ -1653,6 +1668,24 @@ export const MediaMtxConfigForm: React.FC<MediaMtxConfigFormProps> = ({
           </label>
         </div>
       </div>
+
+      <ServiceHaSection
+        API={API}
+        haEnabled={haEnabled}
+        haTriggerKey={haTriggerKey}
+        haPolicy={haPolicy}
+        haCriticalForHealth={haCriticalForHealth}
+        autoStart={autoStart}
+        onChange={(u) => {
+          if (u.ha_enabled !== undefined) {
+            setHaEnabled(u.ha_enabled);
+            if (u.ha_enabled) setAllowPeerLease(false);
+          }
+          if (u.ha_trigger_key !== undefined) setHaTriggerKey(u.ha_trigger_key);
+          if (u.ha_policy !== undefined) setHaPolicy(u.ha_policy);
+          if (u.ha_critical_for_health !== undefined) setHaCriticalForHealth(u.ha_critical_for_health);
+        }}
+      />
 
       {/* Form Action Buttons */}
       <div className="flex items-center justify-end gap-3 pt-3 border-t border-[var(--glass-border)]">

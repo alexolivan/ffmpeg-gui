@@ -67,6 +67,7 @@ class ProcessManager:
         self.segment_watchers: Dict[int, Any] = {}
         self.mediamtx_stats_cache: Dict[int, Dict[str, Any]] = {}
         self.active_remote_leases: Dict[int, List[Tuple[int, int, Optional[str]]]] = {}
+        self.terminal_failures: set = set()
 
     def _extract_service_remote_leases(
         self,
@@ -304,6 +305,21 @@ class ProcessManager:
         return os.path.join(storage_dir, f"process_{process_id}.log")
 
     async def start_process(self, process_id: int, is_restart: bool = False, is_on_demand: bool = False):
+        self.terminal_failures.discard(process_id)
+        try:
+            from core.ha_manager import ha_manager, HaStandbyBlockedError
+        except ImportError:
+            from backend.core.ha_manager import ha_manager, HaStandbyBlockedError
+
+        if self.db_session_factory:
+            with self.db_session_factory() as ha_chk_session:
+                from database.models import Service
+                ha_svc = ha_chk_session.get(Service, process_id) if hasattr(ha_chk_session, "get") else ha_chk_session.query(Service).get(process_id)
+                if ha_svc:
+                    allowed, ha_reason = ha_manager.can_service_start(ha_svc)
+                    if not allowed:
+                        raise HaStandbyBlockedError(ha_reason or "Service blocked by HA STANDBY policy")
+
         cleanup_rogue_processes(process_id=process_id)
         
         from core.dependency_manager import dependency_manager
@@ -1230,7 +1246,8 @@ class ProcessManager:
                 "body": f"Service '{process_name}' (ID: {process_id}) failed to start after exhausting all {retries} automatic restart attempts. Service stopped."
             })
 
-    async def stop_process(self, process_id: int, graceful: bool = True, is_restart: bool = False, stop_origin: str = "system"):
+    async def stop_process(self, process_id: int, graceful: bool = True, is_restart: bool = False, stop_origin: str = "system", ha_demotion: bool = False):
+        self.terminal_failures.discard(process_id)
         self.stopping_processes.add(process_id)
         try:
             await self._release_failover_lease_if_active(process_id)
@@ -4598,9 +4615,14 @@ class ProcessManager:
                 except Exception:
                     pass
 
-                NotificationManager().notify_signal_alarm(
-                    process_id, media_proc.name, tripped, reaction_mode, backup_name
-                )
+                try:
+                    from core.ha_manager import ha_manager
+                except ImportError:
+                    from backend.core.ha_manager import ha_manager
+                if ha_manager.should_send_signal_email(media_proc):
+                    NotificationManager().notify_signal_alarm(
+                        process_id, media_proc.name, tripped, reaction_mode, backup_name
+                    )
                 self._log_watchdog_audit(
                     "SIGNAL_ALARM",
                     process_id,
@@ -4750,9 +4772,14 @@ class ProcessManager:
                         session.commit()
                     except Exception:
                         pass
-                    NotificationManager().notify_signal_recovery(
-                        process_id, media_proc.name, reaction_mode, backup_name
-                    )
+                    try:
+                        from core.ha_manager import ha_manager
+                    except ImportError:
+                        from backend.core.ha_manager import ha_manager
+                    if ha_manager.should_send_signal_email(media_proc):
+                        NotificationManager().notify_signal_recovery(
+                            process_id, media_proc.name, reaction_mode, backup_name
+                        )
                     self._log_watchdog_audit(
                         "SIGNAL_RECOVERY",
                         process_id,
@@ -5670,6 +5697,7 @@ class ProcessManager:
                             )
                             session.add(cb_log)
                             media_proc.status = 'error'
+                            self.terminal_failures.add(process_id)
                             media_proc.restart_count = 0
                             self.restart_counts.pop(process_id, None)
                             from core.resource_lock_manager import resource_lock_manager
@@ -5694,6 +5722,8 @@ class ProcessManager:
                                 )
                             elif not watchdog_enabled or watchdog_retries == 0:
                                 # No watchdog: notify single crash immediately
+                                if exit_code != 0:
+                                    self.terminal_failures.add(process_id)
                                 self.notify_service_crash(process_id, media_proc.name, exit_code=exit_code, is_initial_crash=True)
                                 self._log_watchdog_audit(
                                     "SERVICE_CRASH",
@@ -5784,6 +5814,7 @@ class ProcessManager:
                                 if exh_leases:
                                     await self._release_remote_lease_targets(session, process_id, exh_leases)
                                 # Notify finite retry exhaustion (1 single email when max retries reached!)
+                                self.terminal_failures.add(process_id)
                                 self.notify_service_exhausted(process_id, media_proc.name, retries=retries)
                                 self._log_watchdog_audit(
                                     "WATCHDOG_EXHAUSTED",
@@ -6008,15 +6039,31 @@ class ProcessManager:
         else:
             return []
 
+        try:
+            from core.icecast_helpers import get_effective_icecast_sockets
+            from core.ha_manager import ha_manager
+        except ImportError:
+            from backend.core.icecast_helpers import get_effective_icecast_sockets
+            from backend.core.ha_manager import ha_manager
+
         reloaded = []
         for svc in running_services:
+            allowed_ha, _ = ha_manager.can_service_start(svc)
+            if not allowed_ha:
+                continue
+
             cfg = svc.config or {}
             mediamtx_cfg = cfg.get("mediamtx_config", {})
             icecast_cfg = cfg.get("icecast_config", {})
 
+            icecast_has_ssl = (
+                icecast_cfg.get("ssl_enabled") is True
+                or any(bool(s.get("ssl")) for s in get_effective_icecast_sockets(icecast_cfg, include_default_http=False))
+            )
+
             is_ssl = (
                 mediamtx_cfg.get("ssl_enabled") is True or
-                icecast_cfg.get("ssl_enabled") is True or
+                icecast_has_ssl or
                 cfg.get("ssl_enabled") is True
             )
 

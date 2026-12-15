@@ -473,7 +473,7 @@ class AuthzContext:
 # =========================================================================
 
 _SERVICE_ACTION_OPERATE_RE = re.compile(
-    r"^/(?:api/)?(?:processes|services)/(\d+)/(?:start|stop|restart|reload|watchdog-reset|switch-input|notification-mute|kiosk/clear-cache|pipewire/matrix/reconcile)$"
+    r"^/(?:api/)?(?:processes|services)/(\d+)/(?:start|stop|restart|reload|watchdog-reset|switch-input|notification-mute|kiosk/clear-cache|pipewire/matrix/reconcile|ha-arm)$"
 )
 _SERVICE_LIFECYCLE_ADMIN_RE = re.compile(
     r"^/(?:api/)?(?:processes|services)/(\d+)/(?:clone|export)$"
@@ -562,6 +562,22 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
     if path.startswith("/api/system/") or path.startswith("/settings/storages") or path.startswith("/api/settings/storages") or path.startswith("/api/settings/ssl/") or path.startswith("/api/settings/software"):
         req_lvl = "monitor" if method == "GET" else "manage"
         return None if ctx.has_domain("settings", req_lvl) else f"Settings '{req_lvl}' permission required"
+
+    # 3b. High Availability (HA-1)
+    if path.startswith("/api/ha/health/"):
+        return None
+    if path in ("/api/ha/status", "/api/ha/triggers", "/api/ha/kernel-advisor") and method == "GET":
+        if (
+            ctx.has_domain("settings", "monitor")
+            or ctx.has_domain("dashboard", "monitor")
+            or ctx.has_any_process_level(db, "monitor")
+        ):
+            return None
+        return "Dashboard, Settings, or Process 'monitor' permission required"
+    if path.startswith("/api/ha/triggers/") and path.endswith("/keepalived-template") and method == "GET":
+        return None if ctx.has_domain("settings", "monitor") else "Settings 'monitor' permission required"
+    if path.startswith("/api/ha/"):
+        return None if ctx.has_domain("settings", "admin") else "Settings 'admin' permission required"
 
     # 4. Hardware I/O
     if path in _HARDWARE_DROPDOWNS:

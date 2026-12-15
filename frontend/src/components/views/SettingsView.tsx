@@ -6,6 +6,8 @@ import { BackupRestoreCard } from './settings/BackupRestoreCard';
 import { SoftwareEngineCard, type SoftwareEngineData } from './settings/SoftwareEngineCard';
 import { InboundKeysCard } from './settings/InboundKeysCard';
 import { RemotePeersCard } from './settings/RemotePeersCard';
+import { KernelAdvisorBanner } from './settings/KernelAdvisorBanner';
+import { HaTriggersCard } from './settings/HaTriggersCard';
 import { BruteForceProtectionCard } from './settings/BruteForceProtectionCard';
 import { FirewallPortMatrixCard } from './settings/FirewallPortMatrixCard';
 import { CloudHubSettingsCard } from './settings/CloudHubSettingsCard';
@@ -2402,6 +2404,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* TAB: Network */}
         {activeTab === 'network' && (
           <div className="space-y-6 animate-in fade-in duration-300">
+            <KernelAdvisorBanner API={API} />
             {/* CARD 2: LISTEN PORTS & NETWORK INTERFACES */}
             <div className="glass-card p-5 !rounded-2xl space-y-4">
               <div className="flex items-center gap-2 border-b border-[var(--glass-border)] pb-2 mb-2">
@@ -2828,6 +2831,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* HA-1 TRIGGERS & CLUSTER OWNERSHIP */}
+            <HaTriggersCard API={API} settings={settings} onUpdateSettings={onUpdateSettings} />
 
             {/* CARD 3: REMOTE PEERS (FEDERATION) */}
             <RemotePeersCard API={API} />

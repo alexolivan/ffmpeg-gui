@@ -148,6 +148,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
     handleCloneProcess,
     handleRestartService,
     handleReloadService,
+    handleHaArmService,
     reloadingIds,
     reloadedAckIds,
     handleImportFileChange,
@@ -227,6 +228,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
             onStopService={handleStopService}
             onRestartService={handleRestartService}
             onReloadService={handleReloadService}
+            onHaArmService={handleHaArmService}
             onDeleteProcess={handleDeleteProcess}
             onSelectedProcess={setSelectedProcess}
             importFileRef={importFileRef}
@@ -797,6 +799,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
             onStopService={handleStopService}
             onRestartService={handleRestartService}
             onReloadService={handleReloadService}
+            onHaArmService={handleHaArmService}
             API={API}
             settings={settings}
             isCloudHubSession={isCloudHubSession}
@@ -817,6 +820,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
             onStopService={handleStopService}
             onRestartService={handleRestartService}
             onReloadService={handleReloadService}
+            onHaArmService={handleHaArmService}
             API={API}
             settings={settings}
             isCloudHubSession={isCloudHubSession}

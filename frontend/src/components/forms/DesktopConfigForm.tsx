@@ -8,6 +8,7 @@ import {
   getDefaultFramerateForStandard,
   getDesktopFramerateOptions,
 } from '../../utils/broadcastStandard';
+import { ServiceHaSection } from './ServiceHaSection';
 
 interface DesktopConfigFormProps {
   initialConfig?: any;
@@ -88,6 +89,16 @@ export const DesktopConfigForm: React.FC<DesktopConfigFormProps> = ({
   );
   const [watchdogRetries, setWatchdogRetries] = useState<number>(
     initialConfig?.watchdog_retries ?? initialConfig?.config?.watchdog_retries ?? 5
+  );
+
+  // High Availability (HA-1)
+  const [haEnabled, setHaEnabled] = useState<boolean>(Boolean(initialConfig?.ha_enabled));
+  const [haTriggerKey, setHaTriggerKey] = useState<string>(initialConfig?.ha_trigger_key || '');
+  const [haPolicy, setHaPolicy] = useState<'master_only' | 'always_on'>(
+    initialConfig?.ha_policy === 'always_on' ? 'always_on' : 'master_only'
+  );
+  const [haCriticalForHealth, setHaCriticalForHealth] = useState<boolean>(
+    Boolean(initialConfig?.ha_critical_for_health)
   );
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -261,6 +272,10 @@ export const DesktopConfigForm: React.FC<DesktopConfigFormProps> = ({
         startup_delay: Number(startupDelay),
         watchdog_enabled: watchdogEnabled,
         watchdog_retries: Number(watchdogRetries),
+        ha_enabled: haEnabled,
+        ha_trigger_key: haEnabled ? haTriggerKey || null : null,
+        ha_policy: haPolicy,
+        ha_critical_for_health: haEnabled ? haCriticalForHealth : false,
       };
 
       await onSubmit(payload);
@@ -715,6 +730,21 @@ export const DesktopConfigForm: React.FC<DesktopConfigFormProps> = ({
             )}
           </div>
         </div>
+
+        <ServiceHaSection
+          API={API}
+          haEnabled={haEnabled}
+          haTriggerKey={haTriggerKey}
+          haPolicy={haPolicy}
+          haCriticalForHealth={haCriticalForHealth}
+          autoStart={autoStart}
+          onChange={(u) => {
+            if (u.ha_enabled !== undefined) setHaEnabled(u.ha_enabled);
+            if (u.ha_trigger_key !== undefined) setHaTriggerKey(u.ha_trigger_key);
+            if (u.ha_policy !== undefined) setHaPolicy(u.ha_policy);
+            if (u.ha_critical_for_health !== undefined) setHaCriticalForHealth(u.ha_critical_for_health);
+          }}
+        />
       </div>
 
       {/* Footer Action Buttons */}

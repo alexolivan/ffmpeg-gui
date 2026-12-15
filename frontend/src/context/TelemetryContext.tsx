@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
+import type { HaTriggerStatus } from '../utils/haHelpers';
 
 export interface ProcessItem {
   id: number;
@@ -28,6 +29,12 @@ export interface ProcessItem {
   watchdog_enabled?: boolean;
   watchdog_retries?: number;
   watchdog_circuit_breaker?: boolean;
+  ha_enabled?: boolean;
+  ha_uuid?: string | null;
+  ha_trigger_key?: string | null;
+  ha_policy?: string | null;
+  ha_critical_for_health?: boolean;
+  ha_desired_running?: boolean;
   [key: string]: any;
 }
 
@@ -40,6 +47,7 @@ export interface TelemetryContextType {
   upcomingTasks: any[];
   taskStats: any;
   resourceLocks: any[];
+  haTriggers: Record<string, HaTriggerStatus>;
   actionPending: ActionPendingState;
   setActionPending: React.Dispatch<React.SetStateAction<ActionPendingState>>;
   subscribe: (topic: string, id: number | string | undefined, callback: (data: any) => void, options?: any) => () => void;
@@ -68,7 +76,26 @@ export const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     total_count: 0
   });
   const [resourceLocks, setResourceLocks] = useState<any[]>([]);
+  const [haTriggers, setHaTriggers] = useState<Record<string, HaTriggerStatus>>({});
   const [actionPending, setActionPending] = useState<ActionPendingState>({});
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/ha/triggers')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((list) => {
+        if (!active || !Array.isArray(list)) return;
+        const map: Record<string, HaTriggerStatus> = {};
+        for (const item of list) {
+          if (item && item.key) map[item.key] = item;
+        }
+        setHaTriggers(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const wsRef = useRef<WebSocket | null>(null);
   const subscribersRef = useRef<Map<string, Set<(data: any) => void>>>(new Map());
@@ -185,6 +212,17 @@ export const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
             if (msg.task_stats) setTaskStats(msg.task_stats);
             if (msg.resource_locks) setResourceLocks(msg.resource_locks);
+            if (msg.ha_triggers) {
+              if (Array.isArray(msg.ha_triggers)) {
+                const map: Record<string, HaTriggerStatus> = {};
+                for (const item of msg.ha_triggers) {
+                  if (item && item.key) map[item.key] = item;
+                }
+                setHaTriggers(map);
+              } else if (typeof msg.ha_triggers === 'object') {
+                setHaTriggers(msg.ha_triggers);
+              }
+            }
           } else if (msg.type === 'process_logs') {
             const key = getSubKey('process_logs', msg.id);
             const callbacks = subscribersRef.current.get(key);
@@ -259,6 +297,7 @@ export const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         upcomingTasks,
         taskStats,
         resourceLocks,
+        haTriggers,
         actionPending,
         setActionPending,
         subscribe,

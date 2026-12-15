@@ -8,6 +8,10 @@ interface InboundKey {
   alias: string;
   token_id: string;
   allowed_services: number[] | null;
+  allow_ha_replication?: boolean;
+  ha_ssl_sync_enabled?: boolean;
+  ha_group?: string | null;
+  ha_weight?: number;
   status: 'active' | 'suspended' | 'revoked';
   created_at: string | null;
   last_used_at: string | null;
@@ -164,6 +168,27 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
     setTimeout(() => setCopied(false), 2500);
   };
 
+  const handleUpdateKeyHa = async (
+    keyItem: InboundKey,
+    patch: Partial<Pick<InboundKey, 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight'>>
+  ) => {
+    setActionLoadingId(keyItem.id);
+    try {
+      const res = await fetch(`${API}/api/peers/inbound-keys/${keyItem.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        await fetchKeys();
+      }
+    } catch (err) {
+      console.error('Error updating inbound key HA consent:', err);
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
   const handleToggleStatus = async (keyItem: InboundKey) => {
     const nextStatus = keyItem.status === 'active' ? 'suspended' : 'active';
     setActionLoadingId(keyItem.id);
@@ -261,6 +286,7 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
               <tr className="border-b border-[var(--glass-border)] text-[10px] uppercase font-bold text-text-secondary tracking-wider">
                 <th className="pb-2.5 px-2">{t('settings.peers.tableAlias', 'Alias / Remote Node')}</th>
                 <th className="pb-2.5 px-2">{t('settings.peers.tableTokenId', 'Token ID')}</th>
+                <th className="pb-2.5 px-2">{t('ha.peers.inboundHaCol', 'HA Consent & SSL')}</th>
                 <th className="pb-2.5 px-2">{t('settings.peers.tableStatus', 'Status')}</th>
                 <th className="pb-2.5 px-2">{t('settings.peers.tableCreatedAt', 'Created At')}</th>
                 <th className="pb-2.5 px-2">{t('settings.peers.tableLastUsedAt', 'Last Used')}</th>
@@ -277,6 +303,34 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
                     </td>
                     <td className="py-2.5 px-2 font-mono text-[11px] text-text-secondary">
                       {k.token_id}
+                    </td>
+                    <td className="py-2.5 px-2">
+                      <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                        <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-primary)]">
+                          <input
+                            type="checkbox"
+                            disabled={isItemLoading}
+                            checked={Boolean(k.allow_ha_replication)}
+                            onChange={(e) =>
+                              handleUpdateKeyHa(k, { allow_ha_replication: e.target.checked })
+                            }
+                            className="w-3.5 h-3.5 rounded accent-brand-orange cursor-pointer"
+                          />
+                          <span>{t('ha.peers.replicationShort', 'HA')}</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-primary)]">
+                          <input
+                            type="checkbox"
+                            disabled={isItemLoading}
+                            checked={Boolean(k.ha_ssl_sync_enabled)}
+                            onChange={(e) =>
+                              handleUpdateKeyHa(k, { ha_ssl_sync_enabled: e.target.checked })
+                            }
+                            className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer"
+                          />
+                          <span>{t('ha.peers.sslShort', 'SSL')}</span>
+                        </label>
+                      </div>
                     </td>
                     <td className="py-2.5 px-2">
                       <span

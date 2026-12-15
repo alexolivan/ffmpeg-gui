@@ -1,6 +1,7 @@
 import os
 import json
 import ssl
+import hashlib
 import datetime
 import subprocess
 import logging
@@ -131,7 +132,7 @@ class CertificateManager:
             }
 
     def validate_keypair(self, cert_pem_bytes: bytes, key_pem_bytes: bytes) -> Tuple[bool, Optional[str]]:
-        """Verifies cryptographic matching of certificate and private key."""
+        """Verifies cryptographic matching of certificate and private key (RSA and ECDSA)."""
         tmp_cert = os.path.join(self.certs_dir, ".tmp_cert.pem")
         tmp_key = os.path.join(self.certs_dir, ".tmp_key.pem")
 
@@ -141,28 +142,36 @@ class CertificateManager:
             with open(tmp_key, "wb") as f:
                 f.write(key_pem_bytes)
 
-            # Check cert validity
-            cmd_cert = ["openssl", "x509", "-in", tmp_cert, "-noout", "-modulus"]
-            res_cert = subprocess.run(cmd_cert, capture_output=True, text=True)
-            if res_cert.returncode != 0:
-                return False, f"Invalid certificate format: {res_cert.stderr.strip()}"
+            # Primary: compare SPKI public key (works uniformly for RSA & ECDSA P-256/P-384)
+            res_cert_pub = subprocess.run(
+                ["openssl", "x509", "-in", tmp_cert, "-noout", "-pubkey"],
+                capture_output=True, text=True
+            )
+            if res_cert_pub.returncode != 0:
+                return False, f"Invalid certificate format: {res_cert_pub.stderr.strip()}"
 
-            # Check key validity
-            cmd_key = ["openssl", "pkey", "-in", tmp_key, "-noout", "-modulus"]
-            res_key = subprocess.run(cmd_key, capture_output=True, text=True)
-            if res_key.returncode != 0:
-                # Fallback for RSA specific keys
-                cmd_key = ["openssl", "rsa", "-in", tmp_key, "-noout", "-modulus"]
-                res_key = subprocess.run(cmd_key, capture_output=True, text=True)
-                if res_key.returncode != 0:
-                    return False, f"Invalid private key format: {res_key.stderr.strip()}"
+            res_key_pub = subprocess.run(
+                ["openssl", "pkey", "-in", tmp_key, "-pubout"],
+                capture_output=True, text=True
+            )
+            if res_key_pub.returncode == 0:
+                if res_cert_pub.stdout.strip() != res_key_pub.stdout.strip():
+                    return False, "Certificate and private key do not match (public key mismatch)."
+                return True, None
 
-            mod_cert = res_cert.stdout.strip()
-            mod_key = res_key.stdout.strip()
-
-            if mod_cert != mod_key:
+            # Fallback for legacy OpenSSL / RSA-only key representations
+            res_cert_mod = subprocess.run(
+                ["openssl", "x509", "-in", tmp_cert, "-noout", "-modulus"],
+                capture_output=True, text=True
+            )
+            res_key_mod = subprocess.run(
+                ["openssl", "rsa", "-in", tmp_key, "-noout", "-modulus"],
+                capture_output=True, text=True
+            )
+            if res_key_mod.returncode != 0:
+                return False, f"Invalid private key format: {res_key_pub.stderr.strip()}"
+            if res_cert_mod.returncode != 0 or res_cert_mod.stdout.strip() != res_key_mod.stdout.strip():
                 return False, "Certificate and private key do not match (modulus mismatch)."
-
             return True, None
         except Exception as e:
             return False, f"Error validating keypair: {str(e)}"
@@ -174,8 +183,40 @@ class CertificateManager:
                 try: os.remove(tmp_key)
                 except Exception: pass
 
-    def save_custom_cert(self, cert_pem_bytes: bytes, key_pem_bytes: bytes, mode: str = "custom") -> Tuple[bool, Optional[str]]:
-        """Validates and saves custom certificate and key to live SSOT storage."""
+    def get_cert_fingerprint_sha256(self) -> Optional[str]:
+        """Returns lowercase SHA-256 hex digest of fullchain.pem bytes, or None if missing."""
+        if not os.path.exists(self.fullchain_path):
+            return None
+        try:
+            with open(self.fullchain_path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except Exception:
+            return None
+
+    def read_cert_pair_pem(self) -> Optional[Tuple[bytes, bytes]]:
+        """Reads (fullchain_pem_bytes, privkey_pem_bytes) if both exist on disk."""
+        if not os.path.exists(self.fullchain_path) or not os.path.exists(self.privkey_path):
+            return None
+        try:
+            with open(self.fullchain_path, "rb") as f_cert:
+                cert_bytes = f_cert.read()
+            with open(self.privkey_path, "rb") as f_key:
+                key_bytes = f_key.read()
+            if not cert_bytes or not key_bytes:
+                return None
+            return cert_bytes, key_bytes
+        except Exception as e:
+            logger.error(f"Failed reading SSL certificate pair: {e}")
+            return None
+
+    def save_custom_cert(
+        self,
+        cert_pem_bytes: bytes,
+        key_pem_bytes: bytes,
+        mode: str = "custom",
+        extra_meta: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, Optional[str]]:
+        """Validates and saves custom/replicated certificate and key to live SSOT storage."""
         is_valid, err = self.validate_keypair(cert_pem_bytes, key_pem_bytes)
         if not is_valid:
             return False, err
@@ -189,10 +230,24 @@ class CertificateManager:
                 f.write(key_pem_bytes)
             os.chmod(self.privkey_path, 0o600)
 
-            metadata = {
-                "mode": mode,
-                "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat()
-            }
+            metadata: Dict[str, Any] = {}
+            if os.path.exists(self.metadata_path):
+                try:
+                    with open(self.metadata_path, "r") as f_meta:
+                        existing = json.load(f_meta)
+                        if isinstance(existing, dict):
+                            metadata.update(existing)
+                except Exception:
+                    pass
+
+            metadata["mode"] = mode
+            metadata["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            metadata["sha256"] = hashlib.sha256(cert_pem_bytes).hexdigest()
+            if isinstance(extra_meta, dict):
+                for k, v in extra_meta.items():
+                    if v is not None:
+                        metadata[k] = v
+
             with open(self.metadata_path, "w") as f:
                 json.dump(metadata, f, indent=2)
 

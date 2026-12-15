@@ -2975,7 +2975,8 @@
         "watchdog": "Watchdog",
         "scheduler": "Scheduler",
         "system": "System",
-        "local_cli": "CLI"
+        "local_cli": "CLI",
+        "p2p": "P2P Sync"
       }
     },
     "daemon": {
@@ -2993,6 +2994,104 @@
       "fetchError": "Unable to load system daemon logs.",
       "loading": "Reading daemon logs...",
       "empty": "No daemon log lines matched the current filters."
+    }
+  },
+  "ha": {
+    "badges": {
+      "active": "HA: ACTIVE",
+      "standbyArmed": "HA: STANDBY (ARMED)",
+      "standbyPaused": "HA: STANDBY (PAUSED)",
+      "alwaysOn": "HA: ALWAYS-ON",
+      "promoting": "HA: PROMOTING",
+      "demoting": "HA: DEMOTING",
+      "flapping": "FLAPPING"
+    },
+    "actions": {
+      "arm": "Arm",
+      "disarm": "Disarm",
+      "armTooltip": "Arm HA failover (start automatically when promoted to ACTIVE)",
+      "disarmTooltip": "Disarm HA failover (keep stopped even if promoted to ACTIVE)"
+    },
+    "errors": {
+      "standbyBlocked": "Cannot start this HA master_only service manually while this node is STANDBY. Use Arm/Disarm so it launches automatically on failover.",
+      "armFailed": "Failed to update HA armed state"
+    },
+    "validation": {
+      "holdOffRange": "Hold-off must be between 0 and 300 seconds.",
+      "demoteExceedsHoldOff": "Demote grace must be between 0 and hold-off seconds.",
+      "flapWindowRange": "Flap window must be between 10 and 3600 seconds.",
+      "flapThresholdRange": "Flap threshold must be between 2 and 50 transitions."
+    },
+    "kernelAdvisor": {
+      "warningTitle": "Kernel Advisor: net.ipv4.ip_nonlocal_bind = 0",
+      "warningDesc": "One or more always_on HA services explicitly bind to a VIP that may not exist on the STANDBY node. Enable ip_nonlocal_bind in the Linux kernel so services can bind cleanly before failover.",
+      "copyPersistent": "Copy persistent sysctl command"
+    },
+    "keepalived": {
+      "title": "Keepalived Configuration Snippet",
+      "subtitle": "Read-only VRRP reference aligned with this HA trigger. Deploy in /etc/keepalived/keepalived.conf.",
+      "vrid": "Virtual Router ID (1-255)",
+      "initialState": "VRRP State",
+      "priority": "Priority (1-254)",
+      "copyBtn": "Copy Snippet"
+    },
+    "triggers": {
+      "cardTitle": "High Availability Triggers & Cluster Ownership (HA-1)",
+      "cardSubtitle": "Define VIP presence or external Keepalived signals with asymmetric anti-flapping hysteresis.",
+      "newButton": "New HA Trigger",
+      "empty": "No HA triggers configured yet.",
+      "confirmDelete": "Delete HA trigger '{{key}}'?",
+      "signalActive": "Signal ACTIVE",
+      "signalStandby": "Signal STANDBY",
+      "keepalivedBtn": "Keepalived Snippet",
+      "editModalTitle": "Edit HA Trigger: {{key}}",
+      "createModalTitle": "Create HA Trigger",
+      "keyLabel": "Trigger Key",
+      "nameLabel": "Display Name",
+      "typeLabel": "Trigger Type",
+      "targetIpLabel": "Target VIP",
+      "ifaceLabel": "NIC (optional)",
+      "holdOffLabel": "Hold-off (s)",
+      "demoteGraceLabel": "Demote (s)",
+      "flapWindowLabel": "Flap Win (s)",
+      "flapThresholdLabel": "Flap Thr",
+      "healthEnabledLabel": "Enable passive GET /api/ha/health/<key> endpoint"
+    },
+    "node": {
+      "weightLabel": "Local Node HA Weight",
+      "saveOwnership": "Save HA Node"
+    },
+    "ssl": {
+      "ownerTriggerLabel": "Cluster SSL Renewal Owner Trigger",
+      "standaloneOption": "Standalone (local ACME always runs)",
+      "syncing": "Syncing...",
+      "syncNowBtn": "Sync SSL Now",
+      "syncResult": "Pushed: {{pushed}}, Unchanged: {{unchanged}}, Failed: {{failed}}"
+    },
+    "peers": {
+      "allowReplication": "Allow HA Replication",
+      "sslSync": "Auto SSL Sync",
+      "groupPlaceholder": "HA group",
+      "weightTitle": "HA Peer Weight",
+      "inboundHaCol": "HA Consent & SSL",
+      "replicationShort": "HA",
+      "sslShort": "SSL"
+    },
+    "form": {
+      "sectionTitle": "High Availability (HA-1)",
+      "sectionSubtitle": "Bind service lifecycle to an HA cluster trigger (VIP / external signal).",
+      "triggerLabel": "HA Trigger",
+      "selectTrigger": "Select trigger...",
+      "noTriggersHint": "No HA triggers configured yet. Create one under Settings -> Network.",
+      "policyLabel": "Standby Policy",
+      "policyMasterOnly": "master_only (Run ONLY on ACTIVE node)",
+      "policyAlwaysOn": "always_on (Hot-Standby ready on all nodes)",
+      "fileBlocksAlwaysOn": "Services with File/Archive output must use master_only to prevent shared-storage write collisions.",
+      "masterOnlyDesc": "Starts automatically when promoted to ACTIVE and stops immediately on STANDBY demotion.",
+      "alwaysOnDesc": "Runs continuously on STANDBY for zero-gap hot standby (Signal Watchdog emails suppressed on STANDBY).",
+      "criticalForHealth": "Critical for VRRP /api/ha/health probe (returns HTTP 503 only on terminal crash/exhaustion)",
+      "autoStartSubordinatedNote": "Boot auto-start is subordinated to HA: this service will only auto-start if the local trigger is ACTIVE.",
+      "peerLeaseLockedNote": "Peer lease execution (allow_peer_lease) is locked off while HA management is enabled."
     }
   }
 }

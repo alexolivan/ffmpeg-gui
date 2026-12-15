@@ -5,6 +5,7 @@ import { ClipboardIcon, CheckIcon, ShieldIcon, LightningIcon, RefreshIcon } from
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { getReloadButtonState, getRestartButtonState } from '../../utils/serviceActionStyles';
 
@@ -22,6 +23,7 @@ interface MediaMtxPreviewModalProps {
   onStopService: (id: number, name?: string) => void;
   onRestartService: (id: number, name: string) => void;
   onReloadService?: (id: number, name?: string) => void;
+  onHaArmService?: (id: number, armed: boolean) => Promise<void> | void;
   API: string;
   settings?: any;
   isCloudHubSession?: boolean;
@@ -58,6 +60,7 @@ export const MediaMtxPreviewModal: React.FC<MediaMtxPreviewModalProps> = ({
   onStopService,
   onRestartService,
   onReloadService,
+  onHaArmService,
   API,
   settings,
   isCloudHubSession = false,
@@ -396,6 +399,7 @@ export const MediaMtxPreviewModal: React.FC<MediaMtxPreviewModalProps> = ({
                   MediaMTX Hub
                 </span>
                 <PermissionLevelBadge level={svcLevel} />
+                <ServiceHaBadge service={currentProcess} />
                 {mtxCfg.ssl_enabled && (
                   <span className="text-[9px] uppercase font-mono px-2 py-0.5 rounded border font-bold bg-emerald-500/10 text-emerald-400 border-emerald-500/30 flex items-center gap-1">
                     <ShieldIcon size={10} /> TLS/SSL
@@ -1465,6 +1469,15 @@ export const MediaMtxPreviewModal: React.FC<MediaMtxPreviewModalProps> = ({
                   : t('services.startService', 'START SERVICE')}
               </button>
             ))}
+
+            {!isRunning && (
+              <ServiceHaArmButton
+                service={currentProcess}
+                canOperate={canOperate}
+                API={API}
+                onHaArmService={onHaArmService}
+              />
+            )}
 
             <button
               onClick={onClose}

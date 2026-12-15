@@ -224,6 +224,19 @@ class DependencyManager:
 
                 is_running = (provider.status == 'running')
                 if not is_running:
+                    if getattr(provider, "ha_enabled", False):
+                        try:
+                            from core.ha_manager import ha_manager, HaStandbyBlockedError
+                        except ImportError:
+                            from backend.core.ha_manager import ha_manager, HaStandbyBlockedError
+                        if not getattr(provider, "ha_desired_running", True):
+                            raise HaStandbyBlockedError(
+                                f"Required HA dependency '{provider.name}' (ID {provider_id}) is manually paused."
+                            )
+                        allowed_ha, ha_reason = ha_manager.can_service_start(provider)
+                        if not allowed_ha:
+                            raise HaStandbyBlockedError(ha_reason or f"HA dependency {provider_id} is on STANDBY.")
+
                     if not allow_auto_start:
                         err_msg = (
                             f"Required dependency '{provider.name}' (ID {provider_id}) is stopped, "

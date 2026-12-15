@@ -422,6 +422,20 @@ async def reconcile_boot_schedules(
         task_id = d["start_task_id"]
         task_name = d["start_task_name"]
 
+        try:
+            from core.ha_manager import ha_manager
+        except ImportError:
+            from backend.core.ha_manager import ha_manager
+        svc_obj = services_by_id.get(sid)
+        if svc_obj and getattr(svc_obj, "ha_enabled", False):
+            boot_ok, boot_reason = ha_manager.should_service_run_on_boot(svc_obj)
+            if not boot_ok:
+                logger.info(
+                    f"Boot schedule reconciliation: skipping HA service '{svc_name}' (ID {sid}) — {boot_reason}"
+                )
+                skipped.append({**d, "should_start": False, "reason": "ha_standby_or_paused"})
+                continue
+
         logger.info(
             f"Boot schedule reconciliation: starting service '{svc_name}' (ID {sid}) "
             f"[window from task '{task_name}' #{task_id}]."

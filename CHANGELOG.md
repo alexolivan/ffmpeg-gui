@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-15
+
+### Added
+- **High Availability Phase HA-1 — Cluster Triggers & Anti-Flapping FSM (`ha_manager.py`, DB Schema `2.11.0`)**: Added `HATrigger` (`ip_presence` local VIP interface polling and `external_signal` keepalived/API hook triggers), asymmetric anti-flapping state machine (`STANDBY` / `PROMOTING` / `ACTIVE` / `DEMOTING` with `hold_off_seconds`, zero-delay or minimal `demote_grace_seconds`, and sliding-window dampening when `flap_threshold` is exceeded within `flap_window_seconds`), passive unauthenticated `GET /api/ha/health/{trigger_key}` returning HTTP `503` only upon terminal crash/exhaustion of `ha_critical_for_health` armed services (immune to transient Watchdog retries, `STANDBY` stops, and Signal Watchdog / ZMQ fallbacks), `net.ipv4.ip_nonlocal_bind` Kernel Advisor, and read-only `keepalived.conf` snippet generator.
+- **HA Lifecycle Policies (`master_only` vs `always_on`)**: Services bound to an HA trigger enforce `master_only` (auto-start on boot/schedules/dependencies only when `ACTIVE`, start blocked with `409 HA_STANDBY_BLOCKED` on `STANDBY`, `Arm`/`Disarm` toggle via `ha_desired_running`, automatic NAS storage `rescan_storage()` before `file` output failover start, enforced blocking of `always_on` for `file` outputs, and automatic `allow_peer_lease=False` lock) or `always_on` (hot-standby with Signal Watchdog email alerts suppressed on `STANDBY` nodes).
+- **Encrypted `ACTIVE -> STANDBY` SSL Certificate Auto-Distribution (`cert_manager.py`, `peer_manager.py`, `task_manager.py`)**: Extended `validate_keypair()` to support both RSA and ECDSA certificates (`openssl x509 -pubkey` / `pkey -pubout`), SHA-256 fingerprint tracking, `acme_replica` storage mode, clean STANDBY skip of `system://ssl_renew` based on `ha_ssl_trigger_key`, encrypted P2P RPCs (`HA_SSL_SYNC`, `HA_SSL_STATUS`, `HA_SSL_PULL`) gated by bidirectional `allow_ha_replication` and `ha_ssl_sync_enabled` consent, selective `reload_ssl_services()` without waking stopped `master_only` services, and automatic reconnect catch-up inside `sync_remote_node()`.
+- **HA REST API, RBAC & Stdlib CLI (`main.py`, `authz.py`, `bin/ffmpeg-gui-ha`)**: Added `/api/ha/triggers*`, `/api/ha/triggers/{key}/signal`, `/api/ha/triggers/{key}/keepalived-template`, `/api/ha/kernel-advisor`, `/api/ha/status`, `/api/ha/ssl/sync-now`, `/api/ha/health/{trigger_key}`, and `/api/processes/{id}/ha-arm`, scoped RBAC rules in `authz.py`, and pure-stdlib CLI `./bin/ffmpeg-gui-ha` (`status`, `trigger`, `health`).
+- **HA Frontend Controls & Multi-Theme UI (`SettingsView`, `ServiceHaSection`, `ServiceHaBadge`, `en`/`es`/`ca`)**: Added Kernel Advisor banner, Keepalived snippet modal, HA trigger CRUD & SSL ownership controls in Network settings, peer HA consent toggles in `RemotePeersCard` and `InboundKeysCard`, reusable `ServiceHaSection` across all 6 service configuration forms, `ServiceHaBadge` + `Arm`/`Disarm` actions across service cards and preview modals, and synchronized translations across `en.json`, `es.json`, and `ca.json`.
+
+### Changed
+- **SSL Cascade Reload (`process_manager.py`)**: Updated `reload_ssl_services()` to inspect Icecast multi-socket `listen_sockets` TLS flags via `get_effective_icecast_sockets()` and skip any `master_only` service on `STANDBY`.
+- **Database Schema Version (`2.11.0`)**: Added `ha_triggers` table and HA metadata columns across `services`, `peer_inbound_keys`, `peer_remote_nodes`, and `system_settings` via idempotent migrations.
+
 ## [3.1.5] - 2026-12-14
 
 ### Fixed

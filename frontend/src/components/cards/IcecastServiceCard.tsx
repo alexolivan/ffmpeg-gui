@@ -18,6 +18,7 @@ import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import type { ServiceItem } from './UnifiedServiceCard';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaBadge } from '../common/ServiceHaBadge';
 import { hasMinLevel, type CapabilityLevel } from '../../utils/permissions';
 
 interface IcecastServiceCardProps {
@@ -30,6 +31,7 @@ interface IcecastServiceCardProps {
   onStopService: (procId: number, name?: string) => void;
   onRestartService: (procId: number, name: string) => void;
   onReloadService?: (procId: number, name?: string) => void;
+  onHaArmService?: (procId: number, armed: boolean) => Promise<void> | void;
   onEditProcess: (service: ServiceItem) => void;
   onCloneProcess?: (service: ServiceItem) => void;
   onDeleteProcess: (service: ServiceItem) => void;
@@ -65,6 +67,7 @@ export const IcecastServiceCard: React.FC<IcecastServiceCardProps> = ({
   onStopService,
   onRestartService,
   onReloadService,
+  onHaArmService,
   onEditProcess,
   onCloneProcess,
   onDeleteProcess,
@@ -206,6 +209,7 @@ export const IcecastServiceCard: React.FC<IcecastServiceCardProps> = ({
           )}
 
           <ServiceNotificationMuteBadge service={service} />
+          <ServiceHaBadge service={service} />
 
           {/* Watchdog */}
           {service.watchdog_enabled && (
@@ -375,6 +379,7 @@ export const IcecastServiceCard: React.FC<IcecastServiceCardProps> = ({
         <ServiceLifecycleButtons
           serviceId={service.id}
           serviceName={service.name}
+          service={service}
           canOperate={canOperate}
           isRunning={isRunning}
           isRetrying={isRetrying}
@@ -383,10 +388,12 @@ export const IcecastServiceCard: React.FC<IcecastServiceCardProps> = ({
           isReloadAck={isReloadAck}
           pendingChanges={service.pending_changes}
           pendingChangeMode={service.pending_change_mode}
+          API={API}
           onStartService={onStartService}
           onStopService={onStopService}
           onRestartService={onRestartService}
           onReloadService={onReloadService}
+          onHaArmService={onHaArmService}
         />
 
         {/* Delete Service */}
