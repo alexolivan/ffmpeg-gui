@@ -2,10 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BuildProfile } from '../../components/BuildProfileCard';
 import { PeerStatusCard } from '../cards/PeerStatusCard';
+import { HaStatusCard } from '../cards/HaStatusCard';
 import { ServicesDashboardCard } from '../cards/ServicesDashboardCard';
 import { TasksDashboardCard } from '../cards/TasksDashboardCard';
 import { canAccessDomain, type EdgePermissionsSummary } from '../../utils/permissions';
 import { normalizeBroadcastStandard, resolveDefaultDecklinkFormat } from '../../utils/broadcastStandard';
+import { useOptionalTelemetry } from '../../context/TelemetryContext';
+import { mergeHaTriggers, type HaStatusResponse, type HaTriggerStatus } from '../../utils/haHelpers';
 
 interface DashboardViewProps {
   telemetry: any[];
@@ -41,13 +44,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   permissions,
 }) => {
   const { t } = useTranslation();
+  const telemetryCtx = useOptionalTelemetry();
   const canViewSettings = canAccessDomain(permissions, 'settings', 'monitor');
   const canManageSettings = canAccessDomain(permissions, 'settings', 'manage');
-  const canViewHealth = canAccessDomain(permissions, 'hardware', 'monitor') || canAccessDomain(permissions, 'dashboard', 'monitor');
+  const canViewDashboard = canAccessDomain(permissions, 'dashboard', 'monitor');
+  const canViewHealth = canAccessDomain(permissions, 'hardware', 'monitor') || canViewDashboard;
   const canOperateLcd = canAccessDomain(permissions, 'dashboard', 'operate') || canAccessDomain(permissions, 'settings', 'operate');
   const [locatorActive, setLocatorActive] = useState(false);
   const [sslStatus, setSslStatus] = useState<any>(null);
   const [initialPeers, setInitialPeers] = useState<any[]>([]);
+  const [haStatus, setHaStatus] = useState<HaStatusResponse | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [manualUpdateInfo, setManualUpdateInfo] = useState<any>(null);
   const [showCoresDrawer, setShowCoresDrawer] = useState(false);
@@ -98,13 +104,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         .catch(err => console.error(err));
       fetchPeers();
     }
+    if (canViewDashboard || canViewSettings) {
+      fetch('/api/ha/status')
+        .then(res => (res.ok ? res.json() : null))
+        .then((data: HaStatusResponse | null) => { if (data) setHaStatus(data); })
+        .catch(() => {});
+    }
     if (canViewHealth) {
       fetch('/api/hardware/health')
         .then(res => (res.ok ? res.json() : null))
         .then(data => { if (data) setHardwareHealth(data); })
         .catch(err => console.error("Error fetching hardware health:", err));
     }
-  }, [canViewSettings, canViewHealth]);
+  }, [canViewSettings, canViewDashboard, canViewHealth]);
+
+  const mergedHaTriggers: HaTriggerStatus[] = React.useMemo(
+    () => mergeHaTriggers(haStatus?.triggers, telemetryCtx?.haTriggers),
+    [haStatus?.triggers, telemetryCtx?.haTriggers]
+  );
 
   const peers = (systemTelemetry?.peers && systemTelemetry.peers.length > 0)
     ? systemTelemetry.peers
@@ -900,6 +917,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Local HA Cluster Triggers Status */}
+          {mergedHaTriggers.length > 0 && (
+            <HaStatusCard
+              triggers={mergedHaTriggers}
+              haWeight={haStatus?.ha_weight ?? settings?.ha_weight}
+              kernelAdvisor={haStatus?.kernel_advisor}
+            />
+          )}
 
           {/* Peer Federation Status */}
           {peers && peers.length > 0 && (

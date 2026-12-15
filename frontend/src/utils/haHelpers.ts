@@ -246,3 +246,19 @@ export function isHaStandbyBlockedError(detail: any): boolean {
   if (typeof detail === 'string' && detail.includes('HA_STANDBY_BLOCKED')) return true;
   return false;
 }
+
+/** Merge REST /api/ha/status trigger rows with live SSE haTriggers updates without losing initial order. */
+export function mergeHaTriggers(
+  baseTriggers: HaTriggerStatus[] | undefined | null,
+  liveMap: Record<string, HaTriggerStatus> | undefined | null
+): HaTriggerStatus[] {
+  const base = Array.isArray(baseTriggers) ? baseTriggers : [];
+  if (!liveMap || Object.keys(liveMap).length === 0) return base;
+  const merged = base.map((tr) => (liveMap[tr.key] ? { ...tr, ...liveMap[tr.key] } : tr));
+  Object.values(liveMap).forEach((liveTr) => {
+    if (!merged.some((item) => item.key === liveTr.key)) {
+      merged.push(liveTr);
+    }
+  });
+  return merged;
+}

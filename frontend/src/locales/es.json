@@ -1369,6 +1369,16 @@
       "servicesShared": "servicios compartidos",
       "syncTooltip": "Refrescar conexión y catálogo"
     },
+    "haStatus": {
+      "title": "ESTADO HA",
+      "activeSummary": "{{active}}/{{total}} ACTIVO",
+      "standbySummary": "STANDBY",
+      "flapping": "FLAPPING",
+      "weight": "Peso {{weight}}",
+      "servicesBound": "servicios",
+      "externalSignal": "external_signal",
+      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 con enlaces VIP always_on"
+    },
     "upcomingTasksTitle": "Próximas Ejecuciones",
     "scheduledCount": "programadas",
     "noUpcomingTasks": "No hay tareas programadas próximamente.",
@@ -3059,6 +3069,7 @@
     },
     "node": {
       "weightLabel": "Peso HA Local",
+      "uuidLabel": "UUID Nodo HA",
       "saveOwnership": "Guardar Nodo HA"
     },
     "ssl": {
@@ -3068,6 +3079,9 @@
       "disabledTooltip": "SSL está desactivado en este nodo",
       "syncing": "Sincronizando...",
       "syncNowBtn": "Sincronizar SSL Ahora",
+      "syncToPeersBtn": "Sincronizar SSL con Peers HA",
+      "standbyRenewBlocked": "Nodo STANDBY: la renovación y el envío SSL al clúster solo se ejecutan en el nodo ACTIVE.",
+      "standbySyncBlocked": "Un nodo STANDBY no puede enviar certificados SSL a los peers HA.",
       "syncResult": "Enviados: {{pushed}}, Sin cambios: {{unchanged}}, Fallidos: {{failed}}"
     },
     "peers": {
