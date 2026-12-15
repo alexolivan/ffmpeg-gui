@@ -163,7 +163,7 @@ class TestIcecastPorts(unittest.TestCase):
             "icecast_config": {
                 "listen_sockets": [
                     {"bind_address": "127.0.0.1", "port": 6130, "ssl": False},
-                    {"bind_address": "10.20.10.80", "port": 6130, "ssl": False},
+                    {"bind_address": "198.51.100.10", "port": 6130, "ssl": False},
                     {"bind_address": "203.0.113.10", "port": 6130, "ssl": True},
                 ]
             }
@@ -210,7 +210,7 @@ class TestIcecastPorts(unittest.TestCase):
             config={
                 "icecast_config": {
                     "listen_sockets": [
-                        {"bind_address": "10.20.10.80", "port": 7000, "ssl": False},
+                        {"bind_address": "198.51.100.10", "port": 7000, "ssl": False},
                     ]
                 }
             },
@@ -220,7 +220,7 @@ class TestIcecastPorts(unittest.TestCase):
         other_ip_cfg = {
             "icecast_config": {
                 "listen_sockets": [
-                    {"bind_address": "10.20.10.81", "port": 7000, "ssl": False},
+                    {"bind_address": "198.51.100.11", "port": 7000, "ssl": False},
                 ]
             }
         }
@@ -237,7 +237,7 @@ class TestIcecastPorts(unittest.TestCase):
         same_ip_cfg = {
             "icecast_config": {
                 "listen_sockets": [
-                    {"bind_address": "10.20.10.80", "port": 7000, "ssl": True},
+                    {"bind_address": "198.51.100.10", "port": 7000, "ssl": True},
                 ]
             }
         }

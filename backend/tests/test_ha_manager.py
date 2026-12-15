@@ -115,7 +115,7 @@ class TestHaSchemaMigration(unittest.TestCase):
                 key="vip-ingest-public",
                 name="Public VIP",
                 trigger_type="ip_presence",
-                target_ip="51.210.205.152",
+                target_ip="203.0.113.10",
                 interface_name="ens18",
             )
             db.add(trig)
@@ -156,7 +156,7 @@ class TestHaManagerFsmAndAdvisor(unittest.TestCase):
             key="vip-lan",
             name="LAN VIP",
             trigger_type="ip_presence",
-            target_ip="10.20.10.80",
+            target_ip="198.51.100.10",
             hold_off_seconds=3,
             demote_grace_seconds=1,
             flap_window_seconds=300,
@@ -213,7 +213,7 @@ class TestHaManagerFsmAndAdvisor(unittest.TestCase):
 
     def test_healthcheck_disabled_transient_terminal_and_critical_flags(self):
         with self.TestSession() as db:
-            trig = HATrigger(key="vip-pub", name="Pub", trigger_type="ip_presence", target_ip="51.210.205.152", health_enabled=False)
+            trig = HATrigger(key="vip-pub", name="Pub", trigger_type="ip_presence", target_ip="203.0.113.10", health_enabled=False)
             crit = Service(id=10, name="Icecast Core", service_type="icecast_server", config={}, status="running", ha_enabled=True, ha_trigger_key="vip-pub", ha_policy="always_on", ha_critical_for_health=True, ha_desired_running=True)
             non_crit = Service(id=11, name="Aux Encoder", service_type="ffmpeg_stream", config={}, status="error", ha_enabled=True, ha_trigger_key="vip-pub", ha_policy="master_only", ha_critical_for_health=False, ha_desired_running=True)
             db.add_all([trig, crit, non_crit])
@@ -252,7 +252,7 @@ class TestHaManagerFsmAndAdvisor(unittest.TestCase):
     def test_kernel_advisor_detects_multisocket_icecast_always_on_vip_bind(self):
         from unittest.mock import patch
         with self.TestSession() as db:
-            trig = HATrigger(key="vip-pub", name="Pub", trigger_type="ip_presence", target_ip="51.210.205.152")
+            trig = HATrigger(key="vip-pub", name="Pub", trigger_type="ip_presence", target_ip="203.0.113.10")
             ice = Service(
                 id=20,
                 name="Icecast 7000",
@@ -264,7 +264,7 @@ class TestHaManagerFsmAndAdvisor(unittest.TestCase):
                     "icecast_config": {
                         "listen_sockets": [
                             {"bind_address": "127.0.0.1", "port": 7000, "ssl": False},
-                            {"bind_address": "51.210.205.152", "port": 7000, "ssl": True},
+                            {"bind_address": "203.0.113.10", "port": 7000, "ssl": True},
                         ]
                     }
                 },
@@ -277,7 +277,7 @@ class TestHaManagerFsmAndAdvisor(unittest.TestCase):
             self.assertEqual(adv["level"], "warning")
             self.assertFalse(adv["ip_nonlocal_bind"])
             self.assertTrue(adv["needs_nonlocal_bind"])
-            self.assertEqual(adv["always_on_vip_services"][0]["vip_binds"], ["51.210.205.152"])
+            self.assertEqual(adv["always_on_vip_services"][0]["vip_binds"], ["203.0.113.10"])
 
             with patch("core.ha_manager.is_ip_nonlocal_bind_enabled", return_value=True):
                 adv_ok = self.ha.get_kernel_advisor(db)
@@ -288,7 +288,7 @@ class TestHaManagerFsmAndAdvisor(unittest.TestCase):
             key="vip-pub",
             name="Public VIP",
             trigger_type="ip_presence",
-            target_ip="51.210.205.152",
+            target_ip="203.0.113.10",
             interface_name="ens18",
             health_enabled=False,
         )
@@ -593,7 +593,7 @@ class TestHaRestApiRbacAndCli(unittest.TestCase):
         c_resp = client.post(
             "/api/ha/triggers",
             json={
-                "key": "vip_ingest",
+                "key": "vip_primary",
                 "name": "VIP Ingest",
                 "trigger_type": "external_signal",
                 "hold_off_seconds": 5,
@@ -605,7 +605,7 @@ class TestHaRestApiRbacAndCli(unittest.TestCase):
         self.assertEqual(c_resp.json()["last_state"], "standby")
 
         # Update trigger
-        u_resp = client.put("/api/ha/triggers/vip_ingest", json={"hold_off_seconds": 3, "demote_grace_seconds": 1})
+        u_resp = client.put("/api/ha/triggers/vip_primary", json={"hold_off_seconds": 3, "demote_grace_seconds": 1})
         self.assertEqual(u_resp.status_code, 200)
         self.assertEqual(u_resp.json()["hold_off_seconds"], 3)
 
@@ -618,7 +618,7 @@ class TestHaRestApiRbacAndCli(unittest.TestCase):
                     service_type="icecast_server",
                     status="stopped",
                     ha_enabled=True,
-                    ha_trigger_key="vip_ingest",
+                    ha_trigger_key="vip_primary",
                     ha_policy="master_only",
                     ha_critical_for_health=True,
                     ha_desired_running=True,
@@ -627,15 +627,15 @@ class TestHaRestApiRbacAndCli(unittest.TestCase):
             )
             db.commit()
 
-        d_409 = client.delete("/api/ha/triggers/vip_ingest")
+        d_409 = client.delete("/api/ha/triggers/vip_primary")
         self.assertEqual(d_409.status_code, 409)
         self.assertEqual(d_409.json()["detail"]["code"], "HA_TRIGGER_IN_USE")
 
         # Keepalived template + Kernel advisor + HA status
-        tpl = client.get("/api/ha/triggers/vip_ingest/keepalived-template?virtual_router_id=77&state=MASTER")
+        tpl = client.get("/api/ha/triggers/vip_primary/keepalived-template?virtual_router_id=77&state=MASTER")
         self.assertEqual(tpl.status_code, 200)
         self.assertIn("virtual_router_id 77", tpl.json()["template"])
-        self.assertIn("/api/ha/health/vip_ingest", tpl.json()["template"])
+        self.assertIn("/api/ha/health/vip_primary", tpl.json()["template"])
 
         adv = client.get("/api/ha/kernel-advisor")
         self.assertEqual(adv.status_code, 200)
@@ -656,26 +656,26 @@ class TestHaRestApiRbacAndCli(unittest.TestCase):
         self.assertTrue(arm.json()["ha_desired_running"])
 
         # Signal ACTIVE with force=True
-        sig_ok = client.post("/api/ha/triggers/vip_ingest/signal", json={"state": "active", "force": True})
+        sig_ok = client.post("/api/ha/triggers/vip_primary/signal", json={"state": "active", "force": True})
         self.assertEqual(sig_ok.status_code, 200)
         self.assertEqual(sig_ok.json()["state"], "active")
 
         # Health endpoint unauthenticated (whitelist): terminal failure on critical service -> 503
         self.pm.terminal_failures.add(701)
-        h_503 = client.get("/api/ha/health/vip_ingest")
+        h_503 = client.get("/api/ha/health/vip_primary")
         self.assertEqual(h_503.status_code, 503)
         self.pm.terminal_failures.clear()
         with self.TestSession() as db:
             db.get(Service, 701).status = "running"
             db.commit()
-        h_200 = client.get("/api/ha/health/vip_ingest")
+        h_200 = client.get("/api/ha/health/vip_primary")
         self.assertEqual(h_200.status_code, 200)
 
         # Detach service -> DELETE succeeds
         with self.TestSession() as db:
             db.delete(db.get(Service, 701))
             db.commit()
-        d_ok = client.delete("/api/ha/triggers/vip_ingest")
+        d_ok = client.delete("/api/ha/triggers/vip_primary")
         self.assertEqual(d_ok.status_code, 200)
 
     def test_ha_rbac_policy_operator_vs_admin(self):
@@ -699,7 +699,7 @@ class TestHaRestApiRbacAndCli(unittest.TestCase):
             return SimpleNamespace(method=method, url=SimpleNamespace(path=path))
 
         with self.TestSession() as db:
-            self.assertIsNone(authorize_http_request(_req("GET", "/api/ha/health/vip_ingest"), op_ctx, db))
+            self.assertIsNone(authorize_http_request(_req("GET", "/api/ha/health/vip_primary"), op_ctx, db))
             self.assertIsNone(authorize_http_request(_req("GET", "/api/ha/status"), op_ctx, db))
             self.assertIsNone(authorize_http_request(_req("POST", "/api/processes/701/ha-arm"), op_ctx, db))
             self.assertIsNotNone(authorize_http_request(_req("POST", "/api/ha/triggers"), op_ctx, db))

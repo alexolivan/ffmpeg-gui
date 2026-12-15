@@ -54,6 +54,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
   const [savingNodeHa, setSavingNodeHa] = useState(false);
   const [syncingSsl, setSyncingSsl] = useState(false);
   const [sslSyncMsg, setSslSyncMsg] = useState<string | null>(null);
+  const sslDisabled = (settings?.ssl_mode || 'disabled') === 'disabled';
 
   useEffect(() => {
     setHaWeight(settings?.ha_weight ?? 100);
@@ -407,13 +408,19 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
             onChange={(e) => setHaSslTriggerKey(e.target.value)}
             className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)]"
           >
-            <option value="">{t('ha.ssl.standaloneOption', 'Standalone (local ACME always runs)')}</option>
+            <option value="">{t('ha.ssl.standaloneOption', 'None — follow local SSL settings')}</option>
             {triggers.map((tr) => (
               <option key={tr.key} value={tr.key}>
                 {tr.key} ({String(tr.last_state || 'standby').toUpperCase()})
               </option>
             ))}
           </select>
+          <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">
+            {t(
+              'ha.ssl.ownerTriggerHint',
+              "Optional. Only applies when Let's Encrypt (ACME) is enabled; STANDBY nodes skip renewal."
+            )}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -427,9 +434,10 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
           </button>
           <button
             type="button"
-            disabled={syncingSsl}
+            disabled={syncingSsl || sslDisabled}
+            title={sslDisabled ? t('ha.ssl.disabledTooltip', 'SSL is disabled on this node') : undefined}
             onClick={handleSyncSslNow}
-            className="px-3 py-1.5 rounded-lg bg-brand-lime/15 border border-brand-lime/35 text-brand-lime text-xs font-bold hover:bg-brand-lime/25 disabled:opacity-40 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-brand-lime/15 border border-brand-lime/35 text-brand-lime text-xs font-bold hover:bg-brand-lime/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             {syncingSsl ? t('ha.ssl.syncing', 'Syncing...') : t('ha.ssl.syncNowBtn', 'Sync SSL Now')}
           </button>
@@ -481,7 +489,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                   disabled={Boolean(editingKey)}
                   value={form.key}
                   onChange={(e) => setForm({ ...form, key: e.target.value })}
-                  placeholder="vip_ingest"
+                  placeholder="vip_primary"
                   className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] disabled:opacity-50"
                 />
               </div>
@@ -494,7 +502,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                   required
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="VIP Ingest Primary"
+                  placeholder="Primary Cluster VIP"
                   className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                 />
               </div>
@@ -530,7 +538,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                       required
                       value={form.target_ip}
                       onChange={(e) => setForm({ ...form, target_ip: e.target.value })}
-                      placeholder="10.20.10.80"
+                      placeholder="198.51.100.10"
                       className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)]"
                     />
                   </div>
@@ -542,7 +550,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                       type="text"
                       value={form.interface_name}
                       onChange={(e) => setForm({ ...form, interface_name: e.target.value })}
-                      placeholder="eth0.20"
+                      placeholder="eth0"
                       className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)]"
                     />
                   </div>

@@ -187,8 +187,8 @@ For read-only host & database inspection over SSH (pure Python stdlib — no `sq
 
 # High Availability (HA-1) status, external Keepalived trigger signal, and VRRP health probe
 ./bin/ffmpeg-gui-ha status
-./bin/ffmpeg-gui-ha trigger vip_ingest active
-./bin/ffmpeg-gui-ha health vip_ingest
+./bin/ffmpeg-gui-ha trigger vip_primary active
+./bin/ffmpeg-gui-ha health vip_primary
 ```
 
 *HA Kernel Note*: When running `always_on` services bound explicitly to a floating Virtual IP (VIP) before failover, enable non-local binding in Linux (`sysctl -w net.ipv4.ip_nonlocal_bind=1`, or persistently in `/etc/sysctl.d/99-ffmpeg-gui-ha.conf`). Settings -> Network includes a live Kernel Advisor banner and read-only `keepalived.conf` template generator.

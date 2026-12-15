@@ -38,7 +38,7 @@ SAMPLE_MULTISOCKET_XML = """<icecast>
         <port>6130</port>
     </listen-socket>
     <listen-socket>
-        <bind-address>10.20.10.80</bind-address>
+        <bind-address>198.51.100.10</bind-address>
         <port>6130</port>
     </listen-socket>
     <listen-socket>
@@ -51,7 +51,7 @@ SAMPLE_MULTISOCKET_XML = """<icecast>
         <header name="X-Robots-Tag" value="index, noarchive" />
     </http-headers>
     <relay>
-        <server>10.20.10.226</server>
+        <server>198.51.100.26</server>
         <port>7000</port>
         <username>relay</username>
         <password>secret1</password>
@@ -121,7 +121,7 @@ SAMPLE_MULTI_SSL_UTF8_AND_YP_XML = """<?xml version="1.0" encoding="utf-8"?>
         <yp-url>http://dir.xiph.org/cgi-bin/yp-cgi</yp-url>
     </directory>
     <relay>
-        <server>10.20.10.228</server>
+        <server>198.51.100.28</server>
         <port>8050</port>
         <mount>/</mount>
         <local-mount>/legacy_backup.aacp</local-mount>
@@ -194,7 +194,7 @@ class TestIcecastXmlImporterAndParity(unittest.TestCase):
                 self.assertEqual(socks[0].findtext("bind-address"), "127.0.0.1")
                 self.assertEqual(socks[0].findtext("port"), "6130")
                 self.assertIsNone(socks[0].find("ssl"))
-                self.assertEqual(socks[1].findtext("bind-address"), "10.20.10.80")
+                self.assertEqual(socks[1].findtext("bind-address"), "198.51.100.10")
                 self.assertEqual(socks[1].findtext("port"), "6130")
                 self.assertEqual(socks[2].findtext("bind-address"), "203.0.113.10")
                 self.assertEqual(socks[2].findtext("port"), "6130")
@@ -244,7 +244,7 @@ class TestIcecastXmlImporterAndParity(unittest.TestCase):
         self.assertIn("/legacy_backup.aacp", mount_names)
         orphan = next(m for m in cfg["mounts"] if m["mount_name"] == "/legacy_backup.aacp")
         self.assertTrue(orphan["relay_enabled"])
-        self.assertEqual(orphan["relay_url"], "http://10.20.10.228:8050/")
+        self.assertEqual(orphan["relay_url"], "http://198.51.100.28:8050/")
         self.assertEqual(orphan["relay_username"], "")
         self.assertEqual(orphan["relay_password"], "")
 
@@ -414,7 +414,7 @@ class TestIcecastXmlImporterAndParity(unittest.TestCase):
         <local-mount>/upstream_v25.mp3</local-mount>
         <on-demand>0</on-demand>
         <upstream type="normal">
-            <uri>http://10.20.10.228:8050/</uri>
+            <uri>http://198.51.100.28:8050/</uri>
             <username>relay</username>
             <password>secret</password>
             <relay-shoutcast-metadata>0</relay-shoutcast-metadata>
