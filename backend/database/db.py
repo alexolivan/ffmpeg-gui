@@ -326,6 +326,12 @@ def init_db():
                 conn.execute(text("ALTER TABLE system_settings ADD COLUMN broadcast_standard TEXT DEFAULT '50hz'"))
             if "default_decklink_format" not in settings_columns:
                 conn.execute(text("ALTER TABLE system_settings ADD COLUMN default_decklink_format TEXT DEFAULT 'Hi50'"))
+            if "ha_node_id" not in settings_columns:
+                conn.execute(text("ALTER TABLE system_settings ADD COLUMN ha_node_id TEXT DEFAULT NULL"))
+            if "ha_weight" not in settings_columns:
+                conn.execute(text("ALTER TABLE system_settings ADD COLUMN ha_weight INTEGER DEFAULT 100"))
+            if "ha_ssl_trigger_key" not in settings_columns:
+                conn.execute(text("ALTER TABLE system_settings ADD COLUMN ha_ssl_trigger_key TEXT DEFAULT NULL"))
 
             # Storages table migrations
 
@@ -341,6 +347,44 @@ def init_db():
                 conn.execute(text("ALTER TABLE services ADD COLUMN is_shared_with_peers BOOLEAN DEFAULT 0"))
             if "allow_peer_lease" not in services_columns:
                 conn.execute(text("ALTER TABLE services ADD COLUMN allow_peer_lease BOOLEAN DEFAULT 0"))
+            if "ha_enabled" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_enabled BOOLEAN DEFAULT 0"))
+            if "ha_uuid" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_uuid TEXT DEFAULT NULL"))
+            if "ha_trigger_key" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_trigger_key TEXT DEFAULT NULL"))
+            if "ha_policy" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_policy TEXT DEFAULT 'master_only'"))
+            if "ha_critical_for_health" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_critical_for_health BOOLEAN DEFAULT 0"))
+            if "ha_desired_running" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_desired_running BOOLEAN DEFAULT 1"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_services_ha_uuid ON services(ha_uuid) WHERE ha_uuid IS NOT NULL"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_services_ha_trigger_key ON services(ha_trigger_key)"))
+
+            # Peer Inbound Keys HA migrations
+            res_inbound = conn.execute(text("PRAGMA table_info(peer_inbound_keys)"))
+            inbound_columns = [row[1] for row in res_inbound.fetchall()]
+            if "allow_ha_replication" not in inbound_columns:
+                conn.execute(text("ALTER TABLE peer_inbound_keys ADD COLUMN allow_ha_replication BOOLEAN DEFAULT 0"))
+            if "ha_ssl_sync_enabled" not in inbound_columns:
+                conn.execute(text("ALTER TABLE peer_inbound_keys ADD COLUMN ha_ssl_sync_enabled BOOLEAN DEFAULT 0"))
+            if "ha_group" not in inbound_columns:
+                conn.execute(text("ALTER TABLE peer_inbound_keys ADD COLUMN ha_group TEXT DEFAULT NULL"))
+            if "ha_weight" not in inbound_columns:
+                conn.execute(text("ALTER TABLE peer_inbound_keys ADD COLUMN ha_weight INTEGER DEFAULT 100"))
+
+            # Peer Remote Nodes HA migrations
+            res_remote = conn.execute(text("PRAGMA table_info(peer_remote_nodes)"))
+            remote_columns = [row[1] for row in res_remote.fetchall()]
+            if "allow_ha_replication" not in remote_columns:
+                conn.execute(text("ALTER TABLE peer_remote_nodes ADD COLUMN allow_ha_replication BOOLEAN DEFAULT 0"))
+            if "ha_ssl_sync_enabled" not in remote_columns:
+                conn.execute(text("ALTER TABLE peer_remote_nodes ADD COLUMN ha_ssl_sync_enabled BOOLEAN DEFAULT 0"))
+            if "ha_group" not in remote_columns:
+                conn.execute(text("ALTER TABLE peer_remote_nodes ADD COLUMN ha_group TEXT DEFAULT NULL"))
+            if "ha_weight" not in remote_columns:
+                conn.execute(text("ALTER TABLE peer_remote_nodes ADD COLUMN ha_weight INTEGER DEFAULT 100"))
 
             # Verify/insert schema version
             result = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_info'"))
@@ -590,6 +634,14 @@ def init_db():
             if updated_snapshots > 0:
                 db.commit()
                 logger.info(f"Backfilled compiled_snapshot for {updated_snapshots} existing Forge build(s)")
+
+            # Auto-seed ha_node_id on SystemSettings if missing (schema 2.11.0)
+            from database.models import SystemSettings
+            import uuid as _uuid_mod
+            settings_row = db.query(SystemSettings).first()
+            if settings_row and not settings_row.ha_node_id:
+                settings_row.ha_node_id = str(_uuid_mod.uuid4())
+                db.commit()
         finally:
             db.close()
     except Exception as e:

@@ -158,6 +158,12 @@ class Service(Base):
     alias = Column(String, nullable=True)
     is_shared_with_peers = Column(Boolean, default=False)
     allow_peer_lease = Column(Boolean, default=False)
+    ha_enabled = Column(Boolean, default=False)
+    ha_uuid = Column(String, unique=True, nullable=True)
+    ha_trigger_key = Column(String, index=True, nullable=True)
+    ha_policy = Column(String, default='master_only')  # 'master_only' | 'always_on'
+    ha_critical_for_health = Column(Boolean, default=False)
+    ha_desired_running = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     def _set_config_key(self, key, val):
@@ -781,6 +787,11 @@ class SystemSettings(Base):
     metrics_exporter_token = Column(String, nullable=True)
     metrics_exporter_allowed_ips = Column(Text, nullable=True)
 
+    # High Availability (HA-1) Node Identity & SSL Trigger
+    ha_node_id = Column(String, nullable=True)
+    ha_weight = Column(Integer, default=100)
+    ha_ssl_trigger_key = Column(String, nullable=True)
+
     last_updated = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
 
@@ -901,6 +912,10 @@ class PeerInboundKey(Base):
     secret_key = Column(String, nullable=False)
     allowed_services = Column(JSON, nullable=True)  # None = all shared services, or list of IDs
     status = Column(String, default='active')  # 'active', 'suspended', 'revoked'
+    allow_ha_replication = Column(Boolean, default=False)
+    ha_ssl_sync_enabled = Column(Boolean, default=False)
+    ha_group = Column(String, nullable=True)
+    ha_weight = Column(Integer, default=100)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     last_used_at = Column(DateTime, nullable=True)
 
@@ -919,7 +934,32 @@ class PeerRemoteNode(Base):
     cached_services_json = Column(JSON, default=list)
     last_seen = Column(DateTime, nullable=True)
     last_error = Column(String, nullable=True)
+    allow_ha_replication = Column(Boolean, default=False)
+    ha_ssl_sync_enabled = Column(Boolean, default=False)
+    ha_group = Column(String, nullable=True)
+    ha_weight = Column(Integer, default=100)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class HATrigger(Base):
+    """Autonomous HA role trigger driven by local VIP presence or external signal."""
+    __tablename__ = 'ha_triggers'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    key = Column(String, unique=True, index=True, nullable=False)
+    name = Column(String, nullable=False)
+    trigger_type = Column(String, default='ip_presence', nullable=False)  # 'ip_presence' | 'external_signal'
+    target_ip = Column(String, nullable=True)
+    interface_name = Column(String, nullable=True)
+    hold_off_seconds = Column(Integer, default=3, nullable=False)
+    demote_grace_seconds = Column(Integer, default=1, nullable=False)
+    flap_window_seconds = Column(Integer, default=300, nullable=False)
+    flap_threshold = Column(Integer, default=4, nullable=False)
+    health_enabled = Column(Boolean, default=False, nullable=False)
+    last_state = Column(String, default='standby', nullable=False)  # 'active' | 'standby' | 'unknown'
+    last_changed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
 
 class AuditLog(Base):
