@@ -764,6 +764,9 @@ class SettingsResponse(BaseModel):
     primary_ip: Optional[str] = None
     broadcast_standard: str = "50hz"
     default_decklink_format: Optional[str] = "Hi50"
+    ha_node_id: Optional[str] = None
+    ha_weight: Optional[int] = 100
+    ha_ssl_trigger_key: Optional[str] = None
 
 class SettingsUpdate(BaseModel):
     node_name: Optional[str] = None
@@ -820,7 +823,8 @@ class SettingsUpdate(BaseModel):
     metrics_exporter_token: Optional[str] = None
     metrics_exporter_allowed_ips: Optional[str] = None
     primary_ip: Optional[str] = None
-
+    ha_weight: Optional[int] = None
+    ha_ssl_trigger_key: Optional[str] = None
 
     @validator('brute_force_whitelist')
     def validate_brute_force_whitelist(cls, v):
@@ -883,15 +887,34 @@ class PeerInboundKeyCreate(BaseModel):
     alias: str
     endpoint: str
     allowed_services: Optional[List[Any]] = None
+    allow_ha_replication: bool = False
+    ha_ssl_sync_enabled: bool = False
+    ha_group: Optional[str] = None
+    ha_weight: int = 100
 
 class PeerInboundKeyUpdate(BaseModel):
     alias: Optional[str] = None
     status: Optional[str] = None
     allowed_services: Optional[List[Any]] = None
+    allow_ha_replication: Optional[bool] = None
+    ha_ssl_sync_enabled: Optional[bool] = None
+    ha_group: Optional[str] = None
+    ha_weight: Optional[int] = None
 
 class PeerRemoteNodeCreate(BaseModel):
     join_token: str
     name: Optional[str] = None
+    allow_ha_replication: bool = False
+    ha_ssl_sync_enabled: bool = False
+    ha_group: Optional[str] = None
+    ha_weight: int = 100
+
+class PeerRemoteNodeUpdate(BaseModel):
+    name: Optional[str] = None
+    allow_ha_replication: Optional[bool] = None
+    ha_ssl_sync_enabled: Optional[bool] = None
+    ha_group: Optional[str] = None
+    ha_weight: Optional[int] = None
 
 def verify_token(request: Request = None, db: Session = Depends(get_db)) -> str:
     import secrets
@@ -1263,6 +1286,9 @@ def make_settings_response(settings, current_request_port: Optional[int] = None)
         res["default_decklink_format"] = "Hi59" if b_std == "60hz" else "Hi50"
     else:
         res["default_decklink_format"] = str(dl_fmt).strip()
+    res["ha_node_id"] = getattr(settings, "ha_node_id", None)
+    res["ha_weight"] = int(getattr(settings, "ha_weight", 100) or 100)
+    res["ha_ssl_trigger_key"] = getattr(settings, "ha_ssl_trigger_key", None)
 
     # Resolve primary LAN IP for node identification & scraper targets
     primary_ip = None
@@ -1775,6 +1801,18 @@ def update_settings(settings_in: SettingsUpdate, request: Request, db: Session =
         settings.metrics_exporter_token = settings_in.metrics_exporter_token.strip() if settings_in.metrics_exporter_token else None
     if settings_in.metrics_exporter_allowed_ips is not None:
         settings.metrics_exporter_allowed_ips = settings_in.metrics_exporter_allowed_ips.strip() if settings_in.metrics_exporter_allowed_ips else None
+    if settings_in.ha_weight is not None:
+        settings.ha_weight = max(1, min(10000, int(settings_in.ha_weight)))
+    if settings_in.ha_ssl_trigger_key is not None:
+        clean_ssl_key = settings_in.ha_ssl_trigger_key.strip()
+        if not clean_ssl_key:
+            settings.ha_ssl_trigger_key = None
+        else:
+            from database.models import HATrigger
+            trig_exists = db.query(HATrigger).filter(HATrigger.key == clean_ssl_key).first()
+            if not trig_exists:
+                raise HTTPException(status_code=400, detail=f"Unknown HA trigger key for SSL ownership: '{clean_ssl_key}'")
+            settings.ha_ssl_trigger_key = clean_ssl_key
 
     db.commit()
     db.refresh(settings)
@@ -10972,6 +11010,18 @@ def get_ssl_status():
     return status_data
 
 
+async def _maybe_push_ha_ssl(db: Session) -> Optional[dict]:
+    owner_info = ha_manager.get_ssl_owner_state(db)
+    ssl_key = owner_info.get("ha_ssl_trigger_key")
+    if ssl_key and owner_info.get("is_standby"):
+        return {"skipped": True, "reason": f"standby_for_trigger:{ssl_key}"}
+    try:
+        return await ha_manager.push_ssl_to_ha_peers(db_session=db, force=False)
+    except Exception as exc:
+        logger.warning(f"Post-SSL update HA peer push failed softly: {exc}")
+        return {"pushed": 0, "failed": 1, "errors": [str(exc)]}
+
+
 @app.post("/api/settings/ssl/upload-custom")
 async def upload_custom_ssl(cert_file: UploadFile = File(...), key_file: UploadFile = File(...), db: Session = Depends(get_db)):
     from services.cert_manager import CertificateManager
@@ -10984,7 +11034,8 @@ async def upload_custom_ssl(cert_file: UploadFile = File(...), key_file: UploadF
         raise HTTPException(status_code=400, detail=err or "Invalid SSL certificate or keypair.")
     
     reloaded = await process_manager.reload_ssl_services(db_session=db)
-    return {"success": True, "status": cert_mgr.get_cert_status(), "reloaded_services": reloaded}
+    ha_sync = await _maybe_push_ha_ssl(db)
+    return {"success": True, "status": cert_mgr.get_cert_status(), "reloaded_services": reloaded, "ha_ssl_sync": ha_sync}
 
 
 class AcmeRenewRequest(BaseModel):
@@ -11037,7 +11088,8 @@ async def renew_ssl_certificate(body: Optional[AcmeRenewRequest] = None, db: Ses
         db.commit()
 
     reloaded = await process_manager.reload_ssl_services(db_session=db)
-    return {"success": True, "message": msg, "status": cert_mgr.get_cert_status(), "reloaded_services": reloaded}
+    ha_sync = await _maybe_push_ha_ssl(db)
+    return {"success": True, "message": msg, "status": cert_mgr.get_cert_status(), "reloaded_services": reloaded, "ha_ssl_sync": ha_sync}
 
 
 ACME_CHALLENGES: dict[str, str] = {}
@@ -11914,6 +11966,10 @@ def serialize_peer_inbound_key(k: PeerInboundKey) -> dict:
         "alias": k.alias,
         "token_id": k.token_id,
         "allowed_services": k.allowed_services,
+        "allow_ha_replication": bool(getattr(k, "allow_ha_replication", False)),
+        "ha_ssl_sync_enabled": bool(getattr(k, "ha_ssl_sync_enabled", False)),
+        "ha_group": getattr(k, "ha_group", None),
+        "ha_weight": int(getattr(k, "ha_weight", 100) or 100),
         "status": k.status,
         "created_at": k.created_at.isoformat() + "Z" if k.created_at else None,
         "last_used_at": k.last_used_at.isoformat() + "Z" if k.last_used_at else None,
@@ -11925,6 +11981,10 @@ def serialize_peer_remote_node(node: PeerRemoteNode) -> dict:
         "name": node.name,
         "base_url": node.base_url,
         "token_id": node.token_id,
+        "allow_ha_replication": bool(getattr(node, "allow_ha_replication", False)),
+        "ha_ssl_sync_enabled": bool(getattr(node, "ha_ssl_sync_enabled", False)),
+        "ha_group": getattr(node, "ha_group", None),
+        "ha_weight": int(getattr(node, "ha_weight", 100) or 100),
         "status": node.status,
         "latency_ms": node.latency_ms,
         "catalog_version": node.catalog_version,
@@ -12048,6 +12108,10 @@ def create_peer_inbound_key(req: PeerInboundKeyCreate, db: Session = Depends(get
         token_id=token_id,
         secret_key=secret_key,
         allowed_services=req.allowed_services,
+        allow_ha_replication=bool(req.allow_ha_replication),
+        ha_ssl_sync_enabled=bool(req.ha_ssl_sync_enabled),
+        ha_group=req.ha_group.strip() if req.ha_group and req.ha_group.strip() else None,
+        ha_weight=max(1, min(10000, int(req.ha_weight or 100))),
         status="active"
     )
     db.add(inbound_key)
@@ -12059,6 +12123,10 @@ def create_peer_inbound_key(req: PeerInboundKeyCreate, db: Session = Depends(get
         "alias": inbound_key.alias,
         "token_id": inbound_key.token_id,
         "join_token": join_token,
+        "allow_ha_replication": bool(inbound_key.allow_ha_replication),
+        "ha_ssl_sync_enabled": bool(inbound_key.ha_ssl_sync_enabled),
+        "ha_group": inbound_key.ha_group,
+        "ha_weight": inbound_key.ha_weight,
         "status": inbound_key.status,
         "created_at": inbound_key.created_at.isoformat() + "Z" if inbound_key.created_at else None
     }
@@ -12078,6 +12146,14 @@ def update_peer_inbound_key(key_id: int, req: PeerInboundKeyUpdate, db: Session 
         key.status = req.status
     if req.allowed_services is not None:
         key.allowed_services = req.allowed_services
+    if req.allow_ha_replication is not None:
+        key.allow_ha_replication = bool(req.allow_ha_replication)
+    if req.ha_ssl_sync_enabled is not None:
+        key.ha_ssl_sync_enabled = bool(req.ha_ssl_sync_enabled)
+    if req.ha_group is not None:
+        key.ha_group = req.ha_group.strip() if req.ha_group.strip() else None
+    if req.ha_weight is not None:
+        key.ha_weight = max(1, min(10000, int(req.ha_weight)))
     db.commit()
     db.refresh(key)
     return serialize_peer_inbound_key(key)
@@ -12115,6 +12191,10 @@ def create_peer_remote_node(req: PeerRemoteNodeCreate, db: Session = Depends(get
         base_url=token_data["endpoint"],
         token_id=token_data["token_id"],
         secret_key=token_data["secret_key"],
+        allow_ha_replication=bool(req.allow_ha_replication),
+        ha_ssl_sync_enabled=bool(req.ha_ssl_sync_enabled),
+        ha_group=req.ha_group.strip() if req.ha_group and req.ha_group.strip() else None,
+        ha_weight=max(1, min(10000, int(req.ha_weight or 100))),
         status="offline"
     )
     db.add(node)
@@ -12127,6 +12207,27 @@ def create_peer_remote_node(req: PeerRemoteNodeCreate, db: Session = Depends(get
     except Exception as e:
         logger.warning(f"Initial sync failed for peer node {node.id}: {e}")
 
+    return serialize_peer_remote_node(node)
+
+@app.put("/api/peers/remote-nodes/{node_id}")
+def update_peer_remote_node(node_id: int, req: PeerRemoteNodeUpdate, db: Session = Depends(get_db)):
+    node = db.query(PeerRemoteNode).get(node_id)
+    if not node:
+        raise HTTPException(status_code=404, detail="Remote node not found")
+    if req.name is not None:
+        if not req.name.strip():
+            raise HTTPException(status_code=400, detail="Node name cannot be empty")
+        node.name = req.name.strip()
+    if req.allow_ha_replication is not None:
+        node.allow_ha_replication = bool(req.allow_ha_replication)
+    if req.ha_ssl_sync_enabled is not None:
+        node.ha_ssl_sync_enabled = bool(req.ha_ssl_sync_enabled)
+    if req.ha_group is not None:
+        node.ha_group = req.ha_group.strip() if req.ha_group.strip() else None
+    if req.ha_weight is not None:
+        node.ha_weight = max(1, min(10000, int(req.ha_weight)))
+    db.commit()
+    db.refresh(node)
     return serialize_peer_remote_node(node)
 
 @app.post("/api/peers/remote-nodes/{node_id}/sync")

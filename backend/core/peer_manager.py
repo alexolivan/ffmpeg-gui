@@ -1,5 +1,6 @@
 import json
 import time
+import asyncio
 import logging
 import hashlib
 import datetime
@@ -7,7 +8,7 @@ from typing import Dict, Any, List, Optional, Tuple
 import requests
 
 from core.peer_crypto import PeerCrypto
-from database.models import Service, PeerInboundKey, PeerRemoteNode
+from database.models import Service, PeerInboundKey, PeerRemoteNode, SystemSettings
 
 logger = logging.getLogger("PeerManager")
 
@@ -347,6 +348,7 @@ class PeerManager:
 
         action = req.get("action")
         cat_ver, cat_hash = self.get_catalog_version_and_hash(db_session)
+        ha_ssl_consented = bool(getattr(inbound_key, "allow_ha_replication", False) and getattr(inbound_key, "ha_ssl_sync_enabled", False))
 
         res_payload: Dict[str, Any] = {}
 
@@ -362,6 +364,8 @@ class PeerManager:
                     "hash": cat_hash,
                     "services": catalog
                 }
+            if ha_ssl_consented:
+                res_payload.update(self._build_ssl_discovery_metadata(db_session))
 
         elif action == "GET_RESOURCE_LOCKS":
             from core.resource_lock_manager import resource_lock_manager
@@ -552,11 +556,216 @@ class PeerManager:
                     del self._active_remote_leases[svc_id]
             res_payload = {"status": "LEASE_RELEASED"}
 
+        elif action in ("HA_SSL_SYNC", "HA_SSL_STATUS", "HA_SSL_PULL"):
+            if not ha_ssl_consented:
+                return 403, {"detail": "HA SSL replication consent not enabled for this inbound key"}
+            if action == "HA_SSL_STATUS":
+                meta = self._get_local_ssl_status_payload(db_session)
+                res_payload = {"status": "OK", **meta}
+            elif action == "HA_SSL_PULL":
+                res_payload = self._build_ssl_pull_payload(db_session)
+            else:
+                res_payload = self._handle_inbound_ssl_sync(
+                    req=req,
+                    peer_label=inbound_key.alias or token_id,
+                    process_manager=process_manager,
+                )
+
         else:
             res_payload = {"status": "ERROR", "detail": f"Unknown action: {action}"}
 
         encrypted_res = PeerCrypto.encrypt_payload(res_payload, inbound_key.secret_key)
         return 200, encrypted_res
+
+    def _get_local_ssl_status_payload(self, db_session) -> Dict[str, Any]:
+        try:
+            from services.cert_manager import CertificateManager
+            from core.ha_manager import ha_manager
+        except ImportError:
+            from backend.services.cert_manager import CertificateManager
+            from backend.core.ha_manager import ha_manager
+
+        cert_mgr = CertificateManager()
+        status = cert_mgr.get_cert_status()
+        sha256 = cert_mgr.get_cert_fingerprint_sha256()
+        owner_info = ha_manager.get_ssl_owner_state(db_session)
+        return {
+            "sha256": sha256,
+            "valid": bool(status.get("valid", False)),
+            "domain": status.get("domain"),
+            "expires_at": status.get("expires_at"),
+            "mode": status.get("mode"),
+            "ssl_trigger_state": owner_info.get("state"),
+        }
+
+    def _build_ssl_discovery_metadata(self, db_session) -> Dict[str, Any]:
+        meta = self._get_local_ssl_status_payload(db_session)
+        return {
+            "ssl_cert_sha256": meta.get("sha256") if meta.get("valid") else None,
+            "ssl_not_after": meta.get("expires_at") if meta.get("valid") else None,
+            "ssl_trigger_state": meta.get("ssl_trigger_state"),
+        }
+
+    def _build_ssl_pull_payload(self, db_session) -> Dict[str, Any]:
+        try:
+            from services.cert_manager import CertificateManager
+            from core.ha_manager import ha_manager
+        except ImportError:
+            from backend.services.cert_manager import CertificateManager
+            from backend.core.ha_manager import ha_manager
+
+        cert_mgr = CertificateManager()
+        pair = cert_mgr.read_cert_pair_pem()
+        if not pair:
+            return {"status": "NO_CERT"}
+        cert_bytes, key_bytes = pair
+        status = cert_mgr.get_cert_status()
+        sha256 = cert_mgr.get_cert_fingerprint_sha256()
+        owner_info = ha_manager.get_ssl_owner_state(db_session)
+        return {
+            "status": "OK",
+            "fullchain_pem": cert_bytes.decode("utf-8"),
+            "privkey_pem": key_bytes.decode("utf-8"),
+            "sha256": sha256,
+            "domain": status.get("domain"),
+            "not_after": status.get("expires_at"),
+            "source_mode": status.get("mode") or "custom",
+            "ssl_trigger_state": owner_info.get("state"),
+        }
+
+    @staticmethod
+    def _trigger_local_ssl_reload(process_manager: Any) -> None:
+        if process_manager is None or not hasattr(process_manager, "reload_ssl_services"):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(process_manager.reload_ssl_services())
+        except RuntimeError:
+            try:
+                asyncio.run(process_manager.reload_ssl_services())
+            except Exception as err:
+                logger.warning(f"Async SSL service reload failed after replication: {err}")
+
+    def _install_replicated_ssl(
+        self,
+        fullchain_pem: Any,
+        privkey_pem: Any,
+        peer_label: str,
+        process_manager: Any = None,
+        force: bool = False,
+        direction: str = "push",
+        domain_hint: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if not isinstance(fullchain_pem, str) or not isinstance(privkey_pem, str) or not fullchain_pem.strip() or not privkey_pem.strip():
+            return {"status": "ERROR", "detail": "Missing or invalid PEM certificate payload"}
+
+        try:
+            from services.cert_manager import CertificateManager
+            from core.audit_logger import audit_logger
+        except ImportError:
+            from backend.services.cert_manager import CertificateManager
+            from backend.core.audit_logger import audit_logger
+
+        cert_bytes = fullchain_pem.encode("utf-8")
+        key_bytes = privkey_pem.encode("utf-8")
+        cert_mgr = CertificateManager()
+
+        valid, err = cert_mgr.validate_keypair(cert_bytes, key_bytes)
+        if not valid:
+            return {"status": "ERROR", "detail": err or "Certificate keypair validation failed"}
+
+        incoming_sha = hashlib.sha256(cert_bytes).hexdigest()
+        current_sha = cert_mgr.get_cert_fingerprint_sha256()
+        if not force and current_sha and current_sha == incoming_sha:
+            return {"status": "UNCHANGED", "sha256": current_sha}
+
+        ok, save_err = cert_mgr.save_custom_cert(
+            cert_bytes,
+            key_bytes,
+            mode="acme_replica",
+            extra_meta={"replicated_from": peer_label, "sync_direction": direction},
+        )
+        if not ok:
+            return {"status": "ERROR", "detail": save_err or "Failed to persist replicated SSL certificate"}
+
+        self._trigger_local_ssl_reload(process_manager)
+        try:
+            status = cert_mgr.get_cert_status()
+            dom = status.get("domain") or domain_hint or "ssl"
+            audit_logger.log(
+                action="HA_SSL_SYNC",
+                target_type="ssl",
+                target_id=str(dom),
+                target_name=str(dom),
+                summary=f"Installed replicated SSL certificate ({direction}) from peer '{peer_label}'",
+                changes={"sha256": incoming_sha, "mode": "acme_replica", "direction": direction, "peer": peer_label},
+                channel="p2p",
+                username="ha-ssl-sync",
+            )
+        except Exception:
+            pass
+        return {"status": "INSTALLED", "sha256": incoming_sha, "mode": "acme_replica"}
+
+    def _handle_inbound_ssl_sync(self, req: Dict[str, Any], peer_label: str, process_manager: Any = None) -> Dict[str, Any]:
+        return self._install_replicated_ssl(
+            fullchain_pem=req.get("fullchain_pem"),
+            privkey_pem=req.get("privkey_pem"),
+            peer_label=peer_label,
+            process_manager=process_manager,
+            force=bool(req.get("force", False)),
+            direction="inbound_push",
+            domain_hint=req.get("domain"),
+        )
+
+    def _reconcile_ssl_on_peer_sync(self, db_session, node: PeerRemoteNode, dec_res: Dict[str, Any]) -> None:
+        """Perform automatic ACTIVE->STANDBY catch-up SSL sync upon remote peer reconnect/discovery."""
+        if not (getattr(node, "allow_ha_replication", False) and getattr(node, "ha_ssl_sync_enabled", False)):
+            return
+        if "ssl_cert_sha256" not in dec_res and "ssl_trigger_state" not in dec_res:
+            return
+
+        try:
+            from services.cert_manager import CertificateManager
+            from core.ha_manager import ha_manager
+        except ImportError:
+            from backend.services.cert_manager import CertificateManager
+            from backend.core.ha_manager import ha_manager
+
+        owner_info = ha_manager.get_ssl_owner_state(db_session)
+        local_role = owner_info.get("state")
+        remote_sha = dec_res.get("ssl_cert_sha256")
+        remote_role = dec_res.get("ssl_trigger_state")
+
+        cert_mgr = CertificateManager()
+        local_sha = cert_mgr.get_cert_fingerprint_sha256()
+
+        if local_role == "active" and remote_role != "active":
+            pair = cert_mgr.read_cert_pair_pem()
+            if pair and local_sha and local_sha != remote_sha:
+                status = cert_mgr.get_cert_status()
+                push_payload = {
+                    "action": "HA_SSL_SYNC",
+                    "fullchain_pem": pair[0].decode("utf-8"),
+                    "privkey_pem": pair[1].decode("utf-8"),
+                    "sha256": local_sha,
+                    "domain": status.get("domain"),
+                    "not_after": status.get("expires_at"),
+                    "source_mode": status.get("mode") or "custom",
+                    "force": False,
+                }
+                self._send_rpc_to_node(db_session, node.id, push_payload)
+        elif local_role == "standby" and remote_role == "active" and remote_sha and remote_sha != local_sha:
+            ok, pull_res, _ = self._send_rpc_to_node(db_session, node.id, {"action": "HA_SSL_PULL"})
+            if ok and isinstance(pull_res, dict) and pull_res.get("status") == "OK":
+                self._install_replicated_ssl(
+                    fullchain_pem=pull_res.get("fullchain_pem"),
+                    privkey_pem=pull_res.get("privkey_pem"),
+                    peer_label=node.name or node.token_id,
+                    process_manager=ha_manager.process_manager,
+                    force=False,
+                    direction="reconnect_pull",
+                    domain_hint=pull_res.get("domain"),
+                )
 
     def sync_remote_node(self, arg1, arg2) -> Tuple[bool, Optional[str]]:
         """
@@ -616,6 +825,10 @@ class PeerManager:
                 node.catalog_version = dec_res.get("version", 0)
 
             db_session.commit()
+            try:
+                self._reconcile_ssl_on_peer_sync(db_session, node, dec_res)
+            except Exception as ssl_sync_err:
+                logger.warning(f"Peer SSL catch-up sync error for node {node.id}: {ssl_sync_err}")
             return True, None
 
         except Exception as e:

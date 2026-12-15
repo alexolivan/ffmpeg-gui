@@ -932,6 +932,141 @@ class HAManager:
             })
         return result
 
+    def get_ssl_owner_state(self, db: Any) -> Dict[str, Any]:
+        """Return configured ha_ssl_trigger_key and its local committed state ('active'|'standby'|None)."""
+        try:
+            from database.models import SystemSettings
+        except ImportError:
+            from backend.database.models import SystemSettings
+
+        settings = db.query(SystemSettings).first()
+        ssl_trigger_key = getattr(settings, "ha_ssl_trigger_key", None) if settings else None
+        if not ssl_trigger_key:
+            return {"ha_ssl_trigger_key": None, "state": None, "is_standby": False}
+        state = self.get_trigger_state(ssl_trigger_key)
+        return {
+            "ha_ssl_trigger_key": ssl_trigger_key,
+            "state": state,
+            "is_standby": state != "active",
+        }
+
+    async def push_ssl_to_ha_peers(self, db_session: Any = None, force: bool = False) -> Dict[str, Any]:
+        """Push active SSL certificate pair over encrypted P2P RPC to consenting HA peer nodes."""
+        try:
+            from services.cert_manager import CertificateManager
+        except ImportError:
+            from backend.services.cert_manager import CertificateManager
+
+        cert_mgr = CertificateManager()
+        pair = cert_mgr.read_cert_pair_pem()
+        if not pair:
+            return {
+                "pushed": 0,
+                "unchanged": 0,
+                "failed": 0,
+                "skipped": 0,
+                "errors": ["No valid local SSL certificate pair"],
+                "results": [],
+            }
+
+        cert_bytes, key_bytes = pair
+        status = cert_mgr.get_cert_status()
+        sha256 = cert_mgr.get_cert_fingerprint_sha256()
+
+        def _push_with_db(db_obj: Any) -> Tuple[List[Dict[str, Any]], int, int, int, List[str]]:
+            try:
+                from database.models import PeerRemoteNode
+                from core.peer_manager import peer_manager
+            except ImportError:
+                from backend.database.models import PeerRemoteNode
+                from backend.core.peer_manager import peer_manager
+
+            peers = (
+                db_obj.query(PeerRemoteNode)
+                .filter(
+                    PeerRemoteNode.allow_ha_replication == True,
+                    PeerRemoteNode.ha_ssl_sync_enabled == True,
+                )
+                .order_by(PeerRemoteNode.id)
+                .all()
+            )
+            peer_list = [{"id": p.id, "name": p.name} for p in peers]
+            if not peer_list:
+                return [], 0, 0, 0, []
+
+            payload = {
+                "action": "HA_SSL_SYNC",
+                "fullchain_pem": cert_bytes.decode("utf-8"),
+                "privkey_pem": key_bytes.decode("utf-8"),
+                "sha256": sha256,
+                "domain": status.get("domain"),
+                "not_after": status.get("expires_at"),
+                "source_mode": status.get("mode") or "custom",
+                "force": bool(force),
+            }
+
+            results: List[Dict[str, Any]] = []
+            errors: List[str] = []
+            pushed = 0
+            unchanged = 0
+            failed = 0
+
+            for peer_info in peer_list:
+                ok, res, err = peer_manager._send_rpc_to_node(db_obj, peer_info["id"], payload)
+                if not ok or not isinstance(res, dict):
+                    failed += 1
+                    msg = err or "RPC transport failure"
+                    errors.append(f"{peer_info['name']}: {msg}")
+                    results.append({"node_id": peer_info["id"], "name": peer_info["name"], "status": "error", "detail": msg})
+                    continue
+
+                rpc_status = str(res.get("status") or "").upper()
+                if rpc_status == "INSTALLED":
+                    pushed += 1
+                    results.append({"node_id": peer_info["id"], "name": peer_info["name"], "status": "installed", "sha256": res.get("sha256")})
+                elif rpc_status == "UNCHANGED":
+                    unchanged += 1
+                    results.append({"node_id": peer_info["id"], "name": peer_info["name"], "status": "unchanged", "sha256": res.get("sha256")})
+                else:
+                    failed += 1
+                    detail = res.get("detail") or f"Unexpected status: {rpc_status}"
+                    errors.append(f"{peer_info['name']}: {detail}")
+                    results.append({"node_id": peer_info["id"], "name": peer_info["name"], "status": "error", "detail": detail})
+
+            return results, pushed, unchanged, failed, errors
+
+        if self.db_session_factory is not None:
+            def _worker() -> Tuple[List[Dict[str, Any]], int, int, int, List[str]]:
+                with self.db_session_factory() as thread_db:
+                    return _push_with_db(thread_db)
+
+            results, pushed, unchanged, failed, errors = await asyncio.to_thread(_worker)
+        elif db_session is not None:
+            results, pushed, unchanged, failed, errors = _push_with_db(db_session)
+        else:
+            return {"pushed": 0, "unchanged": 0, "failed": 0, "skipped": 0, "errors": ["No DB session available"], "results": []}
+
+        if results:
+            domain_label = status.get("domain") or "ssl"
+            self._audit_event(
+                action="HA_SSL_SYNC",
+                target_type="ssl",
+                target_id=str(domain_label),
+                target_name=str(domain_label),
+                summary=f"SSL distribution to {len(results)} HA peer(s): {pushed} installed, {unchanged} unchanged, {failed} failed",
+                changes={"sha256": sha256, "pushed": pushed, "unchanged": unchanged, "failed": failed, "results": results},
+            )
+
+        return {
+            "pushed": pushed,
+            "unchanged": unchanged,
+            "failed": failed,
+            "skipped": 0,
+            "sha256": sha256,
+            "errors": errors,
+            "results": results,
+        }
+
     def _audit_event(
         self,
         action: str,

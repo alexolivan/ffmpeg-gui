@@ -548,7 +548,7 @@ def init_db():
                     cert_status = cert_mgr.get_cert_status()
                     if "ssl" in config:
                         mode = config["ssl"].get("mode", "disabled")
-                        is_ssl_acme = (mode == "acme" and cert_status.get("valid", False) and cert_status.get("mode") == "acme")
+                        is_ssl_acme = (mode == "acme" and cert_status.get("valid", False) and cert_status.get("mode") in ("acme", "acme_replica"))
                 except Exception:
                     pass
 

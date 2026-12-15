@@ -2012,6 +2012,22 @@ class TaskManager:
 
     async def _execute_ssl_renew(self, log_info, log_error):
         from services.cert_manager import CertificateManager
+        try:
+            from core.ha_manager import ha_manager
+        except ImportError:
+            from backend.core.ha_manager import ha_manager
+
+        if self.db_session_factory:
+            with self.db_session_factory() as db:
+                owner_info = ha_manager.get_ssl_owner_state(db)
+            ssl_trigger_key = owner_info.get("ha_ssl_trigger_key")
+            if ssl_trigger_key and owner_info.get("is_standby"):
+                log_info(
+                    f"Skipping ACME SSL renewal: local node is STANDBY for HA SSL trigger '{ssl_trigger_key}'. "
+                    "Certificate updates are replicated from the ACTIVE node."
+                )
+                return
+
         cert_mgr = CertificateManager()
         status = cert_mgr.get_cert_status()
         log_info(f"Checking SSL certificate status: {status['status']} (expires in {status['days_remaining']} days).")
@@ -2030,3 +2046,13 @@ class TaskManager:
                 log_info(f"Cascade reloaded {len(reloaded)} active SSL-enabled service(s): {', '.join([s['name'] for s in reloaded])}.")
             else:
                 log_info("No active SSL-enabled services requiring restart.")
+
+        try:
+            sync_summary = await ha_manager.push_ssl_to_ha_peers()
+            if sync_summary.get("pushed") or sync_summary.get("unchanged") or sync_summary.get("failed"):
+                log_info(
+                    f"HA SSL replication summary: pushed={sync_summary.get('pushed', 0)}, "
+                    f"unchanged={sync_summary.get('unchanged', 0)}, failed={sync_summary.get('failed', 0)}."
+                )
+        except Exception as ssl_push_err:
+            log_error(f"HA SSL replication to peers encountered an error: {ssl_push_err}")
