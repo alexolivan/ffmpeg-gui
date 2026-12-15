@@ -13,6 +13,7 @@ import {
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaBadge } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 
 interface DesktopPreviewModalProps {
@@ -273,6 +274,7 @@ export const DesktopPreviewModal: React.FC<DesktopPreviewModalProps> = ({
                 }`}>
                   {isKiosk ? `Kiosk (${kioskCfg?.engine_id || 'chromium'}) • Display :${displayNum}` : `Display :${displayNum} • ${resolution}`}
                 </span>
+                <ServiceHaBadge service={currentProcess} />
                 <PermissionLevelBadge level={svcLevel} />
                 {isViewOnly && (
                   <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-[var(--input-bg)] text-[var(--text-secondary)] border-[var(--glass-border)] uppercase">

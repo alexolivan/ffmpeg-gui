@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { hasVideo as hasVideoHelper } from '../cards/UnifiedServiceCard';
 import { ServiceNotificationMuteBadge } from '../cards/ServiceNotificationMuteControl';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { EngineLogo } from '../common/EngineLogo';
 import { HlsPlayer } from '../common/HlsPlayer';
 import { copyToClipboard } from '../../utils/clipboard';
@@ -337,6 +338,7 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
                 </span>
                 <PermissionLevelBadge level={svcLevel} />
                 <ServiceNotificationMuteBadge service={currentProcess} />
+                <ServiceHaBadge service={currentProcess} />
               </div>
               <p className="text-[var(--text-secondary)] text-xs uppercase tracking-wider mt-0.5">
                 {isHlsLocal
@@ -1055,6 +1057,14 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
                 {actionPending[currentProcess.id] === 'starting' ? 'STARTING...' : 'START SERVICE'}
               </button>
             ))}
+
+            {!isRunning && (
+              <ServiceHaArmButton
+                service={currentProcess}
+                canOperate={hasMinLevel(svcLevel, 'operate')}
+                API={API}
+              />
+            )}
 
             <button
               onClick={onClose}

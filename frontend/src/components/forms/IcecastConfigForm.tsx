@@ -28,6 +28,7 @@ import {
   IcecastHttpHeadersEditor,
   type IcecastHttpHeader,
 } from './icecast/IcecastHttpHeadersEditor';
+import { ServiceHaSection } from './ServiceHaSection';
 
 interface IcecastConfigFormProps {
   initialConfig?: any;
@@ -125,6 +126,16 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
   // Peer Federation & Sharing
   const [isSharedWithPeers, setIsSharedWithPeers] = useState<boolean>(Boolean(initialConfig?.is_shared_with_peers));
   const [allowPeerLease, setAllowPeerLease] = useState<boolean>(Boolean(initialConfig?.allow_peer_lease));
+
+  // High Availability (HA-1)
+  const [haEnabled, setHaEnabled] = useState<boolean>(Boolean(initialConfig?.ha_enabled));
+  const [haTriggerKey, setHaTriggerKey] = useState<string>(initialConfig?.ha_trigger_key || '');
+  const [haPolicy, setHaPolicy] = useState<'master_only' | 'always_on'>(
+    initialConfig?.ha_policy === 'always_on' ? 'always_on' : 'master_only'
+  );
+  const [haCriticalForHealth, setHaCriticalForHealth] = useState<boolean>(
+    Boolean(initialConfig?.ha_critical_for_health)
+  );
 
   // Mountpoints
   const [mounts, setMounts] = useState<MountpointConfig[]>(
@@ -485,7 +496,11 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
       watchdog_retries: Number(watchdogRetries) || 5,
       log_storage_id: logStorageId ? Number(logStorageId) : null,
       is_shared_with_peers: isSharedWithPeers,
-      allow_peer_lease: allowPeerLease,
+      allow_peer_lease: haEnabled ? false : allowPeerLease,
+      ha_enabled: haEnabled,
+      ha_trigger_key: haEnabled ? haTriggerKey || null : null,
+      ha_policy: haPolicy,
+      ha_critical_for_health: haEnabled ? haCriticalForHealth : false,
       config: {
         auto_start: autoStart,
         startup_order: Number(startupOrder) || 1,
@@ -1214,13 +1229,13 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
 
             <label
               className={`flex items-start gap-2.5 select-none transition-opacity ${
-                !isSharedWithPeers ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                !isSharedWithPeers || haEnabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
               }`}
             >
               <input
                 type="checkbox"
-                disabled={!isSharedWithPeers}
-                checked={isSharedWithPeers && allowPeerLease}
+                disabled={!isSharedWithPeers || haEnabled}
+                checked={!haEnabled && isSharedWithPeers && allowPeerLease}
                 onChange={(e) => setAllowPeerLease(e.target.checked)}
                 className="mt-0.5 rounded text-cyan-400 disabled:cursor-not-allowed"
               />
@@ -1235,6 +1250,24 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
             </label>
           </div>
         </div>
+
+        <ServiceHaSection
+          API={API}
+          haEnabled={haEnabled}
+          haTriggerKey={haTriggerKey}
+          haPolicy={haPolicy}
+          haCriticalForHealth={haCriticalForHealth}
+          autoStart={autoStart}
+          onChange={(u) => {
+            if (u.ha_enabled !== undefined) {
+              setHaEnabled(u.ha_enabled);
+              if (u.ha_enabled) setAllowPeerLease(false);
+            }
+            if (u.ha_trigger_key !== undefined) setHaTriggerKey(u.ha_trigger_key);
+            if (u.ha_policy !== undefined) setHaPolicy(u.ha_policy);
+            if (u.ha_critical_for_health !== undefined) setHaCriticalForHealth(u.ha_critical_for_health);
+          }}
+        />
       </div>
 
       {/* ── Fixed/Sticky Action Footer ── */}

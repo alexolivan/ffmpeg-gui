@@ -44,6 +44,7 @@ interface ServicesViewProps {
   onStopService: (procId: number, procName?: string) => void;
   onRestartService: (procId: number, name: string) => void;
   onReloadService?: (procId: number, name?: string) => void;
+  onHaArmService?: (procId: number, armed: boolean) => Promise<void> | void;
   onDeleteProcess: (proc: any) => void;
   onSelectedProcess: (proc: any) => void;
   importFileRef: React.RefObject<HTMLInputElement | null>;
@@ -83,6 +84,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
   onStopService,
   onRestartService,
   onReloadService,
+  onHaArmService,
   onDeleteProcess,
   onSelectedProcess,
   importFileRef,
@@ -161,6 +163,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
           onStopService={onStopService}
           onRestartService={onRestartService}
           onReloadService={onReloadService}
+          onHaArmService={onHaArmService}
           onEditProcess={onEditProcess}
           onCloneProcess={onCloneProcess}
           onDeleteProcess={onDeleteProcess}
@@ -184,6 +187,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
           onStopService={onStopService}
           onRestartService={onRestartService}
           onReloadService={onReloadService}
+          onHaArmService={onHaArmService}
           onEditProcess={onEditProcess}
           onCloneProcess={onCloneProcess}
           onDeleteProcess={onDeleteProcess}
@@ -204,6 +208,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
           onStartService={onStartService}
           onStopService={onStopService}
           onRestartService={onRestartService}
+          onHaArmService={onHaArmService}
           onEditProcess={onEditProcess}
           onCloneProcess={onCloneProcess}
           onDeleteProcess={onDeleteProcess}
@@ -224,6 +229,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
           onStartService={onStartService}
           onStopService={onStopService}
           onRestartService={onRestartService}
+          onHaArmService={onHaArmService}
           onEditProcess={onEditProcess}
           onCloneProcess={onCloneProcess}
           onDeleteProcess={onDeleteProcess}
@@ -244,6 +250,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
           onStartService={onStartService}
           onStopService={onStopService}
           onRestartService={onRestartService}
+          onHaArmService={onHaArmService}
           onEditProcess={onEditProcess}
           onCloneProcess={onCloneProcess}
           onDeleteProcess={onDeleteProcess}
@@ -270,6 +277,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
         onStartService={onStartService}
         onStopService={onStopService}
         onRestartService={onRestartService}
+        onHaArmService={onHaArmService}
         onEditProcess={onEditProcess}
         onCloneProcess={onCloneProcess}
         onDeleteProcess={onDeleteProcess}

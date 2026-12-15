@@ -14,6 +14,7 @@ import { ResourcePipelineDiagram } from './codec/ResourcePipelineDiagram';
 import FiltersFormSection from './form/FiltersFormSection';
 import SchedulingFormSection from './form/SchedulingFormSection';
 import LifecycleFormSection from './form/LifecycleFormSection';
+import { ServiceHaSection } from './forms/ServiceHaSection';
 import { WatchdogFormSection, DEFAULT_SIGNAL_WATCHDOG, type SignalWatchdogConfig } from './form/WatchdogFormSection';
 import AdvancedFlagsFormSection from './form/AdvancedFlagsFormSection';
 import PreviewCmdModal from './modals/PreviewCmdModal';
@@ -122,6 +123,10 @@ interface ProcessConfig {
   signal_watchdog?: SignalWatchdogConfig;
   allow_auto_start_deps?: boolean;
   allow_auto_stop_deps?: boolean;
+  ha_enabled?: boolean;
+  ha_trigger_key?: string | null;
+  ha_policy?: 'master_only' | 'always_on';
+  ha_critical_for_health?: boolean;
 
   schedule_type: string;
   schedule_cron: string;
@@ -528,6 +533,10 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
         auto_start: !!initialConfig.auto_start,
         startup_order: initialConfig.startup_order ?? 1,
         startup_delay: initialConfig.startup_delay ?? 0,
+        ha_enabled: Boolean(initialConfig.ha_enabled),
+        ha_trigger_key: initialConfig.ha_trigger_key || '',
+        ha_policy: initialConfig.ha_policy === 'always_on' ? 'always_on' : 'master_only',
+        ha_critical_for_health: Boolean(initialConfig.ha_critical_for_health),
         watchdog_enabled: !!initialConfig.watchdog_enabled,
         watchdog_retries: initialConfig.watchdog_retries ?? 5,
         watchdog_circuit_breaker: initialConfig.watchdog_circuit_breaker !== undefined ? !!initialConfig.watchdog_circuit_breaker : true,
@@ -593,6 +602,10 @@ const ProcessConfigForm: React.FC<ProcessConfigFormProps> = ({
       auto_start: false,
       startup_order: 1,
       startup_delay: 0,
+      ha_enabled: false,
+      ha_trigger_key: '',
+      ha_policy: 'master_only',
+      ha_critical_for_health: false,
       watchdog_enabled: false,
       watchdog_retries: 5,
       watchdog_circuit_breaker: true,
@@ -900,6 +913,10 @@ const hasNDICodecIncompatibility = isNDIOutput && (
         signal_watchdog: config.signal_watchdog,
         allow_auto_start_deps: config.allow_auto_start_deps ?? true,
         allow_auto_stop_deps: config.allow_auto_stop_deps ?? true,
+        ha_enabled: Boolean(config.ha_enabled),
+        ha_trigger_key: config.ha_enabled ? config.ha_trigger_key || null : null,
+        ha_policy: config.ha_policy === 'always_on' ? 'always_on' : 'master_only',
+        ha_critical_for_health: config.ha_enabled ? Boolean(config.ha_critical_for_health) : false,
       })
     };
   };
@@ -2339,6 +2356,19 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   logsStorages={storages.filter((s: any) => s.type === 'logs')}
                   allow_auto_start_deps={config.allow_auto_start_deps}
                   allow_auto_stop_deps={config.allow_auto_stop_deps}
+                  onChange={handleLifecycleOrSchedulingChange}
+                />
+              )}
+
+              {!isTask && (
+                <ServiceHaSection
+                  API=""
+                  haEnabled={Boolean(config.ha_enabled)}
+                  haTriggerKey={config.ha_trigger_key || ''}
+                  haPolicy={config.ha_policy || 'master_only'}
+                  haCriticalForHealth={Boolean(config.ha_critical_for_health)}
+                  autoStart={config.auto_start}
+                  outputConfig={config.output}
                   onChange={handleLifecycleOrSchedulingChange}
                 />
               )}

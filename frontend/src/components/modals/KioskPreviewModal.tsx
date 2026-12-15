@@ -13,6 +13,7 @@ import {
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
+import { ServiceHaBadge } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 
 interface KioskPreviewModalProps {
@@ -180,6 +181,7 @@ export const KioskPreviewModal: React.FC<KioskPreviewModalProps> = ({
                   Desktop #{desktopId}
                 </span>
                 <PermissionLevelBadge level={svcLevel} />
+                <ServiceHaBadge service={currentProcess} />
               </div>
 
               <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] font-mono mt-0.5 truncate">

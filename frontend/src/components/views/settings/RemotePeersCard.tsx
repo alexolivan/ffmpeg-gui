@@ -29,6 +29,10 @@ interface RemotePeerNode {
   name: string;
   base_url: string;
   token_id: string;
+  allow_ha_replication?: boolean;
+  ha_ssl_sync_enabled?: boolean;
+  ha_group?: string | null;
+  ha_weight?: number;
   status: 'online' | 'offline' | 'error';
   latency_ms: number | null;
   catalog_version: number;
@@ -159,6 +163,24 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
       console.error('Error deleting remote peer:', err);
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleUpdatePeerHa = async (
+    peer: RemotePeerNode,
+    patch: Partial<Pick<RemotePeerNode, 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight'>>
+  ) => {
+    try {
+      const res = await fetch(`${API}/api/peers/remote-nodes/${peer.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        await fetchPeers();
+      }
+    } catch (err) {
+      console.error('Error updating remote peer HA consent:', err);
     }
   };
 
@@ -305,6 +327,60 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
                       <TrashIcon size={12} />
                       {t('settings.peers.unlinkBtn', 'Desvincular')}
                     </button>
+                  </div>
+                </div>
+
+                {/* HA-1 Replication & SSL Sync Consent */}
+                <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] text-[11px]">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--text-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(peer.allow_ha_replication)}
+                      onChange={(e) =>
+                        handleUpdatePeerHa(peer, { allow_ha_replication: e.target.checked })
+                      }
+                      className="w-3.5 h-3.5 rounded accent-brand-orange cursor-pointer"
+                    />
+                    <span className="font-semibold">{t('ha.peers.allowReplication', 'Allow HA Replication')}</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--text-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(peer.ha_ssl_sync_enabled)}
+                      onChange={(e) =>
+                        handleUpdatePeerHa(peer, { ha_ssl_sync_enabled: e.target.checked })
+                      }
+                      className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer"
+                    />
+                    <span className="font-semibold">{t('ha.peers.sslSync', 'Auto SSL Sync')}</span>
+                  </label>
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    <input
+                      type="text"
+                      defaultValue={peer.ha_group || ''}
+                      placeholder={t('ha.peers.groupPlaceholder', 'HA group')}
+                      onBlur={(e) => {
+                        const val = e.target.value.trim();
+                        if (val !== (peer.ha_group || '')) {
+                          handleUpdatePeerHa(peer, { ha_group: val });
+                        }
+                      }}
+                      className="w-24 bg-[var(--input-bg)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)]"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000}
+                      defaultValue={peer.ha_weight ?? 100}
+                      onBlur={(e) => {
+                        const w = parseInt(e.target.value, 10) || 100;
+                        if (w !== (peer.ha_weight ?? 100)) {
+                          handleUpdatePeerHa(peer, { ha_weight: w });
+                        }
+                      }}
+                      title={t('ha.peers.weightTitle', 'HA Peer Weight')}
+                      className="w-16 bg-[var(--input-bg)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)]"
+                    />
                   </div>
                 </div>
 

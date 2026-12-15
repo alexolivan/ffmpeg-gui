@@ -2,10 +2,13 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckIcon, LightningIcon, PlayIcon, RefreshIcon, StopIcon } from '../Icons';
 import { getReloadButtonState, getRestartButtonState } from '../../utils/serviceActionStyles';
+import { ServiceHaArmButton } from '../common/ServiceHaBadge';
+import type { ServiceItem } from './UnifiedServiceCard';
 
 interface ServiceLifecycleButtonsProps {
   serviceId: number;
   serviceName: string;
+  service?: ServiceItem | null;
   canOperate: boolean;
   isRunning: boolean;
   isRetrying?: boolean;
@@ -14,10 +17,12 @@ interface ServiceLifecycleButtonsProps {
   isReloadAck?: boolean;
   pendingChanges?: boolean;
   pendingChangeMode?: 'none' | 'reload' | 'restart' | string;
+  API?: string;
   onStartService: (procId: number) => void;
   onStopService: (procId: number, name?: string) => void;
   onRestartService: (procId: number, name: string) => void;
   onReloadService?: (procId: number, name?: string) => void;
+  onHaArmService?: (procId: number, armed: boolean) => Promise<void> | void;
 }
 
 /**
@@ -27,6 +32,7 @@ interface ServiceLifecycleButtonsProps {
 export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = ({
   serviceId,
   serviceName,
+  service,
   canOperate,
   isRunning,
   isRetrying = false,
@@ -35,10 +41,12 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
   isReloadAck = false,
   pendingChanges = false,
   pendingChangeMode,
+  API = '',
   onStartService,
   onStopService,
   onRestartService,
   onReloadService,
+  onHaArmService,
 }) => {
   const { t } = useTranslation();
 
@@ -125,6 +133,14 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
             <PlayIcon size={16} />
           )}
         </button>
+      )}
+      {!isRunning && (
+        <ServiceHaArmButton
+          service={service}
+          canOperate={canOperate}
+          API={API}
+          onHaArmService={onHaArmService}
+        />
       )}
     </>
   );

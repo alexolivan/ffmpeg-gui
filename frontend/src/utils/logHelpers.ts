@@ -92,6 +92,9 @@ export function getAuditActionBadgeClass(action: string): string {
     act.includes('CREATE') ||
     act.includes('START') ||
     act.includes('ENROLL') ||
+    act.includes('PROMOTED') ||
+    (act.includes('ARMED') && !act.includes('DISARMED')) ||
+    act === 'HA_SSL_SYNC' ||
     act === 'AUTH_LOGIN'
   ) {
     // WATCHDOG_RESTART must stay amber, not green via START substring
@@ -108,7 +111,9 @@ export function getAuditActionBadgeClass(action: string): string {
     act.includes('EXHAUSTED') ||
     act.includes('FAILED') ||
     act.includes('ALARM') ||
-    act.includes('FALLBACK')
+    act.includes('FALLBACK') ||
+    act.includes('DEMOTED') ||
+    act.includes('DISARMED')
   ) {
     return 'bg-red-500/15 text-red-400 border-red-500/30';
   }
@@ -118,7 +123,8 @@ export function getAuditActionBadgeClass(action: string): string {
     act.includes('RELOAD') ||
     act.includes('SWITCH') ||
     act.includes('MUTE') ||
-    act.includes('RESET')
+    act.includes('RESET') ||
+    act.includes('FLAPPING')
   ) {
     return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
   }
@@ -160,6 +166,15 @@ export function getAuditChannelMeta(channel: string | undefined | null): AuditCh
       icon: '⚙️',
       labelKey: 'logs.audit.channels.system',
       defaultLabel: 'System',
+      badgeClass: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30',
+    };
+  }
+  if (ch === 'p2p') {
+    return {
+      key: 'p2p',
+      icon: '🔗',
+      labelKey: 'logs.audit.channels.p2p',
+      defaultLabel: 'P2P Sync',
       badgeClass: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30',
     };
   }
