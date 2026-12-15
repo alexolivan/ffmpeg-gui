@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.4] - 2026-12-15
+
+### Fixed
+- **Stale `ha_trigger_key` Cleanup on HA Disable & Trigger Delete (`main.py`, `ServiceHaSection`)**: Normalized `ha_trigger_key` to `None` (and `ha_critical_for_health` to `False`) whenever `ha_enabled=False`, updated `update_process()` and `update_service()` to honor explicit `null` payloads, filtered `DELETE /api/ha/triggers/{key}` strictly on `ha_enabled == True` while scrubbing legacy stale rows, and updated `ServiceHaSection` so toggling HA off clears `ha_trigger_key` and disables the empty placeholder option once triggers exist.
+
 ## [3.2.3] - 2026-12-15
 
 ### Changed

@@ -678,6 +678,72 @@ class TestHaRestApiRbacAndCli(unittest.TestCase):
         d_ok = client.delete("/api/ha/triggers/vip_primary")
         self.assertEqual(d_ok.status_code, 200)
 
+    def test_disabling_ha_clears_trigger_key_and_allows_trigger_delete(self):
+        client = self._get_client()
+
+        c_resp = client.post(
+            "/api/ha/triggers",
+            json={
+                "key": "temp_ext",
+                "name": "Temp Trigger",
+                "trigger_type": "external_signal",
+                "hold_off_seconds": 3,
+                "demote_grace_seconds": 1,
+            },
+        )
+        self.assertEqual(c_resp.status_code, 200, c_resp.text)
+
+        with self.TestSession() as db:
+            db.add(
+                Service(
+                    id=702,
+                    name="Icecast Temp HA",
+                    service_type="icecast_server",
+                    status="stopped",
+                    ha_enabled=True,
+                    ha_trigger_key="temp_ext",
+                    ha_policy="master_only",
+                    ha_critical_for_health=True,
+                    config={},
+                )
+            )
+            db.add(
+                Service(
+                    id=703,
+                    name="Legacy Stale Disabled HA",
+                    service_type="icecast_server",
+                    status="stopped",
+                    ha_enabled=False,
+                    ha_trigger_key="temp_ext",
+                    ha_policy="master_only",
+                    config={},
+                )
+            )
+            db.commit()
+
+        # While active service 702 has ha_enabled=True, delete is blocked (services_count=1, ignores disabled 703)
+        blocked = client.delete("/api/ha/triggers/temp_ext")
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()["detail"]["services_count"], 1)
+
+        # Disabling HA on 702 via PUT /api/services/702 clears ha_trigger_key & ha_critical_for_health
+        upd = client.put(
+            "/api/services/702",
+            json={"ha_enabled": False, "ha_trigger_key": None},
+        )
+        self.assertEqual(upd.status_code, 200, upd.text)
+        with self.TestSession() as db:
+            svc702 = db.get(Service, 702)
+            self.assertFalse(bool(svc702.ha_enabled))
+            self.assertIsNone(svc702.ha_trigger_key)
+            self.assertFalse(bool(svc702.ha_critical_for_health))
+
+        # Deleting temp_ext now succeeds and scrubs legacy disabled row 703
+        d_ok = client.delete("/api/ha/triggers/temp_ext")
+        self.assertEqual(d_ok.status_code, 200, d_ok.text)
+        with self.TestSession() as db:
+            self.assertIsNone(db.get(Service, 703).ha_trigger_key)
+
     def test_ha_rbac_policy_operator_vs_admin(self):
         from types import SimpleNamespace
         from core.authz import AuthzContext, authorize_http_request
