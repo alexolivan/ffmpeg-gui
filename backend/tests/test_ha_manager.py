@@ -504,5 +504,247 @@ class TestHaLifecycleGates(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.ha.should_send_signal_email(s_always))
 
 
+class TestHaRestApiRbacAndCli(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp_dir.name, "test_ha_api.db")
+        self.test_engine = create_engine(
+            f"sqlite:///{self.db_path}", connect_args={"check_same_thread": False}
+        )
+        self.TestSession = sessionmaker(autocommit=False, autoflush=False, bind=self.test_engine)
+
+        self.orig_engine = db_module.engine
+        self.orig_session = db_module.SessionLocal
+        db_module.engine = self.test_engine
+        db_module.SessionLocal = self.TestSession
+        Base.metadata.create_all(bind=self.test_engine)
+
+        with self.TestSession() as db:
+            db.add(SystemSettings(node_name="ha-api-node", ha_node_id="node-uuid-1", ha_weight=150))
+            db.commit()
+
+        import main as app_main
+        from core.ha_manager import ha_manager as _ha
+        self.app_main = app_main
+        self.ha = _ha
+        self.orig_pm = app_main.process_manager
+
+        class _FakePM:
+            def __init__(self, sf):
+                self.db_session_factory = sf
+                self.processes = {}
+                self.terminal_failures = set()
+                self.pending_restarts = {}
+
+            async def start_process(self, sid, is_restart=False):
+                allowed, reason = _ha.can_service_start(sid)
+                if not allowed:
+                    from core.ha_manager import HaStandbyBlockedError
+                    raise HaStandbyBlockedError(reason)
+                with self.db_session_factory() as db:
+                    s = db.get(Service, sid)
+                    if s:
+                        s.status = "running"
+                        db.commit()
+                self.processes[sid] = object()
+                return True
+
+            async def stop_process(self, sid, is_restart=False, stop_origin="manual", ha_demotion=False):
+                self.processes.pop(sid, None)
+                with self.db_session_factory() as db:
+                    s = db.get(Service, sid)
+                    if s:
+                        s.status = "stopped"
+                        db.commit()
+                return True
+
+        self.pm = _FakePM(self.TestSession)
+        app_main.process_manager = self.pm
+        self.ha.reset_runtime_state()
+        self.ha.configure(self.TestSession, self.pm)
+
+    def tearDown(self):
+        self.app_main.app.dependency_overrides.clear()
+        self.app_main.process_manager = self.orig_pm
+        self.ha.reset_runtime_state()
+        self.ha.configure(None, None)
+        db_module.engine = self.orig_engine
+        db_module.SessionLocal = self.orig_session
+        self.test_engine.dispose()
+        self.tmp_dir.cleanup()
+
+    def _get_client(self):
+        from fastapi.testclient import TestClient
+
+        def _override_db():
+            db = self.TestSession()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        self.app_main.app.dependency_overrides[self.app_main.get_db] = _override_db
+        return TestClient(self.app_main.app)
+
+    def test_triggers_crud_delete_409_signal_template_health_and_ha_arm(self):
+        client = self._get_client()
+
+        # Create external_signal trigger
+        c_resp = client.post(
+            "/api/ha/triggers",
+            json={
+                "key": "vip_ingest",
+                "name": "VIP Ingest",
+                "trigger_type": "external_signal",
+                "hold_off_seconds": 5,
+                "demote_grace_seconds": 1,
+                "health_enabled": True,
+            },
+        )
+        self.assertEqual(c_resp.status_code, 200, c_resp.text)
+        self.assertEqual(c_resp.json()["last_state"], "standby")
+
+        # Update trigger
+        u_resp = client.put("/api/ha/triggers/vip_ingest", json={"hold_off_seconds": 3, "demote_grace_seconds": 1})
+        self.assertEqual(u_resp.status_code, 200)
+        self.assertEqual(u_resp.json()["hold_off_seconds"], 3)
+
+        # Attach service and verify delete -> 409 HA_TRIGGER_IN_USE
+        with self.TestSession() as db:
+            db.add(
+                Service(
+                    id=701,
+                    name="Critical Icecast",
+                    service_type="icecast_server",
+                    status="stopped",
+                    ha_enabled=True,
+                    ha_trigger_key="vip_ingest",
+                    ha_policy="master_only",
+                    ha_critical_for_health=True,
+                    ha_desired_running=True,
+                    config={},
+                )
+            )
+            db.commit()
+
+        d_409 = client.delete("/api/ha/triggers/vip_ingest")
+        self.assertEqual(d_409.status_code, 409)
+        self.assertEqual(d_409.json()["detail"]["code"], "HA_TRIGGER_IN_USE")
+
+        # Keepalived template + Kernel advisor + HA status
+        tpl = client.get("/api/ha/triggers/vip_ingest/keepalived-template?virtual_router_id=77&state=MASTER")
+        self.assertEqual(tpl.status_code, 200)
+        self.assertIn("virtual_router_id 77", tpl.json()["template"])
+        self.assertIn("/api/ha/health/vip_ingest", tpl.json()["template"])
+
+        adv = client.get("/api/ha/kernel-advisor")
+        self.assertEqual(adv.status_code, 200)
+        self.assertIn("ip_nonlocal_bind", adv.json())
+        self.assertIn("remediation_command", adv.json())
+
+        st_resp = client.get("/api/ha/status")
+        self.assertEqual(st_resp.status_code, 200)
+        self.assertEqual(st_resp.json()["ha_node_id"], "node-uuid-1")
+        self.assertEqual(len(st_resp.json()["triggers"]), 1)
+
+        # Disarm on STANDBY -> stays stopped, ha_desired_running=False; Arm again -> True
+        disarm = client.post("/api/processes/701/ha-arm", json={"armed": False})
+        self.assertEqual(disarm.status_code, 200)
+        self.assertFalse(disarm.json()["ha_desired_running"])
+        arm = client.post("/processes/701/ha-arm", json={"armed": True})
+        self.assertEqual(arm.status_code, 200)
+        self.assertTrue(arm.json()["ha_desired_running"])
+
+        # Signal ACTIVE with force=True
+        sig_ok = client.post("/api/ha/triggers/vip_ingest/signal", json={"state": "active", "force": True})
+        self.assertEqual(sig_ok.status_code, 200)
+        self.assertEqual(sig_ok.json()["state"], "active")
+
+        # Health endpoint unauthenticated (whitelist): terminal failure on critical service -> 503
+        self.pm.terminal_failures.add(701)
+        h_503 = client.get("/api/ha/health/vip_ingest")
+        self.assertEqual(h_503.status_code, 503)
+        self.pm.terminal_failures.clear()
+        with self.TestSession() as db:
+            db.get(Service, 701).status = "running"
+            db.commit()
+        h_200 = client.get("/api/ha/health/vip_ingest")
+        self.assertEqual(h_200.status_code, 200)
+
+        # Detach service -> DELETE succeeds
+        with self.TestSession() as db:
+            db.delete(db.get(Service, 701))
+            db.commit()
+        d_ok = client.delete("/api/ha/triggers/vip_ingest")
+        self.assertEqual(d_ok.status_code, 200)
+
+    def test_ha_rbac_policy_operator_vs_admin(self):
+        from types import SimpleNamespace
+        from core.authz import AuthzContext, authorize_http_request
+
+        op_ctx = AuthzContext(
+            is_owner=False,
+            channel="cloudhub",
+            username="tv_op",
+            scopes={"dashboard": "monitor", "settings": "none", "processes": {"default": "operate", "services": {"701": "operate"}}},
+        )
+        admin_ctx = AuthzContext(
+            is_owner=False,
+            channel="cloudhub",
+            username="tv_admin",
+            scopes={"dashboard": "admin", "settings": "admin", "processes": {"default": "admin"}},
+        )
+
+        def _req(method: str, path: str):
+            return SimpleNamespace(method=method, url=SimpleNamespace(path=path))
+
+        with self.TestSession() as db:
+            self.assertIsNone(authorize_http_request(_req("GET", "/api/ha/health/vip_ingest"), op_ctx, db))
+            self.assertIsNone(authorize_http_request(_req("GET", "/api/ha/status"), op_ctx, db))
+            self.assertIsNone(authorize_http_request(_req("POST", "/api/processes/701/ha-arm"), op_ctx, db))
+            self.assertIsNotNone(authorize_http_request(_req("POST", "/api/ha/triggers"), op_ctx, db))
+            self.assertIsNotNone(authorize_http_request(_req("POST", "/api/ha/ssl/sync-now"), op_ctx, db))
+
+            self.assertIsNone(authorize_http_request(_req("POST", "/api/ha/triggers"), admin_ctx, db))
+            self.assertIsNone(authorize_http_request(_req("POST", "/api/ha/ssl/sync-now"), admin_ctx, db))
+
+    def test_ffmpeg_gui_ha_cli_stdlib(self):
+        import importlib.machinery
+        import importlib.util
+        import json
+        from unittest.mock import patch
+
+        cli_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "bin", "ffmpeg-gui-ha"))
+        loader = importlib.machinery.SourceFileLoader("ffmpeg_gui_ha_cli", cli_path)
+        spec = importlib.util.spec_from_loader("ffmpeg_gui_ha_cli", loader)
+        cli_mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(cli_mod)
+
+        # Token resolution from local SQLite
+        with self.TestSession() as db:
+            st = db.query(SystemSettings).first()
+            st.gui_password = "cli-secret-token"
+            db.commit()
+        self.assertEqual(cli_mod.resolve_gui_token(explicit_db=self.db_path), "cli-secret-token")
+
+        # health -> exit 0 (200), 1 (503), 2 (404)
+        with patch.object(cli_mod, "http_request_json", return_value=(200, {"healthy": True})):
+            self.assertEqual(cli_mod.main(["--url", "http://127.0.0.1:8000", "health", "vip1"]), 0)
+        with patch.object(cli_mod, "http_request_json", return_value=(503, {"healthy": False, "reason": "degraded"})):
+            self.assertEqual(cli_mod.main(["--url", "http://127.0.0.1:8000", "health", "vip1"]), 1)
+        with patch.object(cli_mod, "http_request_json", return_value=(404, {"reason": "missing"})):
+            self.assertEqual(cli_mod.main(["--url", "http://127.0.0.1:8000", "health", "vip1"]), 2)
+
+        # trigger signal + status
+        with patch.object(cli_mod, "http_request_json", return_value=(200, {"state": "active", "runtime_state": "active", "transitioned": True})) as m_req:
+            rc = cli_mod.main(["--url", "http://127.0.0.1:8000", "--db", self.db_path, "trigger", "vip1", "active", "--force"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(m_req.call_args[0][1], "/api/ha/triggers/vip1/signal")
+
+        with patch.object(cli_mod, "http_request_json", return_value=(200, {"ha_node_id": "n1", "triggers": []})):
+            rc = cli_mod.main(["--url", "http://127.0.0.1:8000", "--db", self.db_path, "--json", "status"])
+            self.assertEqual(rc, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

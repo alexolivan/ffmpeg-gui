@@ -325,6 +325,7 @@ class AuthBarrierMiddleware(BaseHTTPMiddleware):
             or path in ("/api/peers/rpc", "/api/peer-federation/v1/rpc")
             or path in ("/docs", "/openapi.json", "/redoc")
             or path in ("/metrics", "/api/metrics")
+            or path.startswith("/api/ha/health/")
         ):
             return await call_next(request)
             
@@ -7992,6 +7993,42 @@ async def _stop_service_with_ha_state(process_id: int, db: Session, stop_origin:
     await process_manager.stop_process(process_id, stop_origin=stop_origin)
 
 
+class ServiceHaArmRequest(BaseModel):
+    armed: bool
+
+
+@app.post("/processes/{process_id}/ha-arm")
+@app.post("/api/processes/{process_id}/ha-arm")
+async def arm_ha_service(process_id: int, req: ServiceHaArmRequest, request: Request, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(process_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    if not getattr(svc, "ha_enabled", False):
+        raise HTTPException(status_code=400, detail="Service is not configured for HA")
+
+    armed = bool(req.armed)
+    svc.ha_desired_running = armed
+    db.commit()
+
+    if armed:
+        audit_service_action("HA_SERVICE_ARMED", process_id, request, db, details="HA failover armed (desired_running=True)")
+        allowed_ha, _ = ha_manager.can_service_start(svc)
+        if allowed_ha and svc.status not in ("running", "restarting", "starting"):
+            await process_manager.start_process(process_id, is_restart=False)
+    else:
+        audit_service_action("HA_SERVICE_DISARMED", process_id, request, db, details="HA failover disarmed (desired_running=False)")
+        if svc.status in ("running", "restarting", "starting") or process_id in process_manager.processes:
+            await process_manager.stop_process(process_id, stop_origin="manual")
+
+    db.refresh(svc)
+    return {
+        "status": "ok",
+        "process_id": process_id,
+        "ha_desired_running": bool(svc.ha_desired_running),
+        "service_status": svc.status,
+    }
+
+
 @app.post("/processes/{process_id}/start")
 async def start_process(process_id: int, request: Request, db: Session = Depends(get_db)):
     await _start_service_with_ha_gate(process_id, db, is_restart=False)
@@ -12445,6 +12482,346 @@ def validate_multicast_route(
         "advisory_same_ip": advisory_same_ip,
         "message": message
     }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# HIGH AVAILABILITY (HA-1) ENDPOINTS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class HATriggerCreate(BaseModel):
+    key: str
+    name: str
+    trigger_type: str = "ip_presence"
+    target_ip: Optional[str] = None
+    interface_name: Optional[str] = None
+    hold_off_seconds: int = 3
+    demote_grace_seconds: int = 1
+    flap_window_seconds: int = 300
+    flap_threshold: int = 4
+    health_enabled: bool = True
+
+
+class HATriggerUpdate(BaseModel):
+    name: Optional[str] = None
+    trigger_type: Optional[str] = None
+    target_ip: Optional[str] = None
+    interface_name: Optional[str] = None
+    hold_off_seconds: Optional[int] = None
+    demote_grace_seconds: Optional[int] = None
+    flap_window_seconds: Optional[int] = None
+    flap_threshold: Optional[int] = None
+    health_enabled: Optional[bool] = None
+
+
+class HATriggerSignalRequest(BaseModel):
+    state: str
+    force: bool = False
+
+
+def _validate_ha_trigger_payload(
+    key: str,
+    name: str,
+    trigger_type: str,
+    target_ip: Optional[str],
+    interface_name: Optional[str],
+    hold_off_seconds: int,
+    demote_grace_seconds: int,
+    flap_window_seconds: int,
+    flap_threshold: int,
+) -> dict:
+    import ipaddress as _ipaddr
+    import re as _re
+
+    clean_key = str(key or "").strip().lower()
+    if not _re.match(r"^[a-z0-9][a-z0-9_-]{0,62}$", clean_key):
+        raise HTTPException(
+            status_code=400,
+            detail="Trigger key must match ^[a-z0-9][a-z0-9_-]{0,62}$ (lowercase alphanumeric, '-' or '_').",
+        )
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Trigger name cannot be empty.")
+
+    t_type = str(trigger_type or "").strip().lower()
+    if t_type not in ("ip_presence", "external_signal"):
+        raise HTTPException(status_code=400, detail="trigger_type must be 'ip_presence' or 'external_signal'.")
+
+    norm_ip: Optional[str] = None
+    if t_type == "ip_presence":
+        raw_ip = str(target_ip or "").strip().split("/")[0]
+        if not raw_ip:
+            raise HTTPException(status_code=400, detail="target_ip is required for 'ip_presence' triggers.")
+        try:
+            norm_ip = str(_ipaddr.ip_address(raw_ip))
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Invalid IP address for target_ip: '{raw_ip}'")
+
+    hold = int(hold_off_seconds)
+    demote = int(demote_grace_seconds)
+    flap_win = int(flap_window_seconds)
+    flap_thr = int(flap_threshold)
+    if hold < 0 or hold > 300:
+        raise HTTPException(status_code=400, detail="hold_off_seconds must be between 0 and 300.")
+    if demote < 0 or demote > hold:
+        raise HTTPException(status_code=400, detail="demote_grace_seconds must be between 0 and hold_off_seconds.")
+    if flap_win < 10 or flap_win > 3600:
+        raise HTTPException(status_code=400, detail="flap_window_seconds must be between 10 and 3600.")
+    if flap_thr < 2 or flap_thr > 50:
+        raise HTTPException(status_code=400, detail="flap_threshold must be between 2 and 50.")
+
+    clean_iface = str(interface_name or "").strip() or None
+    return {
+        "key": clean_key,
+        "name": clean_name,
+        "trigger_type": t_type,
+        "target_ip": norm_ip,
+        "interface_name": clean_iface,
+        "hold_off_seconds": hold,
+        "demote_grace_seconds": demote,
+        "flap_window_seconds": flap_win,
+        "flap_threshold": flap_thr,
+    }
+
+
+def _find_serialized_trigger(db: Session, key: str) -> dict:
+    for item in ha_manager.get_all_trigger_statuses(db):
+        if item["key"] == key:
+            return item
+    raise HTTPException(status_code=404, detail=f"HA trigger '{key}' not found")
+
+
+@app.get("/api/ha/triggers")
+def list_ha_triggers(db: Session = Depends(get_db)):
+    return ha_manager.get_all_trigger_statuses(db)
+
+
+@app.post("/api/ha/triggers")
+def create_ha_trigger(req: HATriggerCreate, request: Request, db: Session = Depends(get_db)):
+    from database.models import HATrigger
+
+    cleaned = _validate_ha_trigger_payload(
+        key=req.key,
+        name=req.name,
+        trigger_type=req.trigger_type,
+        target_ip=req.target_ip,
+        interface_name=req.interface_name,
+        hold_off_seconds=req.hold_off_seconds,
+        demote_grace_seconds=req.demote_grace_seconds,
+        flap_window_seconds=req.flap_window_seconds,
+        flap_threshold=req.flap_threshold,
+    )
+    if db.query(HATrigger).filter(HATrigger.key == cleaned["key"]).first():
+        raise HTTPException(status_code=409, detail=f"HA trigger '{cleaned['key']}' already exists.")
+
+    trig = HATrigger(
+        **cleaned,
+        health_enabled=bool(req.health_enabled),
+        last_state="standby",
+    )
+    db.add(trig)
+    db.commit()
+    ha_manager.initialize_triggers_sync()
+
+    actor_info = audit_logger.extract_actor_info(request)
+    audit_logger.log(
+        action="HA_TRIGGER_CREATE",
+        target_type="system",
+        target_id=cleaned["key"],
+        target_name=cleaned["name"],
+        channel=actor_info["channel"],
+        username=actor_info["username"],
+        ip_address=actor_info["ip_address"],
+        details=f"Created HA trigger '{cleaned['key']}' ({cleaned['trigger_type']})",
+    )
+    return _find_serialized_trigger(db, cleaned["key"])
+
+
+@app.put("/api/ha/triggers/{key}")
+def update_ha_trigger(key: str, req: HATriggerUpdate, request: Request, db: Session = Depends(get_db)):
+    from database.models import HATrigger
+
+    trig = db.query(HATrigger).filter(HATrigger.key == key).first()
+    if not trig:
+        raise HTTPException(status_code=404, detail=f"HA trigger '{key}' not found")
+
+    cleaned = _validate_ha_trigger_payload(
+        key=trig.key,
+        name=req.name if req.name is not None else trig.name,
+        trigger_type=req.trigger_type if req.trigger_type is not None else trig.trigger_type,
+        target_ip=req.target_ip if req.target_ip is not None else trig.target_ip,
+        interface_name=req.interface_name if req.interface_name is not None else trig.interface_name,
+        hold_off_seconds=req.hold_off_seconds if req.hold_off_seconds is not None else trig.hold_off_seconds,
+        demote_grace_seconds=req.demote_grace_seconds if req.demote_grace_seconds is not None else trig.demote_grace_seconds,
+        flap_window_seconds=req.flap_window_seconds if req.flap_window_seconds is not None else trig.flap_window_seconds,
+        flap_threshold=req.flap_threshold if req.flap_threshold is not None else trig.flap_threshold,
+    )
+    trig.name = cleaned["name"]
+    trig.trigger_type = cleaned["trigger_type"]
+    trig.target_ip = cleaned["target_ip"]
+    trig.interface_name = cleaned["interface_name"]
+    trig.hold_off_seconds = cleaned["hold_off_seconds"]
+    trig.demote_grace_seconds = cleaned["demote_grace_seconds"]
+    trig.flap_window_seconds = cleaned["flap_window_seconds"]
+    trig.flap_threshold = cleaned["flap_threshold"]
+    if req.health_enabled is not None:
+        trig.health_enabled = bool(req.health_enabled)
+
+    db.commit()
+    ha_manager.initialize_triggers_sync()
+
+    actor_info = audit_logger.extract_actor_info(request)
+    audit_logger.log(
+        action="HA_TRIGGER_UPDATE",
+        target_type="system",
+        target_id=trig.key,
+        target_name=trig.name,
+        channel=actor_info["channel"],
+        username=actor_info["username"],
+        ip_address=actor_info["ip_address"],
+        details=f"Updated HA trigger '{trig.key}'",
+    )
+    return _find_serialized_trigger(db, trig.key)
+
+
+@app.delete("/api/ha/triggers/{key}")
+def delete_ha_trigger(key: str, request: Request, db: Session = Depends(get_db)):
+    from database.models import HATrigger
+
+    trig = db.query(HATrigger).filter(HATrigger.key == key).first()
+    if not trig:
+        raise HTTPException(status_code=404, detail=f"HA trigger '{key}' not found")
+
+    in_use_services = db.query(MediaProcess).filter(MediaProcess.ha_trigger_key == key).count()
+    settings = db.query(SystemSettings).first()
+    in_use_ssl = bool(settings and getattr(settings, "ha_ssl_trigger_key", None) == key)
+    if in_use_services > 0 or in_use_ssl:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "HA_TRIGGER_IN_USE",
+                "message": f"HA trigger '{key}' is currently referenced by {in_use_services} service(s)"
+                + (" and SSL cluster ownership" if in_use_ssl else ""),
+                "services_count": in_use_services,
+                "ssl_owner": in_use_ssl,
+            },
+        )
+
+    trig_name = trig.name
+    db.delete(trig)
+    db.commit()
+    ha_manager._runtime.pop(key, None)
+
+    actor_info = audit_logger.extract_actor_info(request)
+    audit_logger.log(
+        action="HA_TRIGGER_DELETE",
+        target_type="system",
+        target_id=key,
+        target_name=trig_name,
+        channel=actor_info["channel"],
+        username=actor_info["username"],
+        ip_address=actor_info["ip_address"],
+        details=f"Deleted HA trigger '{key}'",
+    )
+    return {"deleted": True, "key": key}
+
+
+@app.post("/api/ha/triggers/{key}/signal")
+async def signal_ha_trigger(key: str, req: HATriggerSignalRequest, db: Session = Depends(get_db)):
+    from database.models import HATrigger
+
+    trig = db.query(HATrigger).filter(HATrigger.key == key).first()
+    if not trig:
+        raise HTTPException(status_code=404, detail=f"HA trigger '{key}' not found")
+    if trig.trigger_type != "external_signal":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Trigger '{key}' is of type '{trig.trigger_type}'; only 'external_signal' triggers accept signal overrides.",
+        )
+
+    target_state = str(req.state or "").strip().lower()
+    if target_state not in ("active", "standby"):
+        raise HTTPException(status_code=400, detail="state must be 'active' or 'standby'")
+
+    res = await ha_manager.set_external_signal(
+        key,
+        target_state,
+        force=bool(req.force),
+        channel="local_gui",
+        username="admin",
+    )
+    return {
+        **res,
+        "state": res.get("committed_state", target_state),
+        "trigger": _find_serialized_trigger(db, key),
+    }
+
+
+@app.get("/api/ha/triggers/{key}/keepalived-template")
+def get_keepalived_template_endpoint(
+    key: str,
+    virtual_router_id: int = 51,
+    priority: Optional[int] = None,
+    state: str = "BACKUP",
+    db: Session = Depends(get_db),
+):
+    from database.models import HATrigger
+
+    trig = db.query(HATrigger).filter(HATrigger.key == key).first()
+    if not trig:
+        raise HTTPException(status_code=404, detail=f"HA trigger '{key}' not found")
+    settings = db.query(SystemSettings).first()
+    eff_priority = priority if priority is not None else int(getattr(settings, "ha_weight", 100) or 100)
+    template = ha_manager.render_keepalived_template(
+        trig,
+        virtual_router_id=max(1, min(255, int(virtual_router_id))),
+        priority=max(1, min(254, eff_priority)),
+        state=state,
+    )
+    return {"trigger_key": key, "template": template}
+
+
+@app.get("/api/ha/kernel-advisor")
+def get_ha_kernel_advisor(db: Session = Depends(get_db)):
+    return ha_manager.get_kernel_advisor(db)
+
+
+@app.get("/api/ha/status")
+def get_ha_status(db: Session = Depends(get_db)):
+    settings = db.query(SystemSettings).first()
+    ssl_peers = [
+        {
+            "id": n.id,
+            "name": n.name,
+            "status": n.status,
+            "allow_ha_replication": bool(getattr(n, "allow_ha_replication", False)),
+            "ha_ssl_sync_enabled": bool(getattr(n, "ha_ssl_sync_enabled", False)),
+            "ha_group": getattr(n, "ha_group", None),
+            "ha_weight": int(getattr(n, "ha_weight", 100) or 100),
+            "last_seen": n.last_seen.isoformat() + "Z" if n.last_seen else None,
+        }
+        for n in db.query(PeerRemoteNode).order_by(PeerRemoteNode.id).all()
+        if bool(getattr(n, "allow_ha_replication", False)) or bool(getattr(n, "ha_ssl_sync_enabled", False))
+    ]
+    return {
+        "ha_node_id": getattr(settings, "ha_node_id", None) if settings else None,
+        "ha_weight": int(getattr(settings, "ha_weight", 100) or 100) if settings else 100,
+        "ha_ssl_trigger_key": getattr(settings, "ha_ssl_trigger_key", None) if settings else None,
+        "triggers": ha_manager.get_all_trigger_statuses(db),
+        "kernel_advisor": ha_manager.get_kernel_advisor(db),
+        "ssl_peers": ssl_peers,
+    }
+
+
+@app.post("/api/ha/ssl/sync-now")
+async def sync_ha_ssl_now(db: Session = Depends(get_db)):
+    summary = await ha_manager.push_ssl_to_ha_peers(db_session=db, force=True)
+    return summary
+
+
+@app.get("/api/ha/health/{trigger_key}")
+def get_ha_trigger_health(trigger_key: str, db: Session = Depends(get_db)):
+    status_code, payload = ha_manager.evaluate_trigger_health(db, trigger_key)
+    return JSONResponse(status_code=int(status_code), content=payload)
 
 
 # Mounting static files and SPA fallback

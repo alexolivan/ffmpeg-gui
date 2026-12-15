@@ -1082,8 +1082,8 @@ class HAManager:
                 target_type=target_type,
                 target_id=target_id,
                 target_name=target_name,
-                summary=summary,
-                changes=changes,
+                details=summary,
+                structured_diff=changes,
                 channel="system",
                 username="ha-monitor",
             )

@@ -697,8 +697,8 @@ class PeerManager:
                 target_type="ssl",
                 target_id=str(dom),
                 target_name=str(dom),
-                summary=f"Installed replicated SSL certificate ({direction}) from peer '{peer_label}'",
-                changes={"sha256": incoming_sha, "mode": "acme_replica", "direction": direction, "peer": peer_label},
+                details=f"Installed replicated SSL certificate ({direction}) from peer '{peer_label}'",
+                structured_diff={"sha256": incoming_sha, "mode": "acme_replica", "direction": direction, "peer": peer_label},
                 channel="p2p",
                 username="ha-ssl-sync",
             )

@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""High Availability (HA-1) CLI utility for ffmpeg-gui (pure Python stdlib, no venv required)."""
+
+import argparse
+import configparser
+import json
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.request
+from typing import Any, Dict, Optional, Tuple
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
+BACKEND_DIR = os.path.join(PROJECT_ROOT, "backend")
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from utils.cli_db import open_db_connection, resolve_db_path, table_exists  # noqa: E402
+
+
+def _find_config_file(explicit_conf: Optional[str] = None) -> Optional[str]:
+    candidates = [
+        explicit_conf,
+        os.environ.get("CONFIG_FILE_PATH"),
+        "/etc/ffmpeg-gui/ffmpeg-gui.conf",
+        os.path.expanduser("~/.config/ffmpeg-gui/ffmpeg-gui.conf"),
+        os.path.join(PROJECT_ROOT, "ffmpeg-gui.conf"),
+        os.path.join(BACKEND_DIR, "ffmpeg_gui.conf"),
+        os.path.join(BACKEND_DIR, "ffmpeg-gui.conf"),
+        "ffmpeg-gui.conf",
+    ]
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return os.path.abspath(cand)
+    return None
+
+
+def resolve_base_url(explicit_url: Optional[str] = None, explicit_conf: Optional[str] = None) -> str:
+    """Resolve local daemon HTTP/HTTPS URL from CLI flag, env, or ffmpeg-gui.conf."""
+    if explicit_url:
+        return explicit_url.rstrip("/")
+    if os.environ.get("FFMPEG_GUI_URL"):
+        return os.environ["FFMPEG_GUI_URL"].rstrip("/")
+
+    scheme = "http"
+    host = "127.0.0.1"
+    port = 8000
+
+    conf_path = _find_config_file(explicit_conf)
+    if conf_path:
+        cp = configparser.ConfigParser()
+        try:
+            cp.read(conf_path)
+            if cp.has_section("server") and cp.has_option("server", "port"):
+                port = cp.getint("server", "port", fallback=port)
+            if cp.has_section("network"):
+                net = cp["network"]
+                bind_addr = net.get("bind_address", "").strip()
+                if bind_addr and bind_addr not in ("0.0.0.0", "::", "localhost"):
+                    host = bind_addr
+                ssl_enabled = net.getboolean("ssl_enabled", fallback=False)
+                if ssl_enabled:
+                    scheme = "https"
+                    port = net.getint("https_port", fallback=8443)
+                else:
+                    port = net.getint("http_port", fallback=port)
+        except Exception:
+            pass
+
+    if os.environ.get("ACTIVE_PORT"):
+        try:
+            port = int(os.environ["ACTIVE_PORT"])
+        except ValueError:
+            pass
+
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{scheme}://{host}:{port}"
+
+
+def resolve_gui_token(explicit_token: Optional[str] = None, explicit_db: Optional[str] = None) -> Optional[str]:
+    """Resolve GUI auth secret from CLI flag, env, or local SQLite system_settings."""
+    if explicit_token:
+        return explicit_token
+    if os.environ.get("FFMPEG_GUI_TOKEN"):
+        return os.environ["FFMPEG_GUI_TOKEN"]
+
+    db_path = resolve_db_path(explicit_db, project_root=PROJECT_ROOT)
+    if not os.path.isfile(db_path):
+        return None
+    try:
+        con = open_db_connection(db_path, read_only=True)
+        try:
+            if not table_exists(con, "system_settings"):
+                return None
+            row = con.execute("SELECT gui_password FROM system_settings ORDER BY id LIMIT 1").fetchone()
+            if row and row["gui_password"]:
+                return str(row["gui_password"])
+        finally:
+            con.close()
+    except Exception:
+        return None
+    return None
+
+
+def http_request_json(
+    base_url: str,
+    path: str,
+    method: str = "GET",
+    payload: Optional[Dict[str, Any]] = None,
+    token: Optional[str] = None,
+    timeout: float = 5.0,
+) -> Tuple[int, Any]:
+    """Perform HTTP(S) JSON request using Python stdlib urllib."""
+    url = f"{base_url.rstrip('/')}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    ssl_ctx = None
+    if url.startswith("https://"):
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                body = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                body = {"raw": raw}
+            return resp.status, body
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw) if raw else {"detail": err.reason}
+        except json.JSONDecodeError:
+            body = {"detail": raw or str(err.reason)}
+        return err.code, body
+    except Exception as exc:
+        return 0, {"detail": str(exc)}
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
+    code, body = http_request_json(base_url, "/api/ha/status", method="GET", token=token, timeout=args.timeout)
+    if code != 200 or not isinstance(body, dict):
+        if args.json:
+            print(json.dumps({"http_status": code, "error": body}, indent=2))
+        else:
+            print(f"ERROR (HTTP {code}): {body.get('detail', body) if isinstance(body, dict) else body}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(body, indent=2))
+        return 0
+
+    print(f"HA Node ID : {body.get('ha_node_id') or '-'}")
+    print(f"HA Weight  : {body.get('ha_weight', 100)}")
+    print(f"SSL Owner  : {body.get('ha_ssl_trigger_key') or '(none)'}")
+    ka = body.get("kernel_advisor") or {}
+    if ka.get("level") == "warning":
+        print(
+            f"Kernel Adv : WARN ip_nonlocal_bind={int(bool(ka.get('ip_nonlocal_bind')))} "
+            f"(run: {ka.get('remediation_command')})"
+        )
+    else:
+        print(f"Kernel Adv : OK (ip_nonlocal_bind={int(bool(ka.get('ip_nonlocal_bind')))})")
+
+    triggers = body.get("triggers") or []
+    print(f"\nTriggers ({len(triggers)}):")
+    if not triggers:
+        print("  (none configured)")
+    for t in triggers:
+        flap = " [FLAPPING]" if t.get("is_flapping") else ""
+        svcs = t.get("linked_services") or []
+        print(
+            f"  - {t.get('key'):16s} state={str(t.get('last_state')).upper():7s} "
+            f"fsm={t.get('runtime_state')}{flap} type={t.get('trigger_type')} "
+            f"target={t.get('target_ip') or '-'} hold={t.get('effective_hold_off')}s "
+            f"services={len(svcs)}"
+        )
+    return 0
+
+
+def _cmd_trigger(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
+    code, body = http_request_json(
+        base_url,
+        f"/api/ha/triggers/{args.key}/signal",
+        method="POST",
+        payload={"state": args.state, "force": bool(args.force)},
+        token=token,
+        timeout=args.timeout,
+    )
+    if args.json:
+        print(json.dumps({"http_status": code, **body} if isinstance(body, dict) else {"http_status": code, "body": body}, indent=2))
+
+    if code == 200:
+        if not args.json:
+            st = body.get("state") or body.get("committed_state") or args.state
+            print(
+                f"OK: trigger '{args.key}' -> state={st} "
+                f"(runtime={body.get('runtime_state')}, flapping={body.get('is_flapping')})"
+            )
+        return 0
+
+    if not args.json:
+        detail = body.get("detail") if isinstance(body, dict) else body
+        print(f"ERROR (HTTP {code}): {detail}", file=sys.stderr)
+    return 2 if code == 404 else 1
+
+
+def _cmd_health(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    code, body = http_request_json(
+        base_url,
+        f"/api/ha/health/{args.key}",
+        method="GET",
+        token=None,
+        timeout=args.timeout,
+    )
+    if args.json:
+        print(json.dumps({"http_status": code, **(body if isinstance(body, dict) else {"body": body})}, indent=2))
+    else:
+        if isinstance(body, dict):
+            summary = body.get("detail") or body.get("status") or ("ok" if code == 200 else "error")
+            print(
+                f"HTTP {code}: trigger='{args.key}' status={summary} "
+                f"trigger_state={body.get('trigger_state', '-')}"
+            )
+        else:
+            print(f"HTTP {code}: {body}")
+
+    if code == 200:
+        return 0
+    if code == 404 or code == 0:
+        return 2
+    return 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ffmpeg-gui-ha",
+        description="High Availability (HA-1) CLI utility for ffmpeg-gui",
+    )
+    parser.add_argument("--url", help="Override daemon base URL (default: auto-detected loopback from config)")
+    parser.add_argument("--config", help="Path to ffmpeg-gui.conf")
+    parser.add_argument("--db", help="Path to ffmpeg_gui.db for local token lookup")
+    parser.add_argument("--token", help="Override Bearer auth token")
+    parser.add_argument("--timeout", type=float, default=5.0, help="HTTP request timeout in seconds (default: 5.0)")
+    parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("status", help="Show HA node status, triggers, FSM states, and Kernel Advisor")
+
+    p_trig = sub.add_parser("trigger", help="Signal an external_signal HA trigger (for keepalived notify scripts)")
+    p_trig.add_argument("key", help="HA trigger key")
+    p_trig.add_argument("state", choices=["active", "standby"], help="Target HA state")
+    p_trig.add_argument("--force", action="store_true", help="Bypass hold_off hysteresis on promotion")
+
+    p_health = sub.add_parser("health", help="Query passive /api/ha/health/<key> endpoint (exit 0=200, 1=503, 2=404/err)")
+    p_health.add_argument("key", help="HA trigger key")
+
+    return parser
+
+
+def main(argv: Optional[list] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "status":
+        return _cmd_status(args)
+    if args.command == "trigger":
+        return _cmd_trigger(args)
+    if args.command == "health":
+        return _cmd_health(args)
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
