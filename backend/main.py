@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, validator
 from typing import List, Optional, Dict, Any, Tuple, Literal
 from database.db import init_db, get_db, SessionLocal
-from database.models import FfmpegBuild, SoftwareBuild, Service as MediaProcess, ServiceLog as ProcessLog, ScheduledTask, TaskExecution, TaskExecutionLog, Storage, PeerInboundKey, PeerRemoteNode, SystemSettings, AuditLog
+from database.models import FfmpegBuild, SoftwareBuild, Service as MediaProcess, ServiceLog as ProcessLog, ScheduledTask, TaskExecution, TaskExecutionLog, Storage, PeerInboundKey, PeerRemoteNode, SystemSettings, AuditLog, HATrigger
 from core.audit_logger import audit_logger, calculate_dict_delta
 from core.peer_manager import peer_manager
 from core.peer_crypto import PeerCrypto
@@ -395,6 +395,8 @@ app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
 # Initialize Managers
 process_manager = ProcessManager(db_session_factory=SessionLocal)
+from core.ha_manager import ha_manager, HaStandbyBlockedError, has_file_recording_output
+ha_manager.configure(db_session_factory=SessionLocal, process_manager=process_manager)
 preview_manager = PreviewManager()
 build_manager = BuildManager(builds_root="./ffmpeg_builds")
 sdk_manager = SdkManager(workspace_root=".")
@@ -460,6 +462,10 @@ class ProcessCreate(BaseModel):
     log_storage_id: Optional[int] = None
     is_shared_with_peers: Optional[bool] = False
     allow_peer_lease: Optional[bool] = False
+    ha_enabled: Optional[bool] = False
+    ha_trigger_key: Optional[str] = None
+    ha_policy: Optional[str] = "master_only"
+    ha_critical_for_health: Optional[bool] = False
     signal_watchdog: Optional[dict] = None
     fallback_input: Optional[dict] = None
     expected_revision: Optional[str] = None
@@ -486,6 +492,10 @@ def compute_service_revision(proc: MediaProcess) -> str:
         "alias": proc.alias,
         "is_shared_with_peers": bool(getattr(proc, "is_shared_with_peers", False)),
         "allow_peer_lease": bool(getattr(proc, "allow_peer_lease", False)),
+        "ha_enabled": bool(getattr(proc, "ha_enabled", False)),
+        "ha_trigger_key": getattr(proc, "ha_trigger_key", None),
+        "ha_policy": getattr(proc, "ha_policy", "master_only") or "master_only",
+        "ha_critical_for_health": bool(getattr(proc, "ha_critical_for_health", False)),
         "config": proc.config or {},
     }
     raw = json.dumps(payload, sort_keys=True, default=str)
@@ -541,6 +551,10 @@ class ProcessUpdate(BaseModel):
     log_storage_id: Optional[int] = None
     is_shared_with_peers: Optional[bool] = None
     allow_peer_lease: Optional[bool] = None
+    ha_enabled: Optional[bool] = None
+    ha_trigger_key: Optional[str] = None
+    ha_policy: Optional[str] = None
+    ha_critical_for_health: Optional[bool] = None
     signal_watchdog: Optional[dict] = None
     fallback_input: Optional[dict] = None
     expected_revision: Optional[str] = None
@@ -567,6 +581,10 @@ class ServiceCreate(BaseModel):
     alias: Optional[str] = None
     is_shared_with_peers: Optional[bool] = False
     allow_peer_lease: Optional[bool] = False
+    ha_enabled: Optional[bool] = False
+    ha_trigger_key: Optional[str] = None
+    ha_policy: Optional[str] = "master_only"
+    ha_critical_for_health: Optional[bool] = False
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -590,6 +608,10 @@ class ServiceUpdate(BaseModel):
     alias: Optional[str] = None
     is_shared_with_peers: Optional[bool] = None
     allow_peer_lease: Optional[bool] = None
+    ha_enabled: Optional[bool] = None
+    ha_trigger_key: Optional[str] = None
+    ha_policy: Optional[str] = None
+    ha_critical_for_health: Optional[bool] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -2218,6 +2240,10 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
                     "secret_key": k.secret_key,
                     "allowed_services": k.allowed_services,
                     "status": k.status,
+                    "allow_ha_replication": bool(getattr(k, "allow_ha_replication", False)),
+                    "ha_ssl_sync_enabled": bool(getattr(k, "ha_ssl_sync_enabled", False)),
+                    "ha_group": getattr(k, "ha_group", None),
+                    "ha_weight": getattr(k, "ha_weight", 100),
                 }
                 for k in inbound_keys
             ],
@@ -2227,10 +2253,33 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
                     "base_url": n.base_url,
                     "token_id": n.token_id,
                     "secret_key": n.secret_key,
+                    "allow_ha_replication": bool(getattr(n, "allow_ha_replication", False)),
+                    "ha_ssl_sync_enabled": bool(getattr(n, "ha_ssl_sync_enabled", False)),
+                    "ha_group": getattr(n, "ha_group", None),
+                    "ha_weight": getattr(n, "ha_weight", 100),
                 }
                 for n in remote_nodes
             ]
         }
+
+    # 12. High Availability (HA-1) Triggers
+    triggers = db.query(HATrigger).all()
+    if triggers:
+        sections["ha_triggers"] = [
+            {
+                "key": t.key,
+                "name": t.name,
+                "trigger_type": t.trigger_type,
+                "target_ip": t.target_ip,
+                "interface_name": t.interface_name,
+                "hold_off_seconds": t.hold_off_seconds,
+                "demote_grace_seconds": t.demote_grace_seconds,
+                "flap_window_seconds": t.flap_window_seconds,
+                "flap_threshold": t.flap_threshold,
+                "health_enabled": bool(t.health_enabled),
+            }
+            for t in triggers
+        ]
 
     return {
         "app": "ffmpeg-gui",
@@ -2739,7 +2788,11 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
                     token_id=tok,
                     secret_key=k_data.get("secret_key", ""),
                     allowed_services=k_data.get("allowed_services"),
-                    status=k_data.get("status", "active")
+                    status=k_data.get("status", "active"),
+                    allow_ha_replication=bool(k_data.get("allow_ha_replication", False)),
+                    ha_ssl_sync_enabled=bool(k_data.get("ha_ssl_sync_enabled", False)),
+                    ha_group=k_data.get("ha_group"),
+                    ha_weight=int(k_data.get("ha_weight", 100) or 100),
                 )
                 db.add(new_key)
                 imported_summary["peer_federation"]["inbound_keys"] += 1
@@ -2752,10 +2805,33 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
                     base_url=n_data.get("base_url", ""),
                     token_id=tok,
                     secret_key=n_data.get("secret_key", ""),
-                    status="offline"
+                    status="offline",
+                    allow_ha_replication=bool(n_data.get("allow_ha_replication", False)),
+                    ha_ssl_sync_enabled=bool(n_data.get("ha_ssl_sync_enabled", False)),
+                    ha_group=n_data.get("ha_group"),
+                    ha_weight=int(n_data.get("ha_weight", 100) or 100),
                 )
                 db.add(new_node)
                 imported_summary["peer_federation"]["remote_nodes"] += 1
+
+    if "ha_triggers" in sections and isinstance(sections["ha_triggers"], list):
+        imported_summary["ha_triggers"] = 0
+        for t_data in sections["ha_triggers"]:
+            t_key = (t_data.get("key") or "").strip()
+            if t_key and not db.query(HATrigger).filter(HATrigger.key == t_key).first():
+                db.add(HATrigger(
+                    key=t_key,
+                    name=t_data.get("name") or t_key,
+                    trigger_type=t_data.get("trigger_type") or "ip_presence",
+                    target_ip=t_data.get("target_ip"),
+                    interface_name=t_data.get("interface_name"),
+                    hold_off_seconds=int(t_data.get("hold_off_seconds", 3) or 3),
+                    demote_grace_seconds=int(t_data.get("demote_grace_seconds", 1) or 1),
+                    flap_window_seconds=int(t_data.get("flap_window_seconds", 300) or 300),
+                    flap_threshold=int(t_data.get("flap_threshold", 4) or 4),
+                    health_enabled=bool(t_data.get("health_enabled", False)),
+                ))
+                imported_summary["ha_triggers"] += 1
 
 
     db.commit()
@@ -4586,6 +4662,13 @@ async def telemetry_broadcast_loop():
                         "last_error": getattr(p, "last_error", None),
                         "is_shared_with_peers": bool(p.is_shared_with_peers),
                         "allow_peer_lease": bool(p.allow_peer_lease),
+                        "ha_enabled": bool(getattr(p, "ha_enabled", False)),
+                        "ha_uuid": getattr(p, "ha_uuid", None),
+                        "ha_trigger_key": getattr(p, "ha_trigger_key", None),
+                        "ha_policy": getattr(p, "ha_policy", "master_only") or "master_only",
+                        "ha_critical_for_health": bool(getattr(p, "ha_critical_for_health", False)),
+                        "ha_desired_running": bool(getattr(p, "ha_desired_running", True)),
+                        "ha_trigger_state": ha_manager.get_trigger_state(getattr(p, "ha_trigger_key", None)) if getattr(p, "ha_enabled", False) else None,
                         "public_hls_path": resolve_service_public_hls_path(p, hls_storages),
                         "sparkline": sparkline,
                         "sparkline_metric": "cpu",
@@ -4701,6 +4784,8 @@ async def telemetry_broadcast_loop():
                         "is_writable": is_writable,
                         "write_error": write_error
                     })
+
+                ha_triggers_data = ha_manager.get_all_trigger_statuses(db)
             
             # Gather global host system metrics (outside database session block)
             sys_cpu = psutil.cpu_percent(interval=None)
@@ -4778,6 +4863,7 @@ async def telemetry_broadcast_loop():
             await manager.broadcast({
                 "type": "telemetry",
                 "data": processes_data,
+                "ha_triggers": ha_triggers_data,
                 "task_executions": exec_data,
                 "upcoming_tasks": upcoming_data,
                 "system": system_data,
@@ -4835,10 +4921,19 @@ async def auto_start_services(was_warm_reload: bool = False):
     
     with SessionLocal() as db:
         all_services = db.query(MediaProcess).all()
-        auto_start_services = [s for s in all_services if getattr(s, 'auto_start', False)]
+        eligible_services = []
+        for s in all_services:
+            if not getattr(s, 'auto_start', False):
+                continue
+            if getattr(s, 'ha_enabled', False):
+                ok_boot, boot_reason = ha_manager.should_service_run_on_boot(s)
+                if not ok_boot:
+                    logger.info(f"Auto-start: Skipping HA service '{s.name}' (ID {s.id}) on boot — {boot_reason}")
+                    continue
+            eligible_services.append(s)
 
         sorted_services = sorted(
-            auto_start_services,
+            eligible_services,
             key=lambda s: (
                 s.startup_order if getattr(s, 'startup_order', None) is not None else 1,
                 s.startup_delay if getattr(s, 'startup_delay', None) is not None else 0,
@@ -5389,6 +5484,12 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to reconcile PipeWire patchbay on startup: {e}")
 
+    try:
+        ha_manager.initialize_triggers_sync()
+        await ha_manager.start_monitor_loop()
+    except Exception as ha_err:
+        logger.error(f"Failed initializing HA triggers on startup: {ha_err}")
+
     asyncio.create_task(telemetry_broadcast_loop())
     asyncio.create_task(auto_start_services(was_warm_reload=was_warm_reload))
     asyncio.create_task(run_boot_schedule_reconciliation(was_warm_reload=was_warm_reload))
@@ -5497,6 +5598,10 @@ async def shutdown_event():
     logger.info("Shutdown: Stopping scheduler...")
     await scheduler.stop()
     await task_manager.stop_log_monitor()
+    try:
+        await ha_manager.stop_monitor_loop()
+    except Exception as ha_err:
+        logger.warning(f"Failed stopping HA trigger monitor cleanly: {ha_err}")
     
     try:
         from core.hardware_health import hardware_health_manager
@@ -6517,6 +6622,13 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
             "public_hls_path": resolve_service_public_hls_path(p, hls_storages),
             "is_shared_with_peers": bool(getattr(p, 'is_shared_with_peers', False)),
             "allow_peer_lease": bool(getattr(p, 'allow_peer_lease', False)),
+            "ha_enabled": bool(getattr(p, 'ha_enabled', False)),
+            "ha_uuid": getattr(p, 'ha_uuid', None),
+            "ha_trigger_key": getattr(p, 'ha_trigger_key', None),
+            "ha_policy": getattr(p, 'ha_policy', 'master_only') or 'master_only',
+            "ha_critical_for_health": bool(getattr(p, 'ha_critical_for_health', False)),
+            "ha_desired_running": bool(getattr(p, 'ha_desired_running', True)),
+            "ha_trigger_state": ha_manager.get_trigger_state(getattr(p, 'ha_trigger_key', None)) if getattr(p, 'ha_enabled', False) else None,
             "ptp_role": ptp_role,
             "ptp_time_stamping": ptp_ts,
             "config_revision": compute_service_revision(p),
@@ -6578,6 +6690,48 @@ def _validate_signal_watchdog_config(
                         raise HTTPException(status_code=400, detail="Circular signal watchdog failover dependency detected")
                 except (ValueError, TypeError):
                     pass
+
+
+def _validate_and_normalize_ha_fields(
+    db: Session,
+    ha_enabled: bool,
+    ha_trigger_key: Optional[str],
+    ha_policy: Optional[str],
+    ha_critical_for_health: bool,
+    allow_peer_lease: bool,
+    output_cfg: Optional[dict],
+    existing_uuid: Optional[str] = None,
+) -> Tuple[bool, Optional[str], str, bool, bool, Optional[str]]:
+    """Validate and normalize HA-1 service configuration fields (returns tuple)."""
+    if not ha_enabled:
+        return (
+            False,
+            ha_trigger_key,
+            str(ha_policy or "master_only").strip().lower() or "master_only",
+            bool(ha_critical_for_health),
+            bool(allow_peer_lease),
+            existing_uuid,
+        )
+
+    clean_key = (ha_trigger_key or "").strip()
+    if not clean_key:
+        raise HTTPException(status_code=400, detail="ha_trigger_key is required when ha_enabled is True.")
+    trig = db.query(HATrigger).filter(HATrigger.key == clean_key).first()
+    if not trig:
+        raise HTTPException(status_code=400, detail=f"HA Trigger '{clean_key}' does not exist.")
+
+    clean_policy = str(ha_policy or "master_only").strip().lower()
+    if clean_policy not in ("master_only", "always_on"):
+        raise HTTPException(status_code=400, detail="ha_policy must be 'master_only' or 'always_on'.")
+
+    if has_file_recording_output(output_cfg) and clean_policy != "master_only":
+        raise HTTPException(
+            status_code=400,
+            detail="Services recording to file outputs must use HA policy 'master_only' to prevent concurrent write corruption.",
+        )
+
+    eff_uuid = existing_uuid or str(uuid.uuid4())
+    return True, clean_key, clean_policy, bool(ha_critical_for_health), False, eff_uuid
 
 
 @app.post("/processes")
@@ -6673,6 +6827,16 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
     }
     _validate_signal_watchdog_config(db, None, proc_cfg.get("signal_watchdog"), full_cfg=eff_cfg)
 
+    ha_en, ha_key, ha_pol, ha_crit, eff_peer_lease, eff_ha_uuid = _validate_and_normalize_ha_fields(
+        db=db,
+        ha_enabled=bool(proc_in.ha_enabled),
+        ha_trigger_key=proc_in.ha_trigger_key,
+        ha_policy=proc_in.ha_policy,
+        ha_critical_for_health=bool(proc_in.ha_critical_for_health),
+        allow_peer_lease=bool(proc_in.allow_peer_lease),
+        output_cfg=output_cfg,
+    )
+
     db_proc = MediaProcess(
         name=proc_in.name,
         service_type=svc_type,
@@ -6697,7 +6861,13 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
         debug_mode=proc_in.debug_mode if proc_in.debug_mode is not None else False,
         log_storage_id=proc_in.log_storage_id,
         is_shared_with_peers=bool(proc_in.is_shared_with_peers),
-        allow_peer_lease=bool(proc_in.allow_peer_lease),
+        allow_peer_lease=eff_peer_lease,
+        ha_enabled=ha_en,
+        ha_uuid=eff_ha_uuid,
+        ha_trigger_key=ha_key,
+        ha_policy=ha_pol,
+        ha_critical_for_health=ha_crit,
+        ha_desired_running=True,
     )
     db.add(db_proc)
     db.commit()
@@ -6975,6 +7145,29 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     if proc_in.log_storage_id is not None: db_proc.log_storage_id = proc_in.log_storage_id
     if proc_in.is_shared_with_peers is not None: db_proc.is_shared_with_peers = bool(proc_in.is_shared_with_peers)
     if proc_in.allow_peer_lease is not None: db_proc.allow_peer_lease = bool(proc_in.allow_peer_lease)
+
+    next_ha_en = bool(proc_in.ha_enabled) if proc_in.ha_enabled is not None else bool(getattr(db_proc, "ha_enabled", False))
+    next_ha_key = proc_in.ha_trigger_key if proc_in.ha_trigger_key is not None else getattr(db_proc, "ha_trigger_key", None)
+    next_ha_pol = proc_in.ha_policy if proc_in.ha_policy is not None else (getattr(db_proc, "ha_policy", "master_only") or "master_only")
+    next_ha_crit = bool(proc_in.ha_critical_for_health) if proc_in.ha_critical_for_health is not None else bool(getattr(db_proc, "ha_critical_for_health", False))
+    eff_out_for_ha = (db_proc.config or {}).get("output_config") or db_proc.output_config
+
+    ha_en, ha_key, ha_pol, ha_crit, eff_peer_lease, eff_ha_uuid = _validate_and_normalize_ha_fields(
+        db=db,
+        ha_enabled=next_ha_en,
+        ha_trigger_key=next_ha_key,
+        ha_policy=next_ha_pol,
+        ha_critical_for_health=next_ha_crit,
+        allow_peer_lease=bool(getattr(db_proc, "allow_peer_lease", False)),
+        output_cfg=eff_out_for_ha,
+        existing_uuid=getattr(db_proc, "ha_uuid", None),
+    )
+    db_proc.ha_enabled = ha_en
+    db_proc.ha_trigger_key = ha_key
+    db_proc.ha_policy = ha_pol
+    db_proc.ha_critical_for_health = ha_crit
+    db_proc.allow_peer_lease = eff_peer_lease
+    db_proc.ha_uuid = eff_ha_uuid
 
     if db_proc.service_type == "icecast_server" and isinstance((db_proc.config or {}).get("icecast_config"), dict):
         from core.icecast_helpers import sync_legacy_icecast_port_fields
@@ -7735,24 +7928,58 @@ def audit_service_action(
         logger.warning(f"Error logging audit action {action} for service {service_id}: {e}")
 
 
+async def _start_service_with_ha_gate(process_id: int, db: Session, is_restart: bool = False) -> None:
+    svc = db.query(MediaProcess).get(process_id)
+    try:
+        await process_manager.start_process(process_id, is_restart=is_restart)
+    except HaStandbyBlockedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "HA_STANDBY_BLOCKED",
+                "message": str(exc),
+                "trigger_key": getattr(svc, "ha_trigger_key", None) if svc else None,
+            },
+        )
+    if svc and getattr(svc, "ha_enabled", False) and not getattr(svc, "ha_desired_running", True):
+        svc.ha_desired_running = True
+        db.commit()
+
+
+async def _stop_service_with_ha_state(process_id: int, db: Session, stop_origin: str = "manual") -> None:
+    svc = db.query(MediaProcess).get(process_id)
+    if svc and getattr(svc, "ha_enabled", False) and stop_origin == "manual":
+        svc.ha_desired_running = False
+        db.commit()
+    await process_manager.stop_process(process_id, stop_origin=stop_origin)
+
+
 @app.post("/processes/{process_id}/start")
 async def start_process(process_id: int, request: Request, db: Session = Depends(get_db)):
-    await process_manager.start_process(process_id)
+    await _start_service_with_ha_gate(process_id, db, is_restart=False)
     audit_service_action("SERVICE_START", process_id, request, db, details="Service started")
     return {"status": "starting", "process_id": process_id}
 
 @app.post("/processes/{process_id}/stop")
 async def stop_process(process_id: int, request: Request, db: Session = Depends(get_db)):
-    await process_manager.stop_process(process_id, stop_origin="manual")
+    await _stop_service_with_ha_state(process_id, db, stop_origin="manual")
     audit_service_action("SERVICE_STOP", process_id, request, db, details="Service stopped")
     return {"status": "stopping", "process_id": process_id}
 
 @app.post("/processes/{process_id}/restart")
 async def restart_process(process_id: int, request: Request, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(process_id)
+    if svc and getattr(svc, "ha_enabled", False):
+        allowed_ha, ha_reason = ha_manager.can_service_start(svc)
+        if not allowed_ha:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "HA_STANDBY_BLOCKED", "message": ha_reason, "trigger_key": svc.ha_trigger_key},
+            )
     await process_manager.stop_process(process_id, is_restart=True)
     # Short grace gap to allow hardware (ALSA/DeckLink) and network sockets to unbind cleanly
     await asyncio.sleep(0.5)
-    await process_manager.start_process(process_id, is_restart=True)
+    await _start_service_with_ha_gate(process_id, db, is_restart=True)
     audit_service_action("SERVICE_RESTART", process_id, request, db, details="Service restarted")
     return {"status": "restarting", "process_id": process_id}
 
@@ -8572,6 +8799,13 @@ def list_services(request: Request = None, db: Session = Depends(get_db)):
             "last_error": getattr(s, "last_error", None),
             "is_shared_with_peers": bool(s.is_shared_with_peers),
             "allow_peer_lease": bool(s.allow_peer_lease),
+            "ha_enabled": bool(getattr(s, "ha_enabled", False)),
+            "ha_uuid": getattr(s, "ha_uuid", None),
+            "ha_trigger_key": getattr(s, "ha_trigger_key", None),
+            "ha_policy": getattr(s, "ha_policy", "master_only") or "master_only",
+            "ha_critical_for_health": bool(getattr(s, "ha_critical_for_health", False)),
+            "ha_desired_running": bool(getattr(s, "ha_desired_running", True)),
+            "ha_trigger_state": ha_manager.get_trigger_state(getattr(s, "ha_trigger_key", None)) if getattr(s, "ha_enabled", False) else None,
             "public_hls_path": resolve_service_public_hls_path(s, hls_storages),
             **_get_runtime_watchdog_payload(s.id),
         }
@@ -8593,6 +8827,15 @@ def create_service(svc_in: ServiceCreate, request: Request, db: Session = Depend
             svc_cfg.get("output_config"),
             svc_cfg.get("filter_config"),
         )
+    ha_en, ha_key, ha_pol, ha_crit, eff_peer_lease, eff_ha_uuid = _validate_and_normalize_ha_fields(
+        db=db,
+        ha_enabled=bool(svc_in.ha_enabled),
+        ha_trigger_key=svc_in.ha_trigger_key,
+        ha_policy=svc_in.ha_policy,
+        ha_critical_for_health=bool(svc_in.ha_critical_for_health),
+        allow_peer_lease=bool(svc_in.allow_peer_lease) if svc_in.allow_peer_lease is not None else False,
+        output_cfg=svc_cfg.get("output_config") if isinstance(svc_cfg, dict) else None,
+    )
     svc = MediaProcess(
         name=svc_in.name,
         service_type=svc_in.service_type,
@@ -8600,7 +8843,13 @@ def create_service(svc_in: ServiceCreate, request: Request, db: Session = Depend
         is_active=svc_in.is_active,
         alias=svc_in.alias,
         is_shared_with_peers=bool(svc_in.is_shared_with_peers) if svc_in.is_shared_with_peers is not None else False,
-        allow_peer_lease=bool(svc_in.allow_peer_lease) if svc_in.allow_peer_lease is not None else False
+        allow_peer_lease=eff_peer_lease,
+        ha_enabled=ha_en,
+        ha_uuid=eff_ha_uuid,
+        ha_trigger_key=ha_key,
+        ha_policy=ha_pol,
+        ha_critical_for_health=ha_crit,
+        ha_desired_running=True,
     )
     db.add(svc)
     db.commit()
@@ -8698,6 +8947,28 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
         svc.is_shared_with_peers = svc_in.is_shared_with_peers
     if svc_in.allow_peer_lease is not None:
         svc.allow_peer_lease = svc_in.allow_peer_lease
+
+    next_ha_en = bool(svc_in.ha_enabled) if svc_in.ha_enabled is not None else bool(getattr(svc, "ha_enabled", False))
+    next_ha_key = svc_in.ha_trigger_key if svc_in.ha_trigger_key is not None else getattr(svc, "ha_trigger_key", None)
+    next_ha_pol = svc_in.ha_policy if svc_in.ha_policy is not None else (getattr(svc, "ha_policy", "master_only") or "master_only")
+    next_ha_crit = bool(svc_in.ha_critical_for_health) if svc_in.ha_critical_for_health is not None else bool(getattr(svc, "ha_critical_for_health", False))
+    eff_svc_out = (svc.config or {}).get("output_config") if isinstance(svc.config, dict) else None
+    ha_en, ha_key, ha_pol, ha_crit, eff_peer_lease, eff_ha_uuid = _validate_and_normalize_ha_fields(
+        db=db,
+        ha_enabled=next_ha_en,
+        ha_trigger_key=next_ha_key,
+        ha_policy=next_ha_pol,
+        ha_critical_for_health=next_ha_crit,
+        allow_peer_lease=bool(getattr(svc, "allow_peer_lease", False)),
+        output_cfg=eff_svc_out,
+        existing_uuid=getattr(svc, "ha_uuid", None),
+    )
+    svc.ha_enabled = ha_en
+    svc.ha_trigger_key = ha_key
+    svc.ha_policy = ha_pol
+    svc.ha_critical_for_health = ha_crit
+    svc.allow_peer_lease = eff_peer_lease
+    svc.ha_uuid = eff_ha_uuid
     db.commit()
     db.refresh(svc)
     try:
@@ -8747,21 +9018,29 @@ def delete_service(service_id: int, request: Request, db: Session = Depends(get_
 
 @app.post("/api/services/{service_id}/start")
 async def start_service_endpoint(service_id: int, request: Request, db: Session = Depends(get_db)):
-    await process_manager.start_process(service_id)
+    await _start_service_with_ha_gate(service_id, db, is_restart=False)
     audit_service_action("SERVICE_START", service_id, request, db, details="Service started")
     return {"status": "starting"}
 
 @app.post("/api/services/{service_id}/stop")
 async def stop_service_endpoint(service_id: int, request: Request, db: Session = Depends(get_db)):
-    await process_manager.stop_process(service_id, stop_origin="manual")
+    await _stop_service_with_ha_state(service_id, db, stop_origin="manual")
     audit_service_action("SERVICE_STOP", service_id, request, db, details="Service stopped")
     return {"status": "stopping"}
 
 @app.post("/api/services/{service_id}/restart")
 async def restart_service_endpoint(service_id: int, request: Request, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(service_id)
+    if svc and getattr(svc, "ha_enabled", False):
+        allowed_ha, ha_reason = ha_manager.can_service_start(svc)
+        if not allowed_ha:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "HA_STANDBY_BLOCKED", "message": ha_reason, "trigger_key": svc.ha_trigger_key},
+            )
     await process_manager.stop_process(service_id, is_restart=True)
     await asyncio.sleep(0.5)
-    await process_manager.start_process(service_id, is_restart=True)
+    await _start_service_with_ha_gate(service_id, db, is_restart=True)
     audit_service_action("SERVICE_RESTART", service_id, request, db, details="Service restarted")
     return {"status": "restarting"}
 

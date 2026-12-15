@@ -397,9 +397,58 @@ class PeerManager:
             elif not svc.is_shared_with_peers:
                 logger.warning(f"[Inbound RPC] ACQUIRE_LEASE: Service {svc_id} ({svc.name}) is not shared with peers")
                 res_payload = {"status": "ERROR", "detail": f"Service {svc_id} is not shared with peers"}
+            elif getattr(svc, "ha_enabled", False) and not svc.allow_peer_lease:
+                try:
+                    from core.ha_manager import ha_manager
+                except ImportError:
+                    from backend.core.ha_manager import ha_manager
+                if (
+                    str(getattr(svc, "ha_policy", "master_only") or "master_only") == "master_only"
+                    and ha_manager.get_trigger_state(getattr(svc, "ha_trigger_key", None)) != "active"
+                ):
+                    logger.warning(f"[Inbound RPC] ACQUIRE_LEASE: Rejecting HA master_only service {svc_id} on STANDBY node")
+                    res_payload = {"status": "ERROR", "detail": "Service is HA master_only on STANDBY node"}
+                else:
+                    logger.warning(f"[Inbound RPC] ACQUIRE_LEASE: Service {svc_id} ({svc.name}) is HA-managed (allow_peer_lease=False)")
+                    res_payload = {"status": "ERROR", "detail": f"Service {svc_id} does not allow peer lease"}
             elif not svc.allow_peer_lease:
                 logger.warning(f"[Inbound RPC] ACQUIRE_LEASE: Service {svc_id} ({svc.name}) does not allow peer lease")
                 res_payload = {"status": "ERROR", "detail": f"Service {svc_id} does not allow peer lease"}
+            elif getattr(svc, "ha_enabled", False):
+                try:
+                    from core.ha_manager import ha_manager
+                except ImportError:
+                    from backend.core.ha_manager import ha_manager
+                if (
+                    str(getattr(svc, "ha_policy", "master_only") or "master_only") == "master_only"
+                    and ha_manager.get_trigger_state(getattr(svc, "ha_trigger_key", None)) != "active"
+                ):
+                    logger.warning(f"[Inbound RPC] ACQUIRE_LEASE: Rejecting HA master_only service {svc_id} on STANDBY node")
+                    res_payload = {"status": "ERROR", "detail": "Service is HA master_only on STANDBY node"}
+                else:
+                    conflict_err = None
+                    if resource_path:
+                        from core.resource_lock_manager import resource_lock_manager
+                        raw_type = getattr(svc, 'service_type', '')
+                        mapped_type = 'icecast' if raw_type == 'icecast_server' else ('mediamtx' if raw_type == 'mediamtx_hub' else 'generic')
+                        ok_lock, err_lock, _ = resource_lock_manager.acquire_peer_lock(
+                            token_id=token_id,
+                            service_id=svc_id,
+                            service_type=mapped_type,
+                            resource_path=resource_path,
+                            peer_name=inbound_key.alias or f"Peer {token_id}"
+                        )
+                        if not ok_lock:
+                            conflict_err = err_lock
+                    if conflict_err:
+                        res_payload = {"status": "CONFLICT", "detail": conflict_err}
+                    else:
+                        self._active_remote_leases.setdefault(svc_id, {})[token_id] = time.time()
+                        res_payload = {
+                            "status": "LEASE_ACQUIRED",
+                            "service_status": svc.status,
+                            "lease_count": len(self._active_remote_leases[svc_id]),
+                        }
             else:
                 conflict_err = None
                 if resource_path:
@@ -424,8 +473,8 @@ class PeerManager:
                     self._active_remote_leases[svc_id][token_id] = time.time()
                     logger.info(f"[Inbound RPC] ACQUIRE_LEASE: Acquired lease on service {svc_id} ({svc.name}) for token {token_id}. Total leases: {len(self._active_remote_leases[svc_id])}")
                     
-                    # Auto-start service if stopped and process_manager available
-                    if svc.status != "running" and process_manager:
+                    # Auto-start service if stopped and process_manager available (NEVER for HA services)
+                    if svc.status != "running" and process_manager and not getattr(svc, "ha_enabled", False):
                         try:
                             import asyncio
                             # Trigger background start if async event loop active

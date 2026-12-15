@@ -847,9 +847,24 @@ class TaskManager:
             log_info(f"[{idx + 1}/{len(service_ids)}] {action_verb} service '{svc_name}' (#{target_id})...")
             try:
                 op_ok = True
+                with self.db_session_factory() as ha_db:
+                    from database.models import Service as _Svc
+                    _ha_svc = ha_db.get(_Svc, target_id) if hasattr(ha_db, "get") else ha_db.query(_Svc).get(target_id)
+                    _is_ha = bool(_ha_svc and getattr(_ha_svc, "ha_enabled", False))
+                    if _is_ha and action in ("start", "stop"):
+                        _ha_svc.ha_desired_running = (action == "start")
+                        ha_db.commit()
+
                 if action == "start":
-                    res = await self.process_manager.start_process(target_id, is_restart=False)
-                    op_ok = res is not False
+                    try:
+                        res = await self.process_manager.start_process(target_id, is_restart=False)
+                        op_ok = res is not False
+                    except Exception as start_exc:
+                        if start_exc.__class__.__name__ == "HaStandbyBlockedError":
+                            log_info(f"[{idx + 1}/{len(service_ids)}] Service '{svc_name}' (#{target_id}) armed for HA (trigger STANDBY — deferring launch until ACTIVE).")
+                            op_ok = True
+                        else:
+                            raise
                 elif action == "stop":
                     res = await self.process_manager.stop_process(target_id, graceful=True, is_restart=False)
                     op_ok = res is not False

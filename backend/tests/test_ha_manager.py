@@ -303,5 +303,206 @@ class TestHaManagerFsmAndAdvisor(unittest.TestCase):
         self.assertIn("track_script", tpl_hp)
 
 
+class TestHaLifecycleGates(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp_dir.name, "test_ha_lifecycle.db")
+        self.test_engine = create_engine(
+            f"sqlite:///{self.db_path}", connect_args={"check_same_thread": False}
+        )
+        self.TestSession = sessionmaker(autocommit=False, autoflush=False, bind=self.test_engine)
+        Base.metadata.create_all(bind=self.test_engine)
+
+        self.orig_engine = db_module.engine
+        self.orig_session = db_module.SessionLocal
+        db_module.engine = self.test_engine
+        db_module.SessionLocal = self.TestSession
+
+        import main as app_main
+        self.orig_main_session = app_main.SessionLocal
+        app_main.SessionLocal = self.TestSession
+
+        from core.ha_manager import ha_manager
+        from core.process_manager import ProcessManager
+        self.ha = ha_manager
+        self.ha.reset_runtime_state()
+        self.pm = ProcessManager(self.TestSession)
+        self.ha.configure(self.TestSession, self.pm)
+        self.app_main = app_main
+        self.orig_pm = app_main.process_manager
+        app_main.process_manager = self.pm
+        app_main.dependency_manager.db_session_factory = self.TestSession
+        app_main.dependency_manager.process_manager = self.pm
+
+    def tearDown(self):
+        self.app_main.process_manager = self.orig_pm
+        self.app_main.SessionLocal = self.orig_main_session
+        db_module.engine = self.orig_engine
+        db_module.SessionLocal = self.orig_session
+        self.ha.reset_runtime_state()
+        self.test_engine.dispose()
+        self.tmp_dir.cleanup()
+
+    async def test_boot_autostart_and_manual_pause_and_failover_transition(self):
+        from unittest.mock import AsyncMock, patch
+        from database.models import Storage
+
+        with self.TestSession() as db:
+            st = Storage(id=1, name="NAS", path=self.tmp_dir.name, type="media", is_default=True)
+            trig = HATrigger(key="vip-rec", name="Rec VIP", trigger_type="external_signal", last_state="standby", hold_off_seconds=0, demote_grace_seconds=0)
+            s_armed = Service(
+                id=101, name="ArmedMasterOnly", service_type="ffmpeg_stream",
+                config={"auto_start": True, "output_config": {"type": "file", "storage_id": 1}},
+                ha_enabled=True, ha_trigger_key="vip-rec", ha_policy="master_only", ha_desired_running=True,
+            )
+            s_paused = Service(
+                id=102, name="PausedMasterOnly", service_type="ffmpeg_stream",
+                config={"auto_start": True},
+                ha_enabled=True, ha_trigger_key="vip-rec", ha_policy="master_only", ha_desired_running=False,
+            )
+            s_always = Service(
+                id=103, name="AlwaysOnSvc", service_type="icecast_server",
+                config={"auto_start": True},
+                ha_enabled=True, ha_trigger_key="vip-rec", ha_policy="always_on", ha_desired_running=True,
+            )
+            db.add_all([st, trig, s_armed, s_paused, s_always])
+            db.commit()
+
+        self.ha.initialize_triggers_sync()
+
+        # Boot autostart: s_always eligible; s_armed & s_paused skipped on STANDBY
+        with self.TestSession() as db:
+            self.assertFalse(self.ha.should_service_run_on_boot(db.get(Service, 101))[0])
+            self.assertFalse(self.ha.should_service_run_on_boot(db.get(Service, 102))[0])
+            self.assertTrue(self.ha.should_service_run_on_boot(db.get(Service, 103))[0])
+
+        # Failover STANDBY -> ACTIVE: starts s_armed (calling media_manager.rescan_storage), leaves s_paused stopped
+        self.pm.start_process = AsyncMock()
+        self.pm.stop_process = AsyncMock()
+        with patch("core.media_manager.rescan_storage", new_callable=AsyncMock) as mock_rescan:
+            await self.ha.set_external_signal("vip-rec", "active", force=True)
+
+        self.pm.start_process.assert_awaited_once_with(101, is_restart=False)
+        mock_rescan.assert_awaited_once()
+
+        # Return ACTIVE -> STANDBY: stops running s_armed via ha_demotion=True, keeps ha_desired_running=True
+        self.pm.processes[101] = object()
+        await self.ha.set_external_signal("vip-rec", "standby", force=True)
+        self.pm.stop_process.assert_awaited_once_with(101, ha_demotion=True)
+        with self.TestSession() as db:
+            self.assertTrue(db.get(Service, 101).ha_desired_running)
+
+    async def test_manual_start_409_stop_pauses_and_peer_lease_and_dep_blocked(self):
+        from fastapi.testclient import TestClient
+        from core.dependency_manager import dependency_manager
+        from core.ha_manager import HaStandbyBlockedError
+        from core.peer_crypto import PeerCrypto
+        from core.peer_manager import peer_manager
+
+        tok_id, sec_key = PeerCrypto.generate_keypair()
+        with self.TestSession() as db:
+            db.add(HATrigger(key="vip-1", name="VIP1", trigger_type="external_signal", last_state="standby"))
+            db.add(PeerInboundKey(id=1, alias="PeerA", token_id=tok_id, secret_key=sec_key, status="active"))
+            db.add(Service(
+                id=201, name="VIP1 Master", service_type="icecast_server",
+                config={}, status="stopped",
+                is_shared_with_peers=True, allow_peer_lease=False,
+                ha_enabled=True, ha_trigger_key="vip-1", ha_policy="master_only", ha_desired_running=True,
+            ))
+            db.commit()
+
+        self.ha.initialize_triggers_sync()
+
+        # Override FastAPI get_db dependency for this test
+        def _override_db():
+            s = self.TestSession()
+            try:
+                yield s
+            finally:
+                s.close()
+
+        self.app_main.app.dependency_overrides[self.app_main.get_db] = _override_db
+        try:
+            client = TestClient(self.app_main.app)
+
+            # 1. File output with always_on must return 400
+            bad_resp = client.post(
+                "/processes",
+                json={
+                    "name": "BadRec",
+                    "service_type": "ffmpeg_stream",
+                    "output_config": {"type": "file"},
+                    "ha_enabled": True,
+                    "ha_trigger_key": "vip-1",
+                    "ha_policy": "always_on",
+                },
+            )
+            self.assertEqual(bad_resp.status_code, 400)
+
+            # 2. Valid HA service forces allow_peer_lease=False and assigns ha_uuid
+            ok_resp = client.post(
+                "/processes",
+                json={
+                    "name": "GoodPush",
+                    "service_type": "ffmpeg_stream",
+                    "allow_peer_lease": True,
+                    "ha_enabled": True,
+                    "ha_trigger_key": "vip-1",
+                    "ha_policy": "master_only",
+                },
+            )
+            self.assertEqual(ok_resp.status_code, 200)
+            body = ok_resp.json()
+            self.assertFalse(body["allow_peer_lease"])
+            self.assertTrue(bool(body["ha_uuid"]))
+
+            # 3. Direct start while STANDBY -> 409 HA_STANDBY_BLOCKED
+            start_resp = client.post("/processes/201/start")
+            self.assertEqual(start_resp.status_code, 409)
+            self.assertEqual(start_resp.json()["detail"]["code"], "HA_STANDBY_BLOCKED")
+
+            # 4. Manual stop sets ha_desired_running=False
+            stop_resp = client.post("/processes/201/stop")
+            self.assertEqual(stop_resp.status_code, 200)
+            with self.TestSession() as db:
+                self.assertFalse(db.get(Service, 201).ha_desired_running)
+
+            # 5. Peer ACQUIRE_LEASE RPC rejected on HA STANDBY service
+            with self.TestSession() as db:
+                in_key = db.query(PeerInboundKey).filter(PeerInboundKey.token_id == tok_id).first()
+                enc = PeerCrypto.encrypt_payload({"action": "ACQUIRE_LEASE", "service_id": 201}, in_key.secret_key)
+                code, enc_res = peer_manager.handle_inbound_rpc(tok_id, enc, db_session=db, process_manager=self.pm)
+                rpc_res = PeerCrypto.decrypt_payload(enc_res, in_key.secret_key)
+            self.assertEqual(code, 200)
+            self.assertEqual(rpc_res["status"], "ERROR")
+            self.assertIn("STANDBY", rpc_res["detail"])
+
+            # 6. DependencyManager refuses auto-starting stopped HA provider
+            with self.TestSession() as db:
+                db.add(Service(id=299, name="Consumer", service_type="ffmpeg_stream", config={"input_config": {"type": "icecast", "icecast_mode": "local", "provider_service_id": 201}}))
+                db.commit()
+            with self.assertRaises(HaStandbyBlockedError):
+                await dependency_manager.acquire_dependencies("service", 299, allow_auto_start=True)
+        finally:
+            self.app_main.app.dependency_overrides.clear()
+
+    def test_always_on_signal_email_only_sent_on_active_node(self):
+        with self.TestSession() as db:
+            db.add(HATrigger(key="vip-sig", name="Sig", trigger_type="external_signal", last_state="standby"))
+            db.add(Service(id=301, name="AlwaysOn", service_type="ffmpeg_stream", config={}, ha_enabled=True, ha_trigger_key="vip-sig", ha_policy="always_on"))
+            db.add(Service(id=302, name="LocalOnly", service_type="ffmpeg_stream", config={}, ha_enabled=False))
+            db.commit()
+
+            self.ha.initialize_triggers_sync()
+            s_always = db.get(Service, 301)
+            s_local = db.get(Service, 302)
+            self.assertFalse(self.ha.should_send_signal_email(s_always))
+            self.assertTrue(self.ha.should_send_signal_email(s_local))
+
+            self.ha._runtime["vip-sig"].committed_state = "active"
+            self.assertTrue(self.ha.should_send_signal_email(s_always))
+
+
 if __name__ == "__main__":
     unittest.main()
