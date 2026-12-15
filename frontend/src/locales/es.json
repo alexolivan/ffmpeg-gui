@@ -3063,7 +3063,9 @@
     },
     "ssl": {
       "ownerTriggerLabel": "Trigger Propietario de Renovación SSL",
-      "standaloneOption": "Standalone (ACME local siempre activo)",
+      "standaloneOption": "Ninguno — seguir ajustes SSL locales",
+      "ownerTriggerHint": "Opcional. Solo aplica si Let's Encrypt (ACME) está activo; los nodos STANDBY omiten la renovación.",
+      "disabledTooltip": "SSL está desactivado en este nodo",
       "syncing": "Sincronizando...",
       "syncNowBtn": "Sincronizar SSL Ahora",
       "syncResult": "Enviados: {{pushed}}, Sin cambios: {{unchanged}}, Fallidos: {{failed}}"

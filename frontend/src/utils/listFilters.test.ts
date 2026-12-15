@@ -25,7 +25,7 @@ describe('listFilters', () => {
         use_secondary_input: false,
         input1: { type: 'decklink', device: 'DeckLink SDI (1)', format_code: 'Hi50' },
       },
-      output_config: { type: 'srt', host: '10.20.10.50', port: 8890 },
+      output_config: { type: 'srt', host: '198.51.100.50', port: 8890 },
     },
     {
       id: 2,

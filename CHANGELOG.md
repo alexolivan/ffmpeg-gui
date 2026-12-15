@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.1] - 2026-12-15
+
+### Changed
+- **HA SSL Owner Selector UX Clarity (`HaTriggersCard`, `en`/`es`/`ca`)**: Reworded `ha.ssl.standaloneOption` from the misleading `"Standalone (local ACME always runs)"` to `"None — follow local SSL settings"`, added `ha.ssl.ownerTriggerHint` clarifying that the selector only coordinates Let's Encrypt (ACME) renewals when ACME is active, and disabled the **Sync SSL Now** button with tooltip feedback when `ssl_mode` is `disabled`.
+
+### Fixed
+- **RFC 5737 / RFC 2606 Sanitization (`HaTriggersCard`, `INSTALL.md`, unit tests)**: Replaced real network IP addresses, hostnames, VLAN interface names, and deployment trigger keys in UI placeholders, installation documentation examples, and HA/Icecast/filter test fixtures with RFC 5737 / RFC 2606 documentation addresses (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`, `stream.example.com`).
+
 ## [3.2.0] - 2026-12-15
 
 ### Added

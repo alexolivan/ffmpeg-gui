@@ -119,7 +119,7 @@ class TestHaSslSync(unittest.TestCase):
         with self.TestSession() as db:
             db.add(
                 HATrigger(
-                    key="vip_ingest",
+                    key="vip_primary",
                     name="VIP Ingest",
                     trigger_type="external_signal",
                     hold_off_seconds=0,
@@ -128,7 +128,7 @@ class TestHaSslSync(unittest.TestCase):
                 )
             )
             st = db.query(SystemSettings).first()
-            st.ha_ssl_trigger_key = "vip_ingest"
+            st.ha_ssl_trigger_key = "vip_primary"
             db.commit()
         ha_manager.initialize_triggers_sync()
 
@@ -175,7 +175,7 @@ class TestHaSslSync(unittest.TestCase):
         with self.TestSession() as db:
             db.add(
                 HATrigger(
-                    key="vip_ingest",
+                    key="vip_primary",
                     name="VIP Ingest",
                     trigger_type="external_signal",
                     hold_off_seconds=0,
@@ -200,7 +200,7 @@ class TestHaSslSync(unittest.TestCase):
                 service_type="icecast_server",
                 status="running",
                 ha_enabled=True,
-                ha_trigger_key="vip_ingest",
+                ha_trigger_key="vip_primary",
                 ha_policy="always_on",
                 config={
                     "icecast_config": {
@@ -215,11 +215,11 @@ class TestHaSslSync(unittest.TestCase):
                 service_type="icecast_server",
                 status="stopped",
                 ha_enabled=True,
-                ha_trigger_key="vip_ingest",
+                ha_trigger_key="vip_primary",
                 ha_policy="master_only",
                 config={
                     "icecast_config": {
-                        "listen_sockets": [{"bind_address": "10.20.10.80", "port": 7001, "ssl": True}]
+                        "listen_sockets": [{"bind_address": "198.51.100.10", "port": 7001, "ssl": True}]
                     }
                 },
             )
@@ -270,13 +270,13 @@ class TestHaSslSync(unittest.TestCase):
         self.assertIsNone(CertificateManager(certs_dir=self.certs_dir).get_cert_fingerprint_sha256())
 
         # 2) Valid keypair -> INSTALLED as acme_replica + reloads ONLY active TLS Icecast 501
-        cert_pem, key_pem = _generate_self_signed_pair("ecdsa", "ingest.streaming-pro.com")
+        cert_pem, key_pem = _generate_self_signed_pair("ecdsa", "stream.example.com")
         enc_good = PeerCrypto.encrypt_payload(
             {
                 "action": "HA_SSL_SYNC",
                 "fullchain_pem": cert_pem.decode(),
                 "privkey_pem": key_pem.decode(),
-                "domain": "ingest.streaming-pro.com",
+                "domain": "stream.example.com",
             },
             secret_key,
         )
@@ -315,7 +315,7 @@ class TestHaSslSync(unittest.TestCase):
             db.add(
                 PeerRemoteNode(
                     name="standby-ha",
-                    base_url="http://10.10.10.82:8000",
+                    base_url="http://192.0.2.12:8000",
                     token_id=tok_ha,
                     secret_key=sec_ha,
                     allow_ha_replication=True,
@@ -325,7 +325,7 @@ class TestHaSslSync(unittest.TestCase):
             db.add(
                 PeerRemoteNode(
                     name="plain-peer",
-                    base_url="http://10.10.10.99:8000",
+                    base_url="http://192.0.2.99:8000",
                     token_id=tok_plain,
                     secret_key=sec_plain,
                     allow_ha_replication=False,
@@ -356,7 +356,7 @@ class TestHaSslSync(unittest.TestCase):
         with self.TestSession() as db:
             db.add(
                 HATrigger(
-                    key="vip_ingest",
+                    key="vip_primary",
                     name="VIP Ingest",
                     trigger_type="external_signal",
                     hold_off_seconds=0,
@@ -365,7 +365,7 @@ class TestHaSslSync(unittest.TestCase):
                 )
             )
             st = db.query(SystemSettings).first()
-            st.ha_ssl_trigger_key = "vip_ingest"
+            st.ha_ssl_trigger_key = "vip_primary"
             db.commit()
             standby_peer = db.query(PeerRemoteNode).filter(PeerRemoteNode.name == "standby-ha").first()
             standby_id = standby_peer.id

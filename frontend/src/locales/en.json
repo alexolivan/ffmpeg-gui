@@ -3063,7 +3063,9 @@
     },
     "ssl": {
       "ownerTriggerLabel": "Cluster SSL Renewal Owner Trigger",
-      "standaloneOption": "Standalone (local ACME always runs)",
+      "standaloneOption": "None — follow local SSL settings",
+      "ownerTriggerHint": "Optional. Only applies when Let's Encrypt (ACME) is enabled; STANDBY nodes skip renewal.",
+      "disabledTooltip": "SSL is disabled on this node",
       "syncing": "Syncing...",
       "syncNowBtn": "Sync SSL Now",
       "syncResult": "Pushed: {{pushed}}, Unchanged: {{unchanged}}, Failed: {{failed}}"
