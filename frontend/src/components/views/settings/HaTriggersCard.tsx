@@ -10,8 +10,9 @@ import {
 
 interface HaTriggersCardProps {
   API: string;
-  settings?: any;
-  onUpdateSettings?: (newSettings: any) => Promise<void>;
+  haWeight: number;
+  onHaWeightChange: (weight: number) => void;
+  onTriggersChanged?: () => void;
 }
 
 const DEFAULT_FORM = {
@@ -29,8 +30,9 @@ const DEFAULT_FORM = {
 
 export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
   API,
-  settings,
-  onUpdateSettings,
+  haWeight,
+  onHaWeightChange,
+  onTriggersChanged,
 }) => {
   const { t } = useTranslation();
   const [statusData, setStatusData] = useState<HaStatusResponse | null>(null);
@@ -47,19 +49,6 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
 
   // Keepalived modal
   const [templateKey, setTemplateKey] = useState<string | null>(null);
-
-  // Cluster Node Weight & SSL Owner state
-  const [haWeight, setHaWeight] = useState<number>(settings?.ha_weight ?? 100);
-  const [haSslTriggerKey, setHaSslTriggerKey] = useState<string>(settings?.ha_ssl_trigger_key || '');
-  const [savingNodeHa, setSavingNodeHa] = useState(false);
-  const [syncingSsl, setSyncingSsl] = useState(false);
-  const [sslSyncMsg, setSslSyncMsg] = useState<string | null>(null);
-  const sslDisabled = (settings?.ssl_mode || 'disabled') === 'disabled';
-
-  useEffect(() => {
-    setHaWeight(settings?.ha_weight ?? 100);
-    setHaSslTriggerKey(settings?.ha_ssl_trigger_key || '');
-  }, [settings?.ha_weight, settings?.ha_ssl_trigger_key]);
 
   const loadHaStatus = async () => {
     setLoading(true);
@@ -152,6 +141,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
       }
       setShowModal(false);
       await loadHaStatus();
+      onTriggersChanged?.();
     } catch (err: any) {
       setFormError(err?.message || 'Error saving trigger');
     } finally {
@@ -172,6 +162,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
         throw new Error(msg);
       }
       await loadHaStatus();
+      onTriggersChanged?.();
     } catch (err: any) {
       setError(err?.message || 'Failed to delete trigger');
     }
@@ -190,57 +181,9 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
         throw new Error(body?.detail || `HTTP ${res.status}`);
       }
       await loadHaStatus();
+      onTriggersChanged?.();
     } catch (err: any) {
       setError(err?.message || 'Failed to apply trigger signal');
-    }
-  };
-
-  const handleSaveNodeHaSettings = async () => {
-    setSavingNodeHa(true);
-    setError(null);
-    try {
-      const payload = {
-        ha_weight: haWeight,
-        ha_ssl_trigger_key: haSslTriggerKey,
-      };
-      if (onUpdateSettings) {
-        await onUpdateSettings(payload);
-      } else {
-        const res = await fetch(`${API}/api/settings`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body?.detail || `HTTP ${res.status}`);
-      }
-      await loadHaStatus();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to update HA node settings');
-    } finally {
-      setSavingNodeHa(false);
-    }
-  };
-
-  const handleSyncSslNow = async () => {
-    setSyncingSsl(true);
-    setSslSyncMsg(null);
-    setError(null);
-    try {
-      const res = await fetch(`${API}/api/ha/ssl/sync-now`, { method: 'POST' });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
-      setSslSyncMsg(
-        t(
-          'ha.ssl.syncResult',
-          `Pushed: ${data.pushed ?? 0}, Unchanged: ${data.unchanged ?? 0}, Failed: ${data.failed ?? 0}`,
-          { pushed: data.pushed ?? 0, unchanged: data.unchanged ?? 0, failed: data.failed ?? 0 }
-        )
-      );
-    } catch (err: any) {
-      setError(err?.message || 'SSL sync failed');
-    } finally {
-      setSyncingSsl(false);
     }
   };
 
@@ -378,8 +321,8 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
         </div>
       )}
 
-      {/* Node HA Weight & Cluster SSL Ownership */}
-      <div className="pt-3 border-t border-[var(--glass-border)] grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+      {/* Node HA Weight & Identity (saved with global Settings Save Changes) */}
+      <div className="pt-3 border-t border-[var(--glass-border)] grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
         <div>
           <label className="text-[10px] uppercase font-bold text-[var(--text-secondary)] block mb-1">
             {t('ha.node.weightLabel', 'Local Node HA Weight')}
@@ -389,66 +332,22 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
             min={1}
             max={10000}
             value={haWeight}
-            onChange={(e) => setHaWeight(parseInt(e.target.value, 10) || 100)}
+            onChange={(e) => onHaWeightChange(parseInt(e.target.value, 10) || 100)}
             className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)]"
           />
-          {statusData?.ha_node_id && (
-            <span className="text-[9px] font-mono text-[var(--text-secondary)] block mt-0.5 truncate">
-              Node UUID: {statusData.ha_node_id}
+        </div>
+
+        {statusData?.ha_node_id && (
+          <div className="pb-1">
+            <span className="text-[10px] uppercase font-bold text-[var(--text-secondary)] block mb-1">
+              {t('ha.node.uuidLabel', 'HA Node UUID')}
             </span>
-          )}
-        </div>
-
-        <div>
-          <label className="text-[10px] uppercase font-bold text-[var(--text-secondary)] block mb-1">
-            {t('ha.ssl.ownerTriggerLabel', 'Cluster SSL Renewal Owner Trigger')}
-          </label>
-          <select
-            value={haSslTriggerKey}
-            onChange={(e) => setHaSslTriggerKey(e.target.value)}
-            className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)]"
-          >
-            <option value="">{t('ha.ssl.standaloneOption', 'None — follow local SSL settings')}</option>
-            {triggers.map((tr) => (
-              <option key={tr.key} value={tr.key}>
-                {tr.key} ({String(tr.last_state || 'standby').toUpperCase()})
-              </option>
-            ))}
-          </select>
-          <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">
-            {t(
-              'ha.ssl.ownerTriggerHint',
-              "Optional. Only applies when Let's Encrypt (ACME) is enabled; STANDBY nodes skip renewal."
-            )}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={savingNodeHa}
-            onClick={handleSaveNodeHaSettings}
-            className="px-3 py-1.5 rounded-lg bg-brand-blue/15 border border-brand-blue/35 text-brand-blue text-xs font-bold hover:bg-brand-blue/25 disabled:opacity-40 cursor-pointer"
-          >
-            {savingNodeHa ? t('common.saving', 'Saving...') : t('ha.node.saveOwnership', 'Save HA Node')}
-          </button>
-          <button
-            type="button"
-            disabled={syncingSsl || sslDisabled}
-            title={sslDisabled ? t('ha.ssl.disabledTooltip', 'SSL is disabled on this node') : undefined}
-            onClick={handleSyncSslNow}
-            className="px-3 py-1.5 rounded-lg bg-brand-lime/15 border border-brand-lime/35 text-brand-lime text-xs font-bold hover:bg-brand-lime/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-          >
-            {syncingSsl ? t('ha.ssl.syncing', 'Syncing...') : t('ha.ssl.syncNowBtn', 'Sync SSL Now')}
-          </button>
-        </div>
+            <span className="text-[11px] font-mono text-[var(--text-primary)] block truncate bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5">
+              {statusData.ha_node_id}
+            </span>
+          </div>
+        )}
       </div>
-
-      {sslSyncMsg && (
-        <div className="p-2.5 rounded-lg bg-brand-lime/10 border border-brand-lime/30 text-[11px] font-mono text-brand-lime">
-          {sslSyncMsg}
-        </div>
-      )}
 
       {/* Trigger Create/Edit Modal */}
       {showModal && (

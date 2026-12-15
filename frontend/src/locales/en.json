@@ -1369,6 +1369,16 @@
       "servicesShared": "services shared",
       "syncTooltip": "Refresh connection & catalog"
     },
+    "haStatus": {
+      "title": "HA STATUS",
+      "activeSummary": "{{active}}/{{total}} ACTIVE",
+      "standbySummary": "STANDBY",
+      "flapping": "FLAPPING",
+      "weight": "Weight {{weight}}",
+      "servicesBound": "services",
+      "externalSignal": "external_signal",
+      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 with always_on VIP bind(s)"
+    },
     "upcomingTasksTitle": "Upcoming Tasks",
     "scheduledCount": "scheduled",
     "noUpcomingTasks": "No upcoming tasks scheduled in the near future.",
@@ -3059,6 +3069,7 @@
     },
     "node": {
       "weightLabel": "Local Node HA Weight",
+      "uuidLabel": "HA Node UUID",
       "saveOwnership": "Save HA Node"
     },
     "ssl": {
@@ -3068,6 +3079,9 @@
       "disabledTooltip": "SSL is disabled on this node",
       "syncing": "Syncing...",
       "syncNowBtn": "Sync SSL Now",
+      "syncToPeersBtn": "Sync SSL to HA Peers",
+      "standbyRenewBlocked": "STANDBY node: renewal and cluster SSL push run on the ACTIVE node only.",
+      "standbySyncBlocked": "STANDBY node cannot push SSL certificates to HA peers.",
       "syncResult": "Pushed: {{pushed}}, Unchanged: {{unchanged}}, Failed: {{failed}}"
     },
     "peers": {

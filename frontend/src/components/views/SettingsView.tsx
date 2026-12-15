@@ -18,6 +18,8 @@ import { AliasField } from '../common/AliasField';
 import { SearchableSelect } from '../common/SearchableSelect';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { canAccessDomain, getDomainLevel, type EdgePermissionsSummary } from '../../utils/permissions';
+import { useOptionalTelemetry } from '../../context/TelemetryContext';
+import { mergeHaTriggers, type HaStatusResponse, type HaTriggerStatus } from '../../utils/haHelpers';
 import {
   DECKLINK_PRESETS_50HZ,
   DECKLINK_PRESETS_60HZ,
@@ -128,6 +130,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   API,
 }) => {
   const { t } = useTranslation();
+  const telemetryCtx = useOptionalTelemetry();
   const settingsLevel = getDomainLevel(permissions, 'settings');
   const canManageSettings = canAccessDomain(permissions, 'settings', 'manage');
   const isAdminSettings = canAccessDomain(permissions, 'settings', 'admin');
@@ -222,6 +225,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [keyFile, setKeyFile] = useState<File | null>(null);
   const [isRenewingSsl, setIsRenewingSsl] = useState(false);
   const [sslRenewMessage, setSslRenewMessage] = useState('');
+  const [haWeight, setHaWeight] = useState<number>(settings?.ha_weight ?? 100);
+  const [haSslTriggerKey, setHaSslTriggerKey] = useState<string>(settings?.ha_ssl_trigger_key || '');
+  const [haStatus, setHaStatus] = useState<HaStatusResponse | null>(null);
+  const [isSyncingHaSsl, setIsSyncingHaSsl] = useState(false);
+  const [haSslSyncMsg, setHaSslSyncMsg] = useState('');
+  const [haSslSyncError, setHaSslSyncError] = useState('');
 
   // Email Notification States
   const [notifEnabled, setNotifEnabled] = useState(!!settings?.notif_enabled);
@@ -276,6 +285,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSslChallengeType(settings?.ssl_challenge_type || 'http-01');
     setAutoReloadSslServices(settings?.auto_reload_ssl_services !== undefined ? !!settings?.auto_reload_ssl_services : true);
     setDiscoveryBeaconEnabled(settings?.discovery_beacon_enabled !== undefined ? !!settings?.discovery_beacon_enabled : true);
+    setHaWeight(settings?.ha_weight ?? 100);
+    setHaSslTriggerKey(settings?.ha_ssl_trigger_key || '');
     setBruteForceEnabled(settings?.brute_force_enabled !== undefined ? !!settings?.brute_force_enabled : true);
     setBruteForceMaxAttempts(settings?.brute_force_max_attempts ?? 5);
     setBruteForceWindowSeconds(settings?.brute_force_window_seconds ?? 300);
@@ -337,7 +348,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     settings?.thermal_critical_threshold,
     settings?.thermal_active_protection,
     settings?.discovery_beacon_enabled,
+    settings?.ha_weight,
+    settings?.ha_ssl_trigger_key,
   ]);
+
+  const fetchHaStatus = async () => {
+    if (!isAdminSettings) return;
+    try {
+      const res = await fetch(`${API}/api/ha/status`);
+      if (res.ok) {
+        const data: HaStatusResponse = await res.json();
+        setHaStatus(data);
+      }
+    } catch (err) {
+      console.error('Error fetching HA status:', err);
+    }
+  };
 
   const fetchSslStatus = async () => {
     try {
@@ -414,12 +440,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setSslRenewMessage(`✓ ${data.message || 'Certificate renewed successfully.'}`);
         setSslStatus(data.status);
       } else {
-        setSslRenewMessage(`⚠️ ${data.detail || 'Renewal failed'}`);
+        const errMsg = typeof data?.detail === 'string'
+          ? data.detail
+          : data?.detail?.message || 'Renewal failed';
+        setSslRenewMessage(`⚠️ ${errMsg}`);
       }
     } catch (err) {
       setSslRenewMessage('⚠️ Renewal request failed');
     } finally {
       setIsRenewingSsl(false);
+    }
+  };
+
+  const handleSyncHaSslNow = async () => {
+    setIsSyncingHaSsl(true);
+    setHaSslSyncMsg('');
+    setHaSslSyncError('');
+    try {
+      const res = await fetch(`${API}/api/ha/ssl/sync-now`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = typeof data?.detail === 'string'
+          ? data.detail
+          : data?.detail?.message || `HTTP ${res.status}`;
+        throw new Error(errMsg);
+      }
+      setHaSslSyncMsg(
+        t(
+          'ha.ssl.syncResult',
+          `Pushed: ${data.pushed ?? 0}, Unchanged: ${data.unchanged ?? 0}, Failed: ${data.failed ?? 0}`,
+          { pushed: data.pushed ?? 0, unchanged: data.unchanged ?? 0, failed: data.failed ?? 0 }
+        )
+      );
+    } catch (err: any) {
+      setHaSslSyncError(err?.message || 'SSL cluster sync failed');
+    } finally {
+      setIsSyncingHaSsl(false);
     }
   };
 
@@ -476,6 +532,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     fetchStorages();
     fetchSslStatus();
   }, [API]);
+
+  useEffect(() => {
+    if (isAdminSettings) {
+      fetchHaStatus();
+    }
+  }, [API, isAdminSettings]);
 
   const handleValidatePath = async (path: string, isEdit: boolean) => {
     if (isEdit) {
@@ -821,8 +883,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     Number(bruteForceLockoutSeconds) !== Number(settings?.brute_force_lockout_seconds ?? 900) ||
     bruteForceWhitelist !== (settings?.brute_force_whitelist || '') ||
     discoveryBeaconEnabled !== (settings.discovery_beacon_enabled !== undefined ? !!settings.discovery_beacon_enabled : true) ||
+    Number(haWeight) !== Number(settings?.ha_weight ?? 100) ||
+    haSslTriggerKey !== (settings?.ha_ssl_trigger_key || '') ||
     newPassword !== '' ||
     confirmPassword !== '';
+
+  const haTriggersList: HaTriggerStatus[] = React.useMemo(
+    () => mergeHaTriggers(haStatus?.triggers, telemetryCtx?.haTriggers),
+    [haStatus?.triggers, telemetryCtx?.haTriggers]
+  );
+
+  const hasHaTriggers = haTriggersList.length > 0;
+  const hasHaSslPeers = (haStatus?.ssl_peers || []).some(
+    (p) => p.allow_ha_replication && p.ha_ssl_sync_enabled
+  );
+  const sslOwnerTrigger = haSslTriggerKey
+    ? haTriggersList.find((tr) => tr.key === haSslTriggerKey) || null
+    : null;
+  const isHaSslStandby = Boolean(
+    sslOwnerTrigger && String(sslOwnerTrigger.last_state || 'standby').toLowerCase() !== 'active'
+  );
 
   const handleSaveAll = async () => {
     setIsSaving(true);
@@ -860,6 +940,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ssl_challenge_type: sslChallengeType,
         auto_reload_ssl_services: autoReloadSslServices,
         discovery_beacon_enabled: discoveryBeaconEnabled,
+        ha_weight: Number(haWeight),
+        ha_ssl_trigger_key: haSslTriggerKey,
         lcd_enabled: lcdEnabled,
         lcd_port: lcdPort,
         lcd_model: lcdModel,
@@ -2832,8 +2914,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* HA-1 TRIGGERS & CLUSTER OWNERSHIP */}
-            <HaTriggersCard API={API} settings={settings} onUpdateSettings={onUpdateSettings} />
+            {/* HA-1 TRIGGERS & CLUSTER WEIGHT */}
+            <HaTriggersCard
+              API={API}
+              haWeight={haWeight}
+              onHaWeightChange={setHaWeight}
+              onTriggersChanged={fetchHaStatus}
+            />
 
             {/* CARD 3: REMOTE PEERS (FEDERATION) */}
             <RemotePeersCard API={API} />
@@ -3012,17 +3099,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
 
+                  {sslMode === 'acme' && hasHaTriggers && (
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold text-text-secondary tracking-wider block">
+                        {t('ha.ssl.ownerTriggerLabel', 'Cluster SSL Renewal Owner Trigger')}
+                      </label>
+                      <select
+                        value={haSslTriggerKey}
+                        onChange={e => setHaSslTriggerKey(e.target.value)}
+                        className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)] font-mono cursor-pointer"
+                      >
+                        <option value="">{t('ha.ssl.standaloneOption', 'None — follow local SSL settings')}</option>
+                        {haTriggersList.map((tr) => (
+                          <option key={tr.key} value={tr.key}>
+                            {tr.key} ({String(tr.last_state || 'standby').toUpperCase()})
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[10px] text-[var(--text-secondary)] block">
+                        {t(
+                          'ha.ssl.ownerTriggerHint',
+                          "Optional. Only applies when Let's Encrypt (ACME) is enabled; STANDBY nodes skip renewal."
+                        )}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="space-y-3 pt-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
+                        type="button"
                         onClick={handleRenewSsl}
-                        disabled={isRenewingSsl}
-                        className="px-4 py-2 bg-brand-lime/15 hover:bg-brand-lime/25 text-brand-lime border border-brand-lime/30 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2"
+                        disabled={isRenewingSsl || isHaSslStandby}
+                        title={isHaSslStandby ? t('ha.ssl.standbyRenewBlocked', 'STANDBY node: renewal and cluster SSL push run on the ACTIVE node only.') : undefined}
+                        className="px-4 py-2 bg-brand-lime/15 hover:bg-brand-lime/25 text-brand-lime border border-brand-lime/30 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
                       >
                         <span>🔄</span>
                         <span>{isRenewingSsl ? 'Renewing...' : t('settings.ssl.renewNow', 'Renew Certificate Now')}</span>
                       </button>
+
+                      {Boolean(haSslTriggerKey) && Boolean(sslStatus?.valid) && (
+                        <button
+                          type="button"
+                          onClick={handleSyncHaSslNow}
+                          disabled={isSyncingHaSsl || isHaSslStandby}
+                          title={isHaSslStandby ? t('ha.ssl.standbySyncBlocked', 'STANDBY node cannot push SSL certificates to HA peers.') : undefined}
+                          className="px-4 py-2 bg-brand-blue/15 hover:bg-brand-blue/25 text-brand-blue border border-brand-blue/30 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
+                        >
+                          <span>{isSyncingHaSsl ? t('ha.ssl.syncing', 'Syncing...') : t('ha.ssl.syncToPeersBtn', 'Sync SSL to HA Peers')}</span>
+                        </button>
+                      )}
                     </div>
+
+                    {isHaSslStandby && (
+                      <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-400">
+                        {t('ha.ssl.standbyRenewBlocked', 'STANDBY node: renewal and cluster SSL push run on the ACTIVE node only.')}
+                      </div>
+                    )}
 
                     {sslRenewMessage && (
                       <div className={`p-3.5 rounded-xl border text-xs font-mono flex items-start gap-2.5 animate-in fade-in duration-300 ${
@@ -3072,7 +3205,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {sslUploadError && <p className="text-xs font-mono font-bold text-red-500">{sslUploadError}</p>}
                   {sslUploadSuccess && <p className="text-xs font-mono font-bold text-brand-lime">{sslUploadSuccess}</p>}
 
-                  <div className="flex justify-end pt-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                    {sslMode === 'custom' && Boolean(sslStatus?.valid) && hasHaSslPeers && (
+                      <button
+                        type="button"
+                        onClick={handleSyncHaSslNow}
+                        disabled={isSyncingHaSsl || isHaSslStandby}
+                        title={isHaSslStandby ? t('ha.ssl.standbySyncBlocked', 'STANDBY node cannot push SSL certificates to HA peers.') : undefined}
+                        className="px-4 py-2 bg-brand-lime/15 hover:bg-brand-lime/25 text-brand-lime border border-brand-lime/30 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
+                      >
+                        <span>{isSyncingHaSsl ? t('ha.ssl.syncing', 'Syncing...') : t('ha.ssl.syncToPeersBtn', 'Sync SSL to HA Peers')}</span>
+                      </button>
+                    )}
                     <button
                       onClick={handleUploadCustomSsl}
                       disabled={isUploadingSsl || !certFile || !keyFile}
@@ -3082,6 +3226,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <span>{isUploadingSsl ? 'Validating & Saving...' : t('settings.ssl.uploadBtn', 'Upload & Validate Keypair')}</span>
                     </button>
                   </div>
+                </div>
+              )}
+
+              {(haSslSyncMsg || haSslSyncError) && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-mono ${
+                    haSslSyncError
+                      ? 'bg-red-500/10 border-red-500/30 text-red-400'
+                      : 'bg-brand-lime/10 border-brand-lime/30 text-brand-lime'
+                  }`}
+                >
+                  {haSslSyncError || haSslSyncMsg}
                 </div>
               )}
 

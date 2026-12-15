@@ -1369,6 +1369,16 @@
       "servicesShared": "serveis compartits",
       "syncTooltip": "Refrescar connexió i catàleg"
     },
+    "haStatus": {
+      "title": "ESTAT HA",
+      "activeSummary": "{{active}}/{{total}} ACTIU",
+      "standbySummary": "STANDBY",
+      "flapping": "FLAPPING",
+      "weight": "Pes {{weight}}",
+      "servicesBound": "serveis",
+      "externalSignal": "external_signal",
+      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 amb enllaços VIP always_on"
+    },
     "upcomingTasksTitle": "Pròximes Execucions",
     "scheduledCount": "programades",
     "noUpcomingTasks": "No hi ha tasques programades pròximament.",
@@ -3059,6 +3069,7 @@
     },
     "node": {
       "weightLabel": "Pes HA Local",
+      "uuidLabel": "UUID Node HA",
       "saveOwnership": "Desar Node HA"
     },
     "ssl": {
@@ -3068,6 +3079,9 @@
       "disabledTooltip": "SSL està desactivat en aquest node",
       "syncing": "Sincronitzant...",
       "syncNowBtn": "Sincronitzar SSL Ara",
+      "syncToPeersBtn": "Sincronitzar SSL amb Peers HA",
+      "standbyRenewBlocked": "Node STANDBY: la renovació i l'enviament SSL al clúster només s'executen al node ACTIVE.",
+      "standbySyncBlocked": "Un node STANDBY no pot enviar certificats SSL als peers HA.",
       "syncResult": "Enviats: {{pushed}}, Sense canvis: {{unchanged}}, Fallits: {{failed}}"
     },
     "peers": {

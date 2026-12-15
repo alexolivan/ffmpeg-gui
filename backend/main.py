@@ -11081,8 +11081,24 @@ class AcmeRenewRequest(BaseModel):
     challenge_type: Optional[str] = "http-01"
 
 
+def _ensure_ha_ssl_owner_active(db: Session, action_label: str, guidance: str) -> None:
+    """Block manual SSL renewal/sync when node is STANDBY for the configured HA SSL trigger."""
+    owner_info = ha_manager.get_ssl_owner_state(db)
+    ssl_trigger_key = owner_info.get("ha_ssl_trigger_key")
+    if ssl_trigger_key and owner_info.get("is_standby"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "HA_STANDBY_BLOCKED",
+                "message": f"{action_label} is blocked on STANDBY node for HA trigger '{ssl_trigger_key}'. {guidance}",
+                "trigger_key": ssl_trigger_key,
+            },
+        )
+
+
 @app.post("/api/settings/ssl/renew")
 async def renew_ssl_certificate(body: Optional[AcmeRenewRequest] = None, db: Session = Depends(get_db)):
+    _ensure_ha_ssl_owner_active(db, "ACME renewal", "Run renewal on the ACTIVE node.")
     config_path = os.environ.get("CONFIG_FILE_PATH")
     if not config_path:
         config_path = "ffmpeg-gui.conf"
@@ -12814,6 +12830,7 @@ def get_ha_status(db: Session = Depends(get_db)):
 
 @app.post("/api/ha/ssl/sync-now")
 async def sync_ha_ssl_now(db: Session = Depends(get_db)):
+    _ensure_ha_ssl_owner_active(db, "SSL cluster push", "Push from the ACTIVE node.")
     summary = await ha_manager.push_ssl_to_ha_peers(db_session=db, force=True)
     return summary
 

@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.2] - 2026-12-15
+
+### Added
+- **Dashboard `HA STATUS` Card (`HaStatusCard.tsx`, `DashboardView.tsx`)**: Added an independent real-time HA status card (visible when one or more HA triggers are configured, fed via SSE `ha_triggers` + initial `/api/ha/status`) showing cluster summary state, local node weight, per-trigger FSM state (`ACTIVE`/`STANDBY`/`PROMOTING`/`DEMOTING`), bound service count, flapping indicators, and `Kernel Advisor` warnings.
+- **Backend STANDBY SSL Guards (`main.py`)**: Enforced `409 HA_STANDBY_BLOCKED` on both `POST /api/settings/ssl/renew` and `POST /api/ha/ssl/sync-now` when the node is `STANDBY` for its configured `ha_ssl_trigger_key`.
+
+### Changed
+- **Unified Settings Save & Relocated HA SSL Controls (`SettingsView.tsx`, `HaTriggersCard.tsx`, `en`/`es`/`ca`)**: Lifted `ha_weight` and `ha_ssl_trigger_key` into `SettingsView` global dirty tracking (`Save Changes`), removed the standalone `Save HA Node` and SSL controls from `Settings -> Network -> HaTriggersCard`, and placed HA SSL coordination (`HA Renewal Owner Trigger` and `Sync SSL to HA Peers` with STANDBY lockouts) strictly inside `Settings -> Security -> SSL / TLS`.
+
 ## [3.2.1] - 2026-12-15
 
 ### Changed

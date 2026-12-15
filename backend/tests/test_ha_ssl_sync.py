@@ -407,6 +407,60 @@ class TestHaSslSync(unittest.TestCase):
         self.assertEqual(CertificateManager(certs_dir=self.certs_dir).get_cert_fingerprint_sha256(), local_sha)
         self.assertEqual(CertificateManager(certs_dir=self.certs_dir).get_cert_status()["mode"], "acme_replica")
 
+    def test_manual_ssl_renew_and_sync_now_blocked_on_standby_and_allowed_on_active(self):
+        from fastapi.testclient import TestClient
+        import main as app_main
+
+        with self.TestSession() as db:
+            db.add(
+                HATrigger(
+                    key="vip_primary",
+                    name="Primary VIP",
+                    trigger_type="external_signal",
+                    hold_off_seconds=0,
+                    demote_grace_seconds=0,
+                    last_state="standby",
+                )
+            )
+            st = db.query(SystemSettings).first()
+            st.ha_ssl_trigger_key = "vip_primary"
+            db.commit()
+        ha_manager.initialize_triggers_sync()
+
+        def _override_db():
+            db = self.TestSession()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app_main.app.dependency_overrides[app_main.get_db] = _override_db
+        client = TestClient(app_main.app)
+        try:
+            with patch.object(CertificateManager, "renew_acme_certificate") as mock_renew:
+                r_renew = client.post(
+                    "/api/settings/ssl/renew",
+                    json={"domain": "stream.example.com", "email": "ops@example.com"},
+                )
+                mock_renew.assert_not_called()
+            self.assertEqual(r_renew.status_code, 409, r_renew.text)
+            self.assertEqual(r_renew.json()["detail"]["code"], "HA_STANDBY_BLOCKED")
+
+            with patch.object(ha_manager, "push_ssl_to_ha_peers") as mock_push:
+                r_sync_blocked = client.post("/api/ha/ssl/sync-now")
+                mock_push.assert_not_called()
+            self.assertEqual(r_sync_blocked.status_code, 409, r_sync_blocked.text)
+            self.assertEqual(r_sync_blocked.json()["detail"]["code"], "HA_STANDBY_BLOCKED")
+
+            # Promote trigger to ACTIVE -> manual sync-now succeeds (200)
+            sig = client.post("/api/ha/triggers/vip_primary/signal", json={"state": "active", "force": True})
+            self.assertEqual(sig.status_code, 200, sig.text)
+            r_sync_ok = client.post("/api/ha/ssl/sync-now")
+            self.assertEqual(r_sync_ok.status_code, 200, r_sync_ok.text)
+            self.assertIn("pushed", r_sync_ok.json())
+        finally:
+            app_main.app.dependency_overrides.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
