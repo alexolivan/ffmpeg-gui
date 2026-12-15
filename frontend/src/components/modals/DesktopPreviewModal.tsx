@@ -13,7 +13,7 @@ import {
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
-import { ServiceHaBadge } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 
 interface DesktopPreviewModalProps {
@@ -65,6 +65,7 @@ export const DesktopPreviewModal: React.FC<DesktopPreviewModalProps> = ({
 
   const currentProcess = telemetry.find((p) => p.id === selectedProcess.id) || selectedProcess;
   const isRunning = currentProcess.status === 'running';
+  const isHaStandbyBlocked = useIsHaStandbyBlocked(currentProcess);
   const svcLevel = getServiceLevel(permissions, currentProcess);
   const canOperate = hasMinLevel(svcLevel, 'operate');
   const canManage = hasMinLevel(svcLevel, 'manage');
@@ -327,6 +328,13 @@ export const DesktopPreviewModal: React.FC<DesktopPreviewModalProps> = ({
                   {t('common.stop', 'Stop')}
                 </button>
               </>
+            ) : isHaStandbyBlocked ? (
+              <ServiceHaArmButton
+                service={currentProcess}
+                canOperate={canOperate}
+                API={API}
+                variant="pill"
+              />
             ) : (
               <button
                 onClick={() => onStartService(selectedProcess.id)}
@@ -488,16 +496,25 @@ export const DesktopPreviewModal: React.FC<DesktopPreviewModalProps> = ({
                     : t('desktop.service_stopped_desc', 'Start the virtual desktop service to initialize the Xvfb X11 screen and connect via interactive HTML5 VNC.')}
                 </p>
                 {canOperate && (
-                  <button
-                    onClick={() => onStartService(selectedProcess.id)}
-                    disabled={!!actionPending[selectedProcess.id]}
-                    className="mt-2 px-5 py-2 rounded-xl text-xs font-bold bg-brand-lime text-black hover:opacity-90 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                  >
-                    <PlayIcon size={14} />
-                    {isKiosk
-                      ? t('common.start_service', 'Start Kiosk Display')
-                      : t('common.start_service', 'Start Virtual Desktop')}
-                  </button>
+                  isHaStandbyBlocked ? (
+                    <ServiceHaArmButton
+                      service={currentProcess}
+                      canOperate={canOperate}
+                      API={API}
+                      variant="pill"
+                    />
+                  ) : (
+                    <button
+                      onClick={() => onStartService(selectedProcess.id)}
+                      disabled={!!actionPending[selectedProcess.id]}
+                      className="mt-2 px-5 py-2 rounded-xl text-xs font-bold bg-brand-lime text-black hover:opacity-90 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <PlayIcon size={14} />
+                      {isKiosk
+                        ? t('common.start_service', 'Start Kiosk Display')
+                        : t('common.start_service', 'Start Virtual Desktop')}
+                    </button>
+                  )
                 )}
               </div>
             )

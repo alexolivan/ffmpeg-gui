@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.3] - 2026-12-15
+
+### Changed
+- **Symmetric HA Arm/Disarm Control (`ServiceHaBadge`, service cards, preview modals)**: Exported `useIsHaStandbyBlocked()` and split `ServiceHaArmButton` into `variant="icon"` (exact `w-9 h-9` square button) and `variant="pill"`. For stopped `master_only` HA services while the trigger is `STANDBY`, the blocked `Play` / `Start Service` control is now replaced in-place by the Arm/Disarm toggle across `ServiceLifecycleButtons`, `FfmpegServiceCard`, `KioskServiceCard`, `UnifiedServiceCard`, and all six preview modals (`FfmpegPreviewModal`, `IcecastPreviewModal`, `MediaMtxPreviewModal`, `DesktopPreviewModal`, `KioskPreviewModal`, `PipeWirePreviewModal`), preserving card action symmetry and preventing futile `409 HA_STANDBY_BLOCKED` start clicks.
+
 ## [3.2.2] - 2026-12-15
 
 ### Added
