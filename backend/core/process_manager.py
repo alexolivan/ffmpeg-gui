@@ -6048,9 +6048,6 @@ class ProcessManager:
 
         reloaded = []
         for svc in running_services:
-            is_live_local = (svc.id in self.processes) or (svc.id in self.reattached_pids)
-            if not is_live_local:
-                continue
             allowed_ha, _ = ha_manager.can_service_start(svc)
             if not allowed_ha:
                 continue

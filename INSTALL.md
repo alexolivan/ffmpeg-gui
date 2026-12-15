@@ -147,7 +147,7 @@ To run the update:
 1. **`[PHASE 0.5/3]` OS Dependency Reconciliation**: Invokes `install.sh --dependencies-only -y` to install newly required system packages (such as `libzmq3-dev`) while skipping redundant checks.
 2. **`[PHASE 1/3]` Python Virtual Environment**: Verifies network connectivity with air-gap timeouts and installs updated `backend/requirements.txt` dependencies (including `pyzmq`).
 3. **`[PHASE 1.2/3]` Database Schema Migrations**: Runs idempotent SQLite schema migrations safely before booting the daemon.
-4. **`[PHASE 1.5/3]` Systemd & Rescue CLI**: Re-generates systemd capabilities/units if missing and installs/updates CLI helpers (`./bin/ffmpeg-gui-admin`, `./bin/ffmpeg-gui-diagnose`, `./bin/ffmpeg-gui-dbquery`).
+4. **`[PHASE 1.5/3]` Systemd & Rescue CLI**: Re-generates systemd capabilities/units if missing and installs/updates CLI helpers (`./bin/ffmpeg-gui-admin`, `./bin/ffmpeg-gui-diagnose`, `./bin/ffmpeg-gui-dbquery`, `./bin/ffmpeg-gui-ha`).
 5. **`[PHASE 2/3]` Frontend Build**: Uses package-lock hash caching to avoid unnecessary `npm install` runs and builds minified Vite assets.
 6. **`[PHASE 3/3]` Warm Reload**: Gracefully restarts the `ffmpeg-gui` orchestrator process without interrupting active FFmpeg pipelines. Existing Forge builds that lack newly available flags (e.g. `+Flags libzmq`) are automatically flagged as pending recompilation.
 
@@ -184,7 +184,14 @@ For read-only host & database inspection over SSH (pure Python stdlib — no `sq
 # Direct SQLite queries (read-only by default; supports --tables, --schema, --format json|csv, --write)
 ./bin/ffmpeg-gui-dbquery --tables
 ./bin/ffmpeg-gui-dbquery "SELECT id, status, filename FROM media_assets ORDER BY id DESC LIMIT 20"
+
+# High Availability (HA-1) status, external Keepalived trigger signal, and VRRP health probe
+./bin/ffmpeg-gui-ha status
+./bin/ffmpeg-gui-ha trigger vip_ingest active
+./bin/ffmpeg-gui-ha health vip_ingest
 ```
+
+*HA Kernel Note*: When running `always_on` services bound explicitly to a floating Virtual IP (VIP) before failover, enable non-local binding in Linux (`sysctl -w net.ipv4.ip_nonlocal_bind=1`, or persistently in `/etc/sysctl.d/99-ffmpeg-gui-ha.conf`). Settings -> Network includes a live Kernel Advisor banner and read-only `keepalived.conf` template generator.
 
 ---
 
