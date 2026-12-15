@@ -73,9 +73,17 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
   }, [haEnabled, blockAlwaysOn, haPolicy]);
 
   const handleToggleHa = (checked: boolean) => {
+    if (!checked) {
+      onChange({
+        ha_enabled: false,
+        ha_trigger_key: '',
+        ha_critical_for_health: false,
+      });
+      return;
+    }
     const nextTrigger = haTriggerKey || effectiveTriggers[0]?.key || '';
     onChange({
-      ha_enabled: checked,
+      ha_enabled: true,
       ha_trigger_key: nextTrigger,
       ha_policy: blockAlwaysOn ? 'master_only' : currentPolicy,
     });
@@ -122,7 +130,11 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
                 onChange={(e) => onChange({ ha_trigger_key: e.target.value })}
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-primary)] font-mono focus:border-brand-orange outline-none"
               >
-                <option value="">{t('ha.form.selectTrigger', 'Select trigger...')}</option>
+                {(!haTriggerKey || effectiveTriggers.length === 0) && (
+                  <option value="" disabled={effectiveTriggers.length > 0}>
+                    {t('ha.form.selectTrigger', 'Select trigger...')}
+                  </option>
+                )}
                 {effectiveTriggers.map((tr) => (
                   <option key={tr.key} value={tr.key}>
                     {tr.key} — {tr.name} ({String(tr.last_state || 'standby').toUpperCase()})

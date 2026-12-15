@@ -6745,9 +6745,9 @@ def _validate_and_normalize_ha_fields(
     if not ha_enabled:
         return (
             False,
-            ha_trigger_key,
+            None,
             str(ha_policy or "master_only").strip().lower() or "master_only",
-            bool(ha_critical_for_health),
+            False,
             bool(allow_peer_lease),
             existing_uuid,
         )
@@ -7186,7 +7186,11 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     if proc_in.allow_peer_lease is not None: db_proc.allow_peer_lease = bool(proc_in.allow_peer_lease)
 
     next_ha_en = bool(proc_in.ha_enabled) if proc_in.ha_enabled is not None else bool(getattr(db_proc, "ha_enabled", False))
-    next_ha_key = proc_in.ha_trigger_key if proc_in.ha_trigger_key is not None else getattr(db_proc, "ha_trigger_key", None)
+    next_ha_key = (
+        proc_in.ha_trigger_key
+        if "ha_trigger_key" in getattr(proc_in, "model_fields_set", set()) or proc_in.ha_trigger_key is not None
+        else getattr(db_proc, "ha_trigger_key", None)
+    )
     next_ha_pol = proc_in.ha_policy if proc_in.ha_policy is not None else (getattr(db_proc, "ha_policy", "master_only") or "master_only")
     next_ha_crit = bool(proc_in.ha_critical_for_health) if proc_in.ha_critical_for_health is not None else bool(getattr(db_proc, "ha_critical_for_health", False))
     eff_out_for_ha = (db_proc.config or {}).get("output_config") or db_proc.output_config
@@ -9024,7 +9028,11 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
         svc.allow_peer_lease = svc_in.allow_peer_lease
 
     next_ha_en = bool(svc_in.ha_enabled) if svc_in.ha_enabled is not None else bool(getattr(svc, "ha_enabled", False))
-    next_ha_key = svc_in.ha_trigger_key if svc_in.ha_trigger_key is not None else getattr(svc, "ha_trigger_key", None)
+    next_ha_key = (
+        svc_in.ha_trigger_key
+        if "ha_trigger_key" in getattr(svc_in, "model_fields_set", set()) or svc_in.ha_trigger_key is not None
+        else getattr(svc, "ha_trigger_key", None)
+    )
     next_ha_pol = svc_in.ha_policy if svc_in.ha_policy is not None else (getattr(svc, "ha_policy", "master_only") or "master_only")
     next_ha_crit = bool(svc_in.ha_critical_for_health) if svc_in.ha_critical_for_health is not None else bool(getattr(svc, "ha_critical_for_health", False))
     eff_svc_out = (svc.config or {}).get("output_config") if isinstance(svc.config, dict) else None
@@ -12707,7 +12715,11 @@ def delete_ha_trigger(key: str, request: Request, db: Session = Depends(get_db))
     if not trig:
         raise HTTPException(status_code=404, detail=f"HA trigger '{key}' not found")
 
-    in_use_services = db.query(MediaProcess).filter(MediaProcess.ha_trigger_key == key).count()
+    in_use_services = (
+        db.query(MediaProcess)
+        .filter(MediaProcess.ha_enabled == True, MediaProcess.ha_trigger_key == key)
+        .count()
+    )
     settings = db.query(SystemSettings).first()
     in_use_ssl = bool(settings and getattr(settings, "ha_ssl_trigger_key", None) == key)
     if in_use_services > 0 or in_use_ssl:
@@ -12721,6 +12733,12 @@ def delete_ha_trigger(key: str, request: Request, db: Session = Depends(get_db))
                 "ssl_owner": in_use_ssl,
             },
         )
+
+    # Scrub any legacy stale ha_trigger_key references left on HA-disabled services
+    db.query(MediaProcess).filter(
+        MediaProcess.ha_enabled == False,
+        MediaProcess.ha_trigger_key == key,
+    ).update({"ha_trigger_key": None}, synchronize_session=False)
 
     trig_name = trig.name
     db.delete(trig)
