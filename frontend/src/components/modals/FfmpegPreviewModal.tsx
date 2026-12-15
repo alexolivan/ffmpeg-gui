@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { hasVideo as hasVideoHelper } from '../cards/UnifiedServiceCard';
 import { ServiceNotificationMuteBadge } from '../cards/ServiceNotificationMuteControl';
-import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
 import { EngineLogo } from '../common/EngineLogo';
 import { HlsPlayer } from '../common/HlsPlayer';
 import { copyToClipboard } from '../../utils/clipboard';
@@ -65,6 +65,7 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
   const canCloneAsTask = canAdmin && canCreateTask(permissions);
   const isVideoProcess = hasVideoHelper(currentProcess);
   const isRunning = currentProcess.status === 'running';
+  const isHaStandbyBlocked = useIsHaStandbyBlocked(currentProcess);
 
   const outputConfig = currentProcess.config?.output_config || currentProcess.output_config || {};
   const isHls = outputConfig.type === 'hls';
@@ -1045,6 +1046,13 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
                   {actionPending[currentProcess.id] === 'stopping' ? 'STOPPING...' : 'STOP SERVICE'}
                 </button>
               </>
+            ) : isHaStandbyBlocked ? (
+              <ServiceHaArmButton
+                service={currentProcess}
+                canOperate={canOperate}
+                API={API}
+                variant="pill"
+              />
             ) : (
               <button
                 disabled={!!actionPending[currentProcess.id]}
@@ -1057,14 +1065,6 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
                 {actionPending[currentProcess.id] === 'starting' ? 'STARTING...' : 'START SERVICE'}
               </button>
             ))}
-
-            {!isRunning && (
-              <ServiceHaArmButton
-                service={currentProcess}
-                canOperate={hasMinLevel(svcLevel, 'operate')}
-                API={API}
-              />
-            )}
 
             <button
               onClick={onClose}

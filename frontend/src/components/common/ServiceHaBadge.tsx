@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOptionalTelemetry } from '../../context/TelemetryContext';
-import { ShieldIcon } from '../Icons';
+import { RefreshIcon, ShieldIcon } from '../Icons';
 import {
   getHaBadgeMeta,
   shouldShowStandbyArmAction,
@@ -60,6 +60,20 @@ export const ServiceHaBadge: React.FC<ServiceHaBadgeProps> = ({
   );
 };
 
+export function useIsHaStandbyBlocked(
+  service?: {
+    ha_enabled?: boolean;
+    ha_trigger_key?: string | null;
+    ha_policy?: string | null;
+  } | null
+): boolean {
+  const telemetryCtx = useOptionalTelemetry();
+  if (!service?.ha_enabled) return false;
+  const triggerKey = String(service.ha_trigger_key || '');
+  const trigger = triggerKey ? telemetryCtx?.haTriggers?.[triggerKey] || null : null;
+  return shouldShowStandbyArmAction(service, trigger);
+}
+
 interface ServiceHaArmButtonProps {
   service?: {
     id: number;
@@ -71,6 +85,7 @@ interface ServiceHaArmButtonProps {
   canOperate: boolean;
   API?: string;
   onHaArmService?: (procId: number, armed: boolean) => Promise<void> | void;
+  variant?: 'icon' | 'pill';
 }
 
 export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
@@ -78,6 +93,7 @@ export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
   canOperate,
   API = '',
   onHaArmService,
+  variant = 'icon',
 }) => {
   const { t } = useTranslation();
   const telemetryCtx = useOptionalTelemetry();
@@ -108,24 +124,34 @@ export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
     }
   };
 
+  const toneClass = armed
+    ? 'bg-amber-500/15 border-amber-500/35 text-amber-400 hover:bg-amber-500/25'
+    : 'bg-brand-lime/15 border-brand-lime/35 text-brand-lime hover:bg-brand-lime/25';
+
+  const tooltip = armed
+    ? t('ha.actions.disarmTooltip', 'Disarm HA failover (keep stopped even if promoted to ACTIVE)')
+    : t('ha.actions.armTooltip', 'Arm HA failover (start automatically when promoted to ACTIVE)');
+
   return (
     <button
       type="button"
       disabled={busy}
       onClick={handleToggle}
-      className={`h-9 px-2.5 rounded-xl border flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider transition-all hover:scale-105 disabled:opacity-50 cursor-pointer ${
-        armed
-          ? 'bg-amber-500/15 border-amber-500/35 text-amber-400 hover:bg-amber-500/25'
-          : 'bg-brand-lime/15 border-brand-lime/35 text-brand-lime hover:bg-brand-lime/25'
-      }`}
-      title={
-        armed
-          ? t('ha.actions.disarmTooltip', 'Disarm HA failover (keep stopped even if promoted to ACTIVE)')
-          : t('ha.actions.armTooltip', 'Arm HA failover (start automatically when promoted to ACTIVE)')
+      className={
+        variant === 'pill'
+          ? `h-9 px-3 rounded-xl border flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider transition-all hover:scale-105 disabled:opacity-50 cursor-pointer ${toneClass}`
+          : `w-9 h-9 rounded-xl border flex items-center justify-center transition-all hover:scale-105 disabled:opacity-50 cursor-pointer ${toneClass}`
       }
+      title={tooltip}
     >
-      <ShieldIcon size={13} />
-      <span>{armed ? t('ha.actions.disarm', 'Disarm') : t('ha.actions.arm', 'Arm')}</span>
+      {busy ? (
+        <RefreshIcon size={variant === 'pill' ? 13 : 16} className="animate-spin" />
+      ) : (
+        <ShieldIcon size={variant === 'pill' ? 13 : 16} />
+      )}
+      {variant === 'pill' && (
+        <span>{armed ? t('ha.actions.disarm', 'Disarm') : t('ha.actions.arm', 'Arm')}</span>
+      )}
     </button>
   );
 };

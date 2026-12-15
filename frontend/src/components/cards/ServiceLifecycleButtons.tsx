@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckIcon, LightningIcon, PlayIcon, RefreshIcon, StopIcon } from '../Icons';
 import { getReloadButtonState, getRestartButtonState } from '../../utils/serviceActionStyles';
-import { ServiceHaArmButton } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
 import type { ServiceItem } from './UnifiedServiceCard';
 
 interface ServiceLifecycleButtonsProps {
@@ -49,6 +49,7 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
   onHaArmService,
 }) => {
   const { t } = useTranslation();
+  const isHaStandbyBlocked = useIsHaStandbyBlocked(service);
 
   if (!canOperate) return null;
 
@@ -120,6 +121,14 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
             <StopIcon size={16} />
           )}
         </button>
+      ) : isHaStandbyBlocked ? (
+        <ServiceHaArmButton
+          service={service}
+          canOperate={canOperate}
+          API={API}
+          onHaArmService={onHaArmService}
+          variant="icon"
+        />
       ) : (
         <button
           disabled={actionPending === 'starting' || actionPending === 'stopping'}
@@ -133,14 +142,6 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
             <PlayIcon size={16} />
           )}
         </button>
-      )}
-      {!isRunning && (
-        <ServiceHaArmButton
-          service={service}
-          canOperate={canOperate}
-          API={API}
-          onHaArmService={onHaArmService}
-        />
       )}
     </>
   );

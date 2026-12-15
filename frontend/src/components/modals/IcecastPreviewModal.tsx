@@ -14,7 +14,7 @@ import {
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
-import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { getReloadButtonState, getRestartButtonState } from '../../utils/serviceActionStyles';
 import { extractIcecastSourceMountName } from '../../utils/icecastHelpers';
@@ -86,6 +86,7 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
   const canOperate = hasMinLevel(svcLevel, 'operate');
   const canManage = hasMinLevel(svcLevel, 'manage');
   const isRunning = currentProcess.status === 'running';
+  const isHaStandbyBlocked = useIsHaStandbyBlocked(currentProcess);
   const isPending = !!actionPending[currentProcess.id] || isReloading;
 
   const [daemonLogs, setDaemonLogs] = useState<any[]>([]);
@@ -463,7 +464,15 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
                   </button>
                 </>
               );
-            })() : (
+            })() : isHaStandbyBlocked ? (
+              <ServiceHaArmButton
+                service={currentProcess}
+                canOperate={canOperate}
+                API={API}
+                onHaArmService={onHaArmService}
+                variant="pill"
+              />
+            ) : (
               <button
                 disabled={isPending}
                 onClick={() => onStartService(currentProcess.id)}
@@ -474,15 +483,6 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
                 <span className="hidden sm:inline">{t('common.start', 'Iniciar')}</span>
               </button>
             ))}
-
-            {!isRunning && (
-              <ServiceHaArmButton
-                service={currentProcess}
-                canOperate={canOperate}
-                API={API}
-                onHaArmService={onHaArmService}
-              />
-            )}
 
             {canManage && (
               <>

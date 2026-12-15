@@ -5,7 +5,7 @@ import { RefreshIcon, ClipboardIcon, CheckIcon } from '../Icons';
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
-import { ServiceHaBadge } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 
 interface PipeWirePreviewModalProps {
@@ -169,6 +169,7 @@ export const PipeWirePreviewModal: React.FC<PipeWirePreviewModalProps> = ({
   const { t } = useTranslation();
   const currentProcess = telemetry.find((p) => p.id === selectedProcess.id) || selectedProcess;
   const isRunning = currentProcess.status === 'running';
+  const isHaStandbyBlocked = useIsHaStandbyBlocked(currentProcess);
   const isPending = !!actionPending[currentProcess.id];
   const svcLevel = getServiceLevel(permissions, currentProcess);
   const canOperate = hasMinLevel(svcLevel, 'operate');
@@ -512,6 +513,13 @@ export const PipeWirePreviewModal: React.FC<PipeWirePreviewModalProps> = ({
               >
                 {t('common.stop', 'Stop')}
               </button>
+            ) : isHaStandbyBlocked ? (
+              <ServiceHaArmButton
+                service={currentProcess}
+                canOperate={canOperate}
+                API={API}
+                variant="pill"
+              />
             ) : (
               <button
                 onClick={() => onStartService(currentProcess.id)}
@@ -581,12 +589,21 @@ export const PipeWirePreviewModal: React.FC<PipeWirePreviewModalProps> = ({
                 )}
               </span>
               {canOperate && (
-                <button
-                  onClick={() => onStartService(currentProcess.id)}
-                  className="px-3 py-1 rounded-lg bg-brand-lime text-black font-bold text-xs"
-                >
-                  {t('common.start', 'Start')}
-                </button>
+                isHaStandbyBlocked ? (
+                  <ServiceHaArmButton
+                    service={currentProcess}
+                    canOperate={canOperate}
+                    API={API}
+                    variant="pill"
+                  />
+                ) : (
+                  <button
+                    onClick={() => onStartService(currentProcess.id)}
+                    className="px-3 py-1 rounded-lg bg-brand-lime text-black font-bold text-xs"
+                  >
+                    {t('common.start', 'Start')}
+                  </button>
+                )
               )}
             </div>
           )}

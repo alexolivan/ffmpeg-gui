@@ -20,7 +20,7 @@ import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import type { ServiceItem } from './UnifiedServiceCard';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
-import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
 import { hasMinLevel, type CapabilityLevel } from '../../utils/permissions';
 
 interface KioskServiceCardProps {
@@ -75,6 +75,7 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
   const { t } = useTranslation();
   const [isRrdExpanded, setIsRrdExpanded] = useState(false);
   const canOperate = hasMinLevel(serviceLevel, 'operate');
+  const isHaStandbyBlocked = useIsHaStandbyBlocked(service);
   const canManage = hasMinLevel(serviceLevel, 'manage');
   const canAdmin = hasMinLevel(serviceLevel, 'admin');
 
@@ -333,6 +334,14 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
               <StopIcon size={16} />
             )}
           </button>
+        ) : isHaStandbyBlocked ? (
+          <ServiceHaArmButton
+            service={service}
+            canOperate={canOperate}
+            API={API}
+            onHaArmService={onHaArmService}
+            variant="icon"
+          />
         ) : (
           <button
             disabled={actionPending === 'starting' || actionPending === 'stopping'}
@@ -347,15 +356,6 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
             )}
           </button>
         ))}
-
-        {!isRunning && (
-          <ServiceHaArmButton
-            service={service}
-            canOperate={canOperate}
-            API={API}
-            onHaArmService={onHaArmService}
-          />
-        )}
 
         {/* Delete Button */}
         {canAdmin && (
