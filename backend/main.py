@@ -470,6 +470,7 @@ class ProcessCreate(BaseModel):
     signal_watchdog: Optional[dict] = None
     fallback_input: Optional[dict] = None
     expected_revision: Optional[str] = None
+    ha_lock_token: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -556,9 +557,11 @@ class ProcessUpdate(BaseModel):
     ha_trigger_key: Optional[str] = None
     ha_policy: Optional[str] = None
     ha_critical_for_health: Optional[bool] = None
+    ha_lock_token: Optional[str] = None
     signal_watchdog: Optional[dict] = None
     fallback_input: Optional[dict] = None
     expected_revision: Optional[str] = None
+    ha_lock_token: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -613,6 +616,7 @@ class ServiceUpdate(BaseModel):
     ha_trigger_key: Optional[str] = None
     ha_policy: Optional[str] = None
     ha_critical_for_health: Optional[bool] = None
+    ha_lock_token: Optional[str] = None
 
     @validator('alias')
     def validate_alias(cls, v):
@@ -4712,6 +4716,7 @@ async def telemetry_broadcast_loop():
                         "ha_critical_for_health": bool(getattr(p, "ha_critical_for_health", False)),
                         "ha_desired_running": bool(getattr(p, "ha_desired_running", True)),
                         "ha_trigger_state": ha_manager.get_trigger_state(getattr(p, "ha_trigger_key", None)) if getattr(p, "ha_enabled", False) else None,
+                        **_build_service_ha2b_fields(db, p),
                         "public_hls_path": resolve_service_public_hls_path(p, hls_storages),
                         "sparkline": sparkline,
                         "sparkline_metric": "cpu",
@@ -4939,6 +4944,192 @@ async def peer_federation_sync_loop():
             await asyncio.to_thread(_run_peer_sync_cycle)
         except Exception as e:
             logger.error(f"Error in peer federation sync loop: {e}")
+
+def _build_service_ha2b_fields(db: Session, svc: Any) -> Dict[str, Any]:
+    """Assemble lightweight HA-2B replication, active lock, and pending-restart cluster counts."""
+    if not getattr(svc, "ha_enabled", False):
+        return {
+            "ha_revision": 0,
+            "ha_origin_node": None,
+            "ha_sync_state": "synced",
+            "ha_sync_error": None,
+            "ha_config_hash": None,
+            "ha_active_lock": None,
+            "ha_cluster_pending_restarts": 0,
+        }
+    from core.ha_replication import get_local_active_lock
+
+    suuid = getattr(svc, "ha_uuid", None)
+    active_lock = get_local_active_lock(db, suuid) if suuid else None
+    try:
+        local_pending = 1 if (svc.status == "running" and svc.pending_change_mode != "none") else 0
+    except Exception:
+        local_pending = 0
+    peer_pending = 0
+    if suuid:
+        for entry in (getattr(peer_manager, "_peer_parity_cache", None) or {}).values():
+            snap = entry.get("snapshot") if isinstance(entry, dict) else None
+            if not isinstance(snap, dict):
+                continue
+            for psvc in snap.get("ha_services") or []:
+                if psvc.get("ha_uuid") == suuid and psvc.get("pending_restart"):
+                    peer_pending += 1
+                    break
+    return {
+        "ha_revision": int(getattr(svc, "ha_revision", 0) or 0),
+        "ha_origin_node": getattr(svc, "ha_origin_node", None),
+        "ha_sync_state": getattr(svc, "ha_sync_state", "synced") or "synced",
+        "ha_sync_error": getattr(svc, "ha_sync_error", None),
+        "ha_config_hash": getattr(svc, "ha_config_hash", None),
+        "ha_active_lock": active_lock,
+        "ha_cluster_pending_restarts": local_pending + peer_pending,
+    }
+
+
+def _enforce_ha_edit_lock_before_update(
+    db: Session,
+    svc: Any,
+    request: Request,
+    body_lock_token: Optional[str],
+    next_ha_enabled: bool,
+) -> Optional[str]:
+    """Enforce active distributed HAEditLock before updating an HA-enabled service when HA peers exist."""
+    if not bool(getattr(svc, "ha_enabled", False)) or not bool(next_ha_enabled):
+        return None
+    has_ha_peers = db.query(PeerRemoteNode).filter(PeerRemoteNode.allow_ha_replication == True).count() > 0
+    if not has_ha_peers or not getattr(svc, "ha_uuid", None):
+        return None
+
+    from core.ha_replication import _serialize_lock, cleanup_expired_locks
+    from database.models import HAEditLock
+
+    cleanup_expired_locks(db, svc.ha_uuid)
+    token = (body_lock_token or request.headers.get("X-HA-Lock-Token") or "").strip()
+    active_lock = db.query(HAEditLock).filter(HAEditLock.ha_uuid == svc.ha_uuid).first()
+    if not active_lock:
+        raise HTTPException(
+            status_code=423,
+            detail={
+                "code": "HA_EDIT_LOCK_REQUIRED",
+                "ha_uuid": svc.ha_uuid,
+                "message": "Editing an HA service requires acquiring an HA cluster edit lock first.",
+            },
+        )
+    if not token or active_lock.lock_token != token:
+        raise HTTPException(
+            status_code=423,
+            detail={
+                "code": "HA_EDIT_LOCKED",
+                "lock": _serialize_lock(active_lock),
+                "message": f"HA edit lock is currently held by '{active_lock.holder_actor}' on '{active_lock.holder_node_name}'.",
+            },
+        )
+    return token
+
+
+def _finalize_ha_service_create(db: Session, svc: Any) -> None:
+    if not getattr(svc, "ha_enabled", False):
+        return
+    from core.ha_replication import get_local_ha_node_info, serialize_ha_service_payload
+
+    local_node_id, _ = get_local_ha_node_info(db)
+    svc.ha_revision = 1
+    svc.ha_origin_node = local_node_id
+    svc.ha_sync_state = "synced"
+    svc.ha_sync_error = None
+    payload = serialize_ha_service_payload(db, svc, strict=True)
+    svc.ha_config_hash = payload["ha_config_hash"]
+
+
+def _finalize_ha_service_update(
+    db: Session,
+    svc: Any,
+    was_ha_enabled: bool,
+    old_ha_uuid: Optional[str],
+    lock_token_held: Optional[str],
+) -> None:
+    if was_ha_enabled and not getattr(svc, "ha_enabled", False):
+        if old_ha_uuid:
+            peer_manager.release_ha_edit_lock(db, ha_uuid=old_ha_uuid, force=True)
+        svc.ha_uuid = None
+        svc.ha_trigger_key = None
+        svc.ha_revision = 0
+        svc.ha_origin_node = None
+        svc.ha_sync_state = "synced"
+        svc.ha_sync_error = None
+        svc.ha_config_hash = None
+        return
+
+    if not getattr(svc, "ha_enabled", False):
+        return
+
+    from core.ha_replication import get_local_ha_node_info, serialize_ha_service_payload
+
+    local_node_id, _ = get_local_ha_node_info(db)
+    if not was_ha_enabled:
+        svc.ha_revision = 1
+    else:
+        svc.ha_revision = max(1, int(getattr(svc, "ha_revision", 0) or 0) + 1)
+    svc.ha_origin_node = local_node_id
+    svc.ha_sync_state = "synced"
+    svc.ha_sync_error = None
+    payload = serialize_ha_service_payload(db, svc, strict=True)
+    svc.ha_config_hash = payload["ha_config_hash"]
+
+
+def _post_commit_ha_sync_and_unlock(
+    db: Session,
+    svc: Any,
+    lock_token_held: Optional[str] = None,
+) -> None:
+    if not getattr(svc, "ha_enabled", False):
+        return
+    try:
+        peer_manager.push_ha_service_to_peers(db, service_id=svc.id)
+    except Exception as push_err:
+        logger.warning(f"Post-save HA service push error for service {svc.id}: {push_err}")
+    if lock_token_held and svc.ha_uuid:
+        try:
+            peer_manager.release_ha_edit_lock(db, service_id=svc.id, lock_token=lock_token_held)
+        except Exception as rel_err:
+            logger.warning(f"Post-save HA lock release error for service {svc.id}: {rel_err}")
+
+
+def _guard_and_prepare_ha_delete(svc: Any, ha_cluster_delete: bool) -> Tuple[Optional[str], int]:
+    if not getattr(svc, "ha_enabled", False):
+        return None, 0
+    if not ha_cluster_delete:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "HA_DELETE_REQUIRES_SCOPE",
+                "ha_uuid": getattr(svc, "ha_uuid", None),
+                "service_id": svc.id,
+                "service_name": svc.name,
+                "message": (
+                    "This service is managed by HA cluster replication. "
+                    "Detach local HA first or confirm cluster-wide deletion (ha_cluster_delete=true)."
+                ),
+            },
+        )
+    return getattr(svc, "ha_uuid", None), max(1, int(getattr(svc, "ha_revision", 0) or 0) + 1)
+
+
+def _finalize_ha_cluster_delete(db: Session, ha_uuid: Optional[str], del_rev: int) -> None:
+    if not ha_uuid:
+        return
+    from core.ha_replication import ensure_ha_tombstone, get_local_ha_node_info
+    from database.models import HAEditLock
+
+    local_node_id, _ = get_local_ha_node_info(db)
+    ensure_ha_tombstone(db, ha_uuid, del_rev, local_node_id)
+    db.query(HAEditLock).filter(HAEditLock.ha_uuid == ha_uuid).delete(synchronize_session=False)
+    db.commit()
+    try:
+        peer_manager.push_ha_service_delete_to_peers(db, ha_uuid, del_rev, local_node_id)
+    except Exception as del_push_err:
+        logger.warning(f"Cluster delete broadcast warning for {ha_uuid}: {del_push_err}")
+
 
 def _get_startup_grace_delay() -> int:
     config_path = os.environ.get("CONFIG_FILE_PATH") or "ffmpeg-gui.conf"
@@ -6692,6 +6883,7 @@ def list_processes(request: Request = None, db: Session = Depends(get_db)):
             "ha_critical_for_health": bool(getattr(p, 'ha_critical_for_health', False)),
             "ha_desired_running": bool(getattr(p, 'ha_desired_running', True)),
             "ha_trigger_state": ha_manager.get_trigger_state(getattr(p, 'ha_trigger_key', None)) if getattr(p, 'ha_enabled', False) else None,
+            **_build_service_ha2b_fields(db, p),
             "ptp_role": ptp_role,
             "ptp_time_stamping": ptp_ts,
             "config_revision": compute_service_revision(p),
@@ -6949,11 +7141,14 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
         ha_desired_running=True,
     )
     db.add(db_proc)
+    db.flush()
+    _finalize_ha_service_create(db, db_proc)
     db.commit()
 
     from core.dependency_manager import dependency_manager
     dependency_manager.sync_auto_dependencies('service', db_proc.id, db_proc.input_config, db_proc.output_config, db)
     db.refresh(db_proc)
+    _post_commit_ha_sync_and_unlock(db, db_proc)
 
     actor_info = audit_logger.extract_actor_info(request)
     audit_logger.log(
@@ -7233,6 +7428,15 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     )
     next_ha_pol = proc_in.ha_policy if proc_in.ha_policy is not None else (getattr(db_proc, "ha_policy", "master_only") or "master_only")
     next_ha_crit = bool(proc_in.ha_critical_for_health) if proc_in.ha_critical_for_health is not None else bool(getattr(db_proc, "ha_critical_for_health", False))
+    was_ha_enabled = bool(getattr(db_proc, "ha_enabled", False))
+    old_ha_uuid = getattr(db_proc, "ha_uuid", None)
+    lock_token_held = _enforce_ha_edit_lock_before_update(
+        db,
+        db_proc,
+        request,
+        getattr(proc_in, "ha_lock_token", None),
+        next_ha_en,
+    )
     eff_out_for_ha = (db_proc.config or {}).get("output_config") or db_proc.output_config
     eff_in_for_ha = (db_proc.config or {}).get("input_config") or db_proc.input_config
     eff_fb_for_ha = (db_proc.config or {}).get("fallback_input")
@@ -7260,6 +7464,7 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     db_proc.ha_critical_for_health = ha_crit
     db_proc.allow_peer_lease = eff_peer_lease
     db_proc.ha_uuid = eff_ha_uuid
+    _finalize_ha_service_update(db, db_proc, was_ha_enabled, old_ha_uuid, lock_token_held)
 
     if db_proc.service_type == "icecast_server" and isinstance((db_proc.config or {}).get("icecast_config"), dict):
         from core.icecast_helpers import sync_legacy_icecast_port_fields
@@ -7289,6 +7494,7 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     from core.dependency_manager import dependency_manager
     dependency_manager.sync_auto_dependencies('service', db_proc.id, db_proc.input_config, db_proc.output_config, db)
     db.refresh(db_proc)
+    _post_commit_ha_sync_and_unlock(db, db_proc, lock_token_held=lock_token_held)
 
     new_state = {
         "name": db_proc.name,
@@ -7309,10 +7515,17 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
 
 
 @app.delete("/processes/{process_id}")
-async def delete_process(process_id: int, request: Request, db: Session = Depends(get_db)):
+async def delete_process(
+    process_id: int,
+    request: Request,
+    ha_cluster_delete: bool = Query(False),
+    db: Session = Depends(get_db),
+):
     db_proc = db.query(MediaProcess).get(process_id)
     if not db_proc:
         raise HTTPException(status_code=404, detail="Process not found")
+
+    cluster_del_uuid, cluster_del_rev = _guard_and_prepare_ha_delete(db_proc, ha_cluster_delete)
 
     proc_name = db_proc.name
     proc_type = db_proc.service_type
@@ -7400,6 +7613,7 @@ async def delete_process(process_id: int, request: Request, db: Session = Depend
 
     db.delete(db_proc)
     db.commit()
+    _finalize_ha_cluster_delete(db, cluster_del_uuid, cluster_del_rev)
 
     from core.rrd_store import volatile_rrd_store
     volatile_rrd_store.remove(process_id)
@@ -8074,6 +8288,8 @@ async def arm_ha_service(process_id: int, req: ServiceHaArmRequest, request: Req
             await process_manager.stop_process(process_id, stop_origin="manual")
 
     db.refresh(svc)
+    if getattr(svc, "ha_enabled", False):
+        peer_manager.push_ha_runtime_state_to_peers(db, svc, {"ha_desired_running": armed})
     return {
         "status": "ok",
         "process_id": process_id,
@@ -8185,6 +8401,12 @@ def set_service_notification_mute(
     db.commit()
 
     mute_state = notification_manager.set_service_mute(process_id, mode, until_iso)
+    if getattr(svc, "ha_enabled", False):
+        peer_manager.push_ha_runtime_state_to_peers(
+            db,
+            svc,
+            {"notification_mute_mode": mode, "notification_mute_until": until_iso},
+        )
     detail_msg = (
         "Email alerts resumed" if mode == "none"
         else ("Email alerts muted indefinitely" if mode == "indefinite" else f"Email alerts snoozed until {until_iso}")
@@ -8263,6 +8485,19 @@ async def _handle_switch_input(
         db,
         details=f"Manual switch to {payload.target} (latency {res.get('latency_ms')} ms)",
     )
+    if getattr(svc, "ha_enabled", False):
+        from sqlalchemy.orm.attributes import flag_modified
+        cfg_copy = copy.deepcopy(svc.config if isinstance(svc.config, dict) else {})
+        is_fb = payload.target == "fallback"
+        if bool(cfg_copy.get("manual_fallback_active", False)) != is_fb:
+            cfg_copy["manual_fallback_active"] = is_fb
+            svc.config = cfg_copy
+            try:
+                flag_modified(svc, "config")
+            except Exception:
+                pass
+            db.commit()
+        peer_manager.push_ha_runtime_state_to_peers(db, svc, {"manual_fallback_active": is_fb})
     return res
 
 
@@ -8663,11 +8898,14 @@ def import_process(payload: dict, request: Request = None, db: Session = Depends
         allow_peer_lease=bool(profile.get('allow_peer_lease', False)),
     )
     db.add(db_proc)
+    db.flush()
+    _finalize_ha_service_create(db, db_proc)
     db.commit()
 
     from core.dependency_manager import dependency_manager
     dependency_manager.sync_auto_dependencies('service', db_proc.id, db_proc.input_config, db_proc.output_config, db)
     db.refresh(db_proc)
+    _post_commit_ha_sync_and_unlock(db, db_proc)
     return _serialize_service(db_proc)
 
 @app.get("/builds/{build_id}/export")
@@ -8934,6 +9172,7 @@ def list_services(request: Request = None, db: Session = Depends(get_db)):
             "ha_critical_for_health": bool(getattr(s, "ha_critical_for_health", False)),
             "ha_desired_running": bool(getattr(s, "ha_desired_running", True)),
             "ha_trigger_state": ha_manager.get_trigger_state(getattr(s, "ha_trigger_key", None)) if getattr(s, "ha_enabled", False) else None,
+            **_build_service_ha2b_fields(db, s),
             "public_hls_path": resolve_service_public_hls_path(s, hls_storages),
             **_get_runtime_watchdog_payload(s.id),
         }
@@ -8985,8 +9224,11 @@ def create_service(svc_in: ServiceCreate, request: Request, db: Session = Depend
         ha_desired_running=True,
     )
     db.add(svc)
+    db.flush()
+    _finalize_ha_service_create(db, svc)
     db.commit()
     db.refresh(svc)
+    _post_commit_ha_sync_and_unlock(db, svc)
     try:
         process_manager.notify_pipewire_matrix_change()
     except Exception:
@@ -9089,6 +9331,15 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
     )
     next_ha_pol = svc_in.ha_policy if svc_in.ha_policy is not None else (getattr(svc, "ha_policy", "master_only") or "master_only")
     next_ha_crit = bool(svc_in.ha_critical_for_health) if svc_in.ha_critical_for_health is not None else bool(getattr(svc, "ha_critical_for_health", False))
+    was_ha_enabled = bool(getattr(svc, "ha_enabled", False))
+    old_ha_uuid = getattr(svc, "ha_uuid", None)
+    lock_token_held = _enforce_ha_edit_lock_before_update(
+        db,
+        svc,
+        request,
+        getattr(svc_in, "ha_lock_token", None),
+        next_ha_en,
+    )
     eff_svc_cfg = svc.config if isinstance(svc.config, dict) else {}
     eff_svc_out = eff_svc_cfg.get("output_config")
     ha_en, ha_key, ha_pol, ha_crit, eff_peer_lease, eff_ha_uuid = _validate_and_normalize_ha_fields(
@@ -9113,8 +9364,10 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
     svc.ha_critical_for_health = ha_crit
     svc.allow_peer_lease = eff_peer_lease
     svc.ha_uuid = eff_ha_uuid
+    _finalize_ha_service_update(db, svc, was_ha_enabled, old_ha_uuid, lock_token_held)
     db.commit()
     db.refresh(svc)
+    _post_commit_ha_sync_and_unlock(db, svc, lock_token_held=lock_token_held)
     try:
         process_manager.notify_pipewire_matrix_change()
     except Exception:
@@ -9132,16 +9385,27 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
     return svc
 
 @app.delete("/api/services/{service_id}")
-def delete_service(service_id: int, request: Request, db: Session = Depends(get_db)):
+@app.delete("/api/services/{service_id}")
+async def delete_service(
+    service_id: int,
+    request: Request,
+    ha_cluster_delete: bool = Query(False),
+    db: Session = Depends(get_db),
+):
     svc = db.query(MediaProcess).get(service_id)
     if not svc:
         raise HTTPException(status_code=404, detail="Service not found")
+    cluster_del_uuid, cluster_del_rev = _guard_and_prepare_ha_delete(svc, ha_cluster_delete)
     if svc.status == 'running':
-        raise HTTPException(status_code=400, detail="Cannot delete a running service")
+        if ha_cluster_delete:
+            await process_manager.stop_process(service_id, stop_origin="manual")
+        else:
+            raise HTTPException(status_code=400, detail="Cannot delete a running service")
     svc_name = svc.name
     svc_type = svc.service_type
     db.delete(svc)
     db.commit()
+    _finalize_ha_cluster_delete(db, cluster_del_uuid, cluster_del_rev)
     try:
         process_manager.notify_pipewire_matrix_change()
     except Exception:
@@ -12235,11 +12499,13 @@ async def peer_federation_rpc(
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Body must be a JSON object")
 
-    status_code, res = peer_manager.handle_inbound_rpc(
+    status_code, res = await peer_manager.handle_inbound_rpc_async(
         token_id=x_peer_key_id,
         encrypted_pkg=body,
         db_session=db,
-        process_manager=process_manager
+        process_manager=process_manager,
+        ha_manager=ha_manager,
+        client_ip=request.client.host if request.client else None,
     )
     if status_code != 200:
         raise HTTPException(status_code=status_code, detail=res.get("detail", "Peer RPC error"))
@@ -13126,6 +13392,154 @@ def verify_ha_shared_storage(storage_id: int, db: Session = Depends(get_db)):
 @app.get("/api/ha/parity")
 def get_ha_cluster_parity(refresh: bool = True, db: Session = Depends(get_db)):
     return peer_manager.get_cluster_parity(db_session=db, refresh_live=bool(refresh))
+
+
+class HaLockTokenPayload(BaseModel):
+    lock_token: Optional[str] = None
+    force: bool = False
+    allow_degraded: bool = True
+
+
+class HaResolveConflictPayload(BaseModel):
+    winner: Literal["local", "peer"] = "local"
+    peer_id: Optional[int] = None
+
+
+@app.get("/api/ha/services/status")
+def get_ha_services_cluster_status(
+    service_id: Optional[int] = Query(None),
+    refresh: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    return peer_manager.get_ha_service_cluster_status(
+        db_session=db,
+        service_id=service_id,
+        refresh_live=bool(refresh),
+    )
+
+
+@app.post("/api/ha/services/sync-now")
+def sync_ha_services_now(
+    service_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
+    return peer_manager.push_ha_service_to_peers(db_session=db, service_id=service_id)
+
+
+@app.get("/api/ha/services/{service_id}/lock")
+def get_ha_service_lock_status(service_id: int, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(service_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    if not getattr(svc, "ha_enabled", False) or not getattr(svc, "ha_uuid", None):
+        return {"ha_enabled": False, "lock": None}
+    from core.ha_replication import get_local_active_lock
+
+    return {
+        "ha_enabled": True,
+        "ha_uuid": svc.ha_uuid,
+        "lock": get_local_active_lock(db, svc.ha_uuid),
+    }
+
+
+@app.post("/api/ha/services/{service_id}/lock/acquire")
+def acquire_ha_service_lock_endpoint(
+    service_id: int,
+    request: Request,
+    payload: Optional[HaLockTokenPayload] = None,
+    db: Session = Depends(get_db),
+):
+    actor_info = audit_logger.extract_actor_info(request)
+    res = peer_manager.acquire_ha_edit_lock(
+        db_session=db,
+        service_id=service_id,
+        actor=actor_info.get("username") or "admin",
+        allow_degraded=bool(payload.allow_degraded if payload else True),
+    )
+    if not res.get("granted", False):
+        raise HTTPException(status_code=423, detail=res)
+    return res
+
+
+@app.post("/api/ha/services/{service_id}/lock/renew")
+def renew_ha_service_lock_endpoint(
+    service_id: int,
+    payload: HaLockTokenPayload,
+    db: Session = Depends(get_db),
+):
+    if not payload.lock_token:
+        raise HTTPException(status_code=400, detail="lock_token is required")
+    res = peer_manager.renew_ha_edit_lock(db_session=db, service_id=service_id, lock_token=payload.lock_token)
+    if not res.get("granted", False):
+        raise HTTPException(status_code=423, detail=res)
+    return res
+
+
+@app.post("/api/ha/services/{service_id}/lock/release")
+def release_ha_service_lock_endpoint(
+    service_id: int,
+    payload: Optional[HaLockTokenPayload] = None,
+    db: Session = Depends(get_db),
+):
+    res = peer_manager.release_ha_edit_lock(
+        db_session=db,
+        service_id=service_id,
+        lock_token=payload.lock_token if payload else None,
+        force=bool(payload.force if payload else False),
+    )
+    if not res.get("released", False):
+        raise HTTPException(status_code=423, detail=res)
+    return res
+
+
+@app.post("/api/ha/services/{service_id}/preflight")
+def run_ha_service_preflight_endpoint(service_id: int, db: Session = Depends(get_db)):
+    svc = db.query(MediaProcess).get(service_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    return peer_manager.run_ha_service_preflight(db_session=db, service_id=service_id)
+
+
+@app.post("/api/ha/services/{service_id}/rolling-restart")
+async def rolling_restart_ha_service_endpoint(
+    service_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    svc = db.query(MediaProcess).get(service_id)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Service not found")
+    actor_info = audit_logger.extract_actor_info(request)
+    res = await peer_manager.execute_ha_rolling_restart(
+        db_session=db,
+        service_id=service_id,
+        process_manager=process_manager,
+        ha_manager=ha_manager,
+        actor=actor_info.get("username") or "admin",
+    )
+    if res.get("status") == "ERROR":
+        raise HTTPException(status_code=400, detail=res.get("detail", "Rolling restart error"))
+    return res
+
+
+@app.post("/api/ha/services/{service_id}/resolve-conflict")
+def resolve_ha_service_conflict_endpoint(
+    service_id: int,
+    payload: HaResolveConflictPayload,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    actor_info = audit_logger.extract_actor_info(request)
+    res = peer_manager.resolve_ha_service_conflict(
+        db_session=db,
+        service_id=service_id,
+        winner=payload.winner,
+        peer_id=payload.peer_id,
+        actor=actor_info.get("username") or "admin",
+    )
+    if res.get("status") == "ERROR":
+        raise HTTPException(status_code=400, detail=res.get("detail", "Failed to resolve HA conflict"))
+    return res
 
 
 # Mounting static files and SPA fallback

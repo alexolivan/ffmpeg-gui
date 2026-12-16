@@ -43,12 +43,16 @@ class TestHaSchemaMigration(unittest.TestCase):
         self.test_engine.dispose()
         self.tmp_dir.cleanup()
 
-    def test_schema_version_2_12_0_and_idempotent_migration_from_2_10_0(self):
-        self.assertEqual(__schema_version__, "2.12.0")
+    def test_schema_version_2_13_0_and_idempotent_migration_from_2_10_0(self):
+        self.assertEqual(__schema_version__, "2.13.0")
 
-        # Build an exact 2.10.0 schema by cloning all ORM tables except ha_triggers & HA-1/HA-2A columns
+        # Build an exact 2.10.0 schema by cloning all ORM tables except HA tables & HA-1/HA-2 columns
         from sqlalchemy import MetaData, Table, Column as SAColumn
-        ha_service_cols = {"ha_enabled", "ha_uuid", "ha_trigger_key", "ha_policy", "ha_critical_for_health", "ha_desired_running"}
+        ha_service_cols = {
+            "ha_enabled", "ha_uuid", "ha_trigger_key", "ha_policy",
+            "ha_critical_for_health", "ha_desired_running",
+            "ha_revision", "ha_origin_node", "ha_sync_state", "ha_sync_error", "ha_config_hash",
+        }
         ha_settings_cols = {"ha_node_id", "ha_weight", "ha_ssl_trigger_key"}
         ha_peer_cols = {"allow_ha_replication", "ha_ssl_sync_enabled", "ha_group", "ha_weight"}
         ha_build_cols = {"ha_enabled", "ha_build_uuid", "ha_revision", "ha_sync_state", "ha_sync_error"}
@@ -56,7 +60,7 @@ class TestHaSchemaMigration(unittest.TestCase):
 
         legacy_meta = MetaData()
         for tbl_name, tbl in Base.metadata.tables.items():
-            if tbl_name == "ha_triggers":
+            if tbl_name in ("ha_triggers", "ha_edit_locks", "ha_deleted_tombstones"):
                 continue
             skip_cols = set()
             if tbl_name == "services":
@@ -93,7 +97,7 @@ class TestHaSchemaMigration(unittest.TestCase):
         with self.TestSession() as db:
             latest_ver = db.query(SchemaInfo).order_by(SchemaInfo.id.desc()).first()
             self.assertIsNotNone(latest_ver)
-            self.assertEqual(latest_ver.version, "2.12.0")
+            self.assertEqual(latest_ver.version, "2.13.0")
 
             bld = db.query(SoftwareBuild).filter(SoftwareBuild.id == 1).first()
             self.assertIsNotNone(bld)
@@ -122,6 +126,8 @@ class TestHaSchemaMigration(unittest.TestCase):
             self.assertEqual(svc.ha_policy, "master_only")
             self.assertFalse(bool(svc.ha_critical_for_health))
             self.assertTrue(bool(svc.ha_desired_running))
+            self.assertEqual(svc.ha_revision, 0)
+            self.assertEqual(svc.ha_sync_state, "synced")
 
             in_key = db.query(PeerInboundKey).first()
             self.assertFalse(bool(in_key.allow_ha_replication))

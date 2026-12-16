@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import Sidebar from './Sidebar';
 import ProcessConfigForm from './ProcessConfigForm';
@@ -38,6 +38,8 @@ import { KioskConfigForm } from './forms/KioskConfigForm';
 import { PipeWireConfigForm } from './forms/PipeWireConfigForm';
 import { normalizeBroadcastStandard, resolveDefaultDecklinkFormat } from '../utils/broadcastStandard';
 import { formatApiErrorDetail } from '../utils/haHelpers';
+import { HaDeleteServiceModal } from './common/HaDeleteServiceModal';
+import { HaEditLockBanner, type HaLockChangeState } from './common/HaEditLockBanner';
 
 const API = '';
 
@@ -91,6 +93,18 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
   };
   const [activeView, setActiveView] = useState('dashboard');
   const [showEnvModal, setShowEnvModal] = useState(false);
+  const [haDeleteTarget, setHaDeleteTarget] = useState<any | null>(null);
+  const [haLockState, setHaLockState] = useState<HaLockChangeState>({
+    lockToken: null,
+    readOnly: false,
+    degradedMode: false,
+    zeroPeerBypass: false,
+  });
+  const [haLockReleased, setHaLockReleased] = useState<boolean>(false);
+
+  const handleHaLockChange = useCallback((state: HaLockChangeState) => {
+    setHaLockState(state);
+  }, []);
   const [selectedLinuxDistro, setSelectedLinuxDistro] = useState<'debian' | 'fedora' | 'arch'>('debian');
   const [creationServiceType, setCreationServiceType] = useState<
     'ffmpeg_stream' | 'mediamtx_hub' | 'icecast_server' | 'desktop' | 'kiosk_browser' | 'pipewire_hub'
@@ -232,7 +246,13 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
             onRestartService={handleRestartService}
             onReloadService={handleReloadService}
             onHaArmService={handleHaArmService}
-            onDeleteProcess={handleDeleteProcess}
+            onDeleteProcess={(proc: any) => {
+              if (proc?.ha_enabled) {
+                setHaDeleteTarget(proc);
+              } else {
+                handleDeleteProcess(proc);
+              }
+            }}
             onSelectedProcess={setSelectedProcess}
             importFileRef={importFileRef}
             handleImportFileChange={handleImportFileChange}
@@ -574,7 +594,10 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-50">
           <div className="glass-card w-full max-w-4xl p-5 border-brand-orange/20 shadow-2xl relative max-h-[95vh] flex flex-col overflow-hidden">
             <button
-              onClick={() => setEditingProcess(null)}
+              onClick={() => {
+                setHaLockReleased(false);
+                setEditingProcess(null);
+              }}
               className="absolute top-4 right-4 w-6 h-6 bg-white/10 rounded-full flex items-center justify-center text-text-secondary hover:text-white hover:bg-white/20 transition-all z-10 text-xs cursor-pointer"
             >
               ✕
@@ -583,6 +606,39 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
               {t('services.editService')}: {editingProcess.name.toUpperCase()}
             </h3>
 
+            {editingProcess.ha_enabled && (
+              <div className="flex-shrink-0">
+                <HaEditLockBanner
+                  API={API}
+                  service={editingProcess}
+                  markReleased={haLockReleased}
+                  onLockChange={handleHaLockChange}
+                  onDetachLocal={async () => {
+                    const res = await fetch(`${API}/processes/${editingProcess.id}`, {
+                      method: 'PUT',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        ha_enabled: false,
+                        ha_trigger_key: null,
+                        expected_revision: editingProcess?.config_revision,
+                      }),
+                    });
+                    if (res.ok) {
+                      setHaLockReleased(true);
+                      setEditingProcess(null);
+                    } else {
+                      await alertUpdateFailure(res, 'Error detaching HA service');
+                    }
+                  }}
+                />
+              </div>
+            )}
+
+            <div
+              className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
+                editingProcess.ha_enabled && haLockState.readOnly ? 'pointer-events-none opacity-60' : ''
+              }`}
+            >
             {editingProcess.service_type === 'mediamtx_hub' ? (
               <MediaMtxConfigForm
                 API={API}
@@ -592,13 +648,18 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                   try {
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...(haLockState.lockToken ? { 'X-HA-Lock-Token': haLockState.lockToken } : {}),
+                      },
                       body: JSON.stringify({
                         ...payload,
                         expected_revision: editingProcess?.config_revision,
+                        ...(haLockState.lockToken ? { ha_lock_token: haLockState.lockToken } : {}),
                       }),
                     });
                     if (res.ok) {
+                      setHaLockReleased(true);
                       setEditingProcess(null);
                     } else {
                       await alertUpdateFailure(res, 'Error updating MediaMTX service');
@@ -617,13 +678,18 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                   try {
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...(haLockState.lockToken ? { 'X-HA-Lock-Token': haLockState.lockToken } : {}),
+                      },
                       body: JSON.stringify({
                         ...payload,
                         expected_revision: editingProcess?.config_revision,
+                        ...(haLockState.lockToken ? { ha_lock_token: haLockState.lockToken } : {}),
                       }),
                     });
                     if (res.ok) {
+                      setHaLockReleased(true);
                       setEditingProcess(null);
                     } else {
                       await alertUpdateFailure(res, 'Error updating Icecast service');
@@ -643,13 +709,18 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                   try {
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...(haLockState.lockToken ? { 'X-HA-Lock-Token': haLockState.lockToken } : {}),
+                      },
                       body: JSON.stringify({
                         ...payload,
                         expected_revision: editingProcess?.config_revision,
+                        ...(haLockState.lockToken ? { ha_lock_token: haLockState.lockToken } : {}),
                       }),
                     });
                     if (res.ok) {
+                      setHaLockReleased(true);
                       setEditingProcess(null);
                     } else {
                       await alertUpdateFailure(res, 'Error updating Virtual Desktop service');
@@ -668,13 +739,18 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                   try {
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...(haLockState.lockToken ? { 'X-HA-Lock-Token': haLockState.lockToken } : {}),
+                      },
                       body: JSON.stringify({
                         ...payload,
                         expected_revision: editingProcess?.config_revision,
+                        ...(haLockState.lockToken ? { ha_lock_token: haLockState.lockToken } : {}),
                       }),
                     });
                     if (res.ok) {
+                      setHaLockReleased(true);
                       setEditingProcess(null);
                     } else {
                       await alertUpdateFailure(res, 'Error updating Kiosk service');
@@ -694,13 +770,18 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                   try {
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...(haLockState.lockToken ? { 'X-HA-Lock-Token': haLockState.lockToken } : {}),
+                      },
                       body: JSON.stringify({
                         ...payload,
                         expected_revision: editingProcess?.config_revision,
+                        ...(haLockState.lockToken ? { ha_lock_token: haLockState.lockToken } : {}),
                       }),
                     });
                     if (res.ok) {
+                      setHaLockReleased(true);
                       setEditingProcess(null);
                     } else {
                       await alertUpdateFailure(res, 'Error updating PipeWire service');
@@ -721,9 +802,13 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                   try {
                     const res = await fetch(`${API}/processes/${editingProcess.id}`, {
                       method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...(haLockState.lockToken ? { 'X-HA-Lock-Token': haLockState.lockToken } : {}),
+                      },
                       body: JSON.stringify({
                         expected_revision: editingProcess?.config_revision,
+                        ...(haLockState.lockToken ? { ha_lock_token: haLockState.lockToken } : {}),
                         name: config.name,
                         service_type: 'ffmpeg_stream',
                         alias: config.alias,
@@ -749,9 +834,16 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                         network_timeout: config.network_timeout,
                         debug_mode: config.debug_mode,
                         log_storage_id: config.log_storage_id,
+                        is_shared_with_peers: config.is_shared_with_peers,
+                        allow_peer_lease: config.allow_peer_lease,
+                        ha_enabled: config.ha_enabled,
+                        ha_trigger_key: config.ha_trigger_key,
+                        ha_policy: config.ha_policy,
+                        ha_critical_for_health: config.ha_critical_for_health,
                       }),
                     });
                     if (res.ok) {
+                      setHaLockReleased(true);
                       setEditingProcess(null);
                     } else {
                       await alertUpdateFailure(res, 'Error updating service');
@@ -783,8 +875,23 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                 }
               />
             )}
+            </div>
           </div>
         </div>
+      )}
+
+      {haDeleteTarget && (
+        <HaDeleteServiceModal
+          API={API}
+          service={haDeleteTarget}
+          onClose={() => setHaDeleteTarget(null)}
+          onCompleted={(deletedId) => {
+            if (deletedId && selectedProcess && selectedProcess.id === deletedId) {
+              setSelectedProcess(null);
+            }
+            setHaDeleteTarget(null);
+          }}
+        />
       )}
 
       {/* ── Preview / Monitor Modals ── */}

@@ -171,6 +171,11 @@ class Service(Base):
     ha_policy = Column(String, default='master_only')  # 'master_only' | 'always_on'
     ha_critical_for_health = Column(Boolean, default=False)
     ha_desired_running = Column(Boolean, default=True)
+    ha_revision = Column(Integer, default=0)
+    ha_origin_node = Column(String, nullable=True)
+    ha_sync_state = Column(String, default='synced')  # 'synced' | 'sync_conflict' | 'pending_pull'
+    ha_sync_error = Column(Text, nullable=True)
+    ha_config_hash = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     def _set_config_key(self, key, val):
@@ -975,6 +980,31 @@ class HATrigger(Base):
     last_changed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
+class HAEditLock(Base):
+    """Distributed TTL edit lock lease for HA Config Unlock coordination across peers."""
+    __tablename__ = 'ha_edit_locks'
+
+    ha_uuid = Column(String, primary_key=True)
+    holder_node_id = Column(String, nullable=False)
+    holder_node_name = Column(String, nullable=False)
+    holder_actor = Column(String, nullable=True)
+    lock_token = Column(String, nullable=False)
+    base_revision = Column(Integer, default=0, nullable=False)
+    degraded_mode = Column(Boolean, default=False, nullable=False)
+    acquired_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
+class HADeletedTombstone(Base):
+    """Delete tombstone preventing cluster-deleted HA services from resurrecting on reconnect."""
+    __tablename__ = 'ha_deleted_tombstones'
+
+    ha_uuid = Column(String, primary_key=True)
+    deleted_revision = Column(Integer, default=1, nullable=False)
+    deleted_by_node = Column(String, nullable=True)
+    deleted_at = Column(DateTime, default=datetime.datetime.utcnow, index=True, nullable=False)
 
 
 class AuditLog(Base):

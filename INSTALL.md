@@ -185,13 +185,16 @@ For read-only host & database inspection over SSH (pure Python stdlib — no `sq
 ./bin/ffmpeg-gui-dbquery --tables
 ./bin/ffmpeg-gui-dbquery "SELECT id, status, filename FROM media_assets ORDER BY id DESC LIMIT 20"
 
-# High Availability status, external Keepalived trigger signal, VRRP health probe, and HA-2A parity tools
+# High Availability status, external Keepalived trigger signal, VRRP health probe, HA-2A parity, and HA-2B replication tools
 ./bin/ffmpeg-gui-ha status
 ./bin/ffmpeg-gui-ha trigger vip_primary active
 ./bin/ffmpeg-gui-ha health vip_primary
 ./bin/ffmpeg-gui-ha builds
 ./bin/ffmpeg-gui-ha verify-storage shared_nas_media
 ./bin/ffmpeg-gui-ha parity
+./bin/ffmpeg-gui-ha services
+./bin/ffmpeg-gui-ha sync-services
+./bin/ffmpeg-gui-ha rolling-restart 1
 ```
 
 *HA Kernel Note*: When running `always_on` services bound explicitly to a floating Virtual IP (VIP) before failover, enable non-local binding in Linux (`sysctl -w net.ipv4.ip_nonlocal_bind=1`, or persistently in `/etc/sysctl.d/99-ffmpeg-gui-ha.conf`). Settings -> Network includes a live Kernel Advisor banner and read-only `keepalived.conf` template generator.
