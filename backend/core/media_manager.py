@@ -740,6 +740,11 @@ async def rescan_storage(
     ingestor: MediaIngestor = media_ingestor,
 ) -> Dict[str, int]:
     """Incrementally reconcile filesystem under storage (or target_folder subtree) with SQLite catalog."""
+    try:
+        from core.ha_parity import cleanup_stale_ha_probes
+        cleanup_stale_ha_probes(storage.path)
+    except Exception:
+        pass
     owner_root, cloudhub_root = ensure_storage_system_folders(db, storage)
     all_folders = (
         db.query(MediaFolder)
