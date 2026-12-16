@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-16
+
+### Added
+- **High Availability Phase HA-2A — Forge HA Profiles, Shared Media Storages & Cluster Parity (`ha_parity.py`, DB Schema `2.12.0`)**:
+  - **Forge HA Profiles (`SoftwareBuild`)**: Added `ha_enabled`, `ha_build_uuid`, `ha_revision`, `ha_sync_state` (`synced` | `not_ready` | `build_drift` | `sync_conflict`), and `ha_sync_error` with idempotent DB schema migration `2.11.0 → 2.12.0`. Unmanaged `installed` (`System $PATH`) builds are blocked (`400 HA_BUILD_UNMANAGED_FORBIDDEN`), and builds actively bound by HA services cannot be unmarked (`409 HA_BUILD_IN_USE`).
+  - **Portable Recipe P2P Sync (`peer_manager.py`, `forge_executor.py`)**: Added consent-gated encrypted RPCs (`HA_BUILD_SYNC`, `HA_BUILD_PULL`) syncing canonical `build_recipe_snapshot()` metadata and logical `InstalledSdk` requirements without transmitting binaries or overwriting non-HA local profiles (`SYNC_CONFLICT`). Reconnecting peers automatically pull missing or newer HA recipes inside `sync_remote_node()`, while local compiles stay manual (`not_ready` until compiled, `synced` once compiled).
+  - **Shared Media Storage & Multi-Peer Canary Probe (`Storage`, `media_manager.py`)**: Added `is_ha_shared`, `ha_storage_key`, `ha_storage_fs_type` (`/proc/mounts` detection), `ha_storage_verified_at`, `ha_storage_verify_status`, and `ha_storage_verify_detail`. Added `POST /api/ha/storages/{id}/verify-shared` which writes an ephemeral hidden probe (`.ffmpeg_gui_ha_probe_<id>.tmp`), fans out `HA_STORAGE_CANARY_VERIFY` concurrently across all consented HA peers (`N >= 2`), always deletes probes in `finally:`, and sweeps orphaned probe files older than 5 minutes during `rescan_storage()`.
+  - **Strict Service HA Validators (`main.py`, `ha_parity.py`)**: Services with `ha_enabled=True` require an explicit HA-enabled `ready` (or `build_drift`) `SoftwareBuild` (`desktop` exempt) and enforce that all media references (`input_config`, `fallback_input`, `filter_config.overlays[]`, `output_config` `file`/`hls`) reside on an HA-shared `media` storage.
+  - **Cluster Parity Telemetry, REST APIs & CLI (`GET /api/ha/parity`, `POST /api/ha/builds/*`, `bin/ffmpeg-gui-ha`)**: Added non-blocking cluster parity checks (`SMTP_PARITY_WARNING`, `BROADCAST_STD_MISMATCH_WARNING`, `HA_BUILD_DRIFT`, `HA_BUILD_NOT_READY`, `HA_BUILD_MISSING_ON_PEER`, `HA_STORAGE_UNVERIFIED`, `HA_STORAGE_MISSING_ON_PEER`) via encrypted `HA_PARITY_SNAPSHOT` piggybacked onto peer discovery, RBAC rules in `authz.py`, and stdlib CLI subcommands (`builds`, `verify-storage <key>`, `parity`).
+- **HA-2A Frontend Controls & Synchronized i18n (`BuildProfileCard`, `ForgeView`, `SettingsView`, `ServiceHaSection`, `HaStatusCard`, `en`/`es`/`ca`)**: Added Forge HA profile toggle/sync-state badges and manual `SYNC HA RECIPES` trigger, Storage HA shared controls with `/proc/mounts` FS indicator and per-peer Canary verification breakdown, `[HA]` markers across all build dropdowns with inline guidance inside `ServiceHaSection`, and non-blocking Cluster Parity warning alerts inside Dashboard `HaStatusCard`.
+
+### Fixed
+- **SQLAlchemy Session Refresh in `create_storage` (`main.py`)**: Added `db.refresh(db_storage)` after `ensure_storage_system_folders()` commits in `POST /settings/storages` so newly created media storages serialize all fields cleanly instead of returning an expired ORM object.
+
 ## [3.2.4] - 2026-12-15
 
 ### Fixed
