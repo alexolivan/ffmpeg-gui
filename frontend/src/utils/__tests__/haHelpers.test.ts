@@ -94,6 +94,10 @@ describe('haHelpers', () => {
     expect(formatApiErrorDetail({ code: 'HA_BUILD_IN_USE', message: 'Used by active service' }, 'Fallback')).toBe(
       '[HA_BUILD_IN_USE] Used by active service'
     );
+    expect(formatApiErrorDetail([{ loc: ['body', 'name'], msg: 'field required' }], 'Fallback')).toBe(
+      'field required'
+    );
+    expect(formatApiErrorDetail({ reason: 'locked' }, 'Fallback')).toBe('{"reason":"locked"}');
     expect(formatApiErrorDetail('Plain error', 'Fallback')).toBe('Plain error');
     expect(formatApiErrorDetail(null, 'Fallback')).toBe('Fallback');
 

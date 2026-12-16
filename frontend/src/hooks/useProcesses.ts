@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTelemetry } from '../context/TelemetryContext';
-import { isHaStandbyBlockedError } from '../utils/haHelpers';
+import { formatApiErrorDetail, isHaStandbyBlockedError } from '../utils/haHelpers';
 
 const API = '';
 
@@ -145,7 +145,7 @@ export function useProcesses() {
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        alert(`Error cloning service: ${errData.detail || 'Unknown error'}`);
+        alert(`Error cloning service: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
         return;
       }
       alert(t('common.clonedSuccess', 'Cloned successfully!'));
@@ -203,7 +203,7 @@ export function useProcesses() {
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         const label = procName || telemetry.find(p => p.id === procId)?.name || `#${procId}`;
-        alert(`${t('services.reloadFailed', 'Live reload failed')} (${label}): ${errData.detail || res.statusText}`);
+        alert(`${t('services.reloadFailed', 'Live reload failed')} (${label}): ${formatApiErrorDetail(errData.detail, res.statusText)}`);
       } else {
         setReloadedAckIds(prev => ({ ...prev, [procId]: true }));
         reloadAckTimersRef.current[procId] = setTimeout(() => {
@@ -259,8 +259,8 @@ export function useProcesses() {
         });
         
         if (!response.ok) {
-          const errData = await response.json();
-          throw new Error(errData.detail || 'Import failed');
+          const errData = await response.json().catch(() => ({}));
+          throw new Error(formatApiErrorDetail(errData.detail, 'Import failed'));
         }
         
         const newProc = await response.json();

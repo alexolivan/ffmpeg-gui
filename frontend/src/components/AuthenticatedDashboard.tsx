@@ -37,6 +37,7 @@ import { DesktopConfigForm } from './forms/DesktopConfigForm';
 import { KioskConfigForm } from './forms/KioskConfigForm';
 import { PipeWireConfigForm } from './forms/PipeWireConfigForm';
 import { normalizeBroadcastStandard, resolveDefaultDecklinkFormat } from '../utils/broadcastStandard';
+import { formatApiErrorDetail } from '../utils/haHelpers';
 
 const API = '';
 
@@ -86,7 +87,7 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
       return;
     }
     const errData = await res.json().catch(() => ({}));
-    alert(`${fallbackPrefix}: ${errData.detail || 'Unknown error'}`);
+    alert(`${fallbackPrefix}: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
   };
   const [activeView, setActiveView] = useState('dashboard');
   const [showEnvModal, setShowEnvModal] = useState(false);
@@ -396,8 +397,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                       setShowAddModal(false);
                       setCreationStep('picker');
                     } else {
-                      const errData = await res.json();
-                      alert(`Error creating MediaMTX service: ${errData.detail || 'Unknown error'}`);
+                      const errData = await res.json().catch(() => ({}));
+                      alert(`Error creating MediaMTX service: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
                     }
                   } catch (err: any) {
                     alert(`Network error: ${err.message || err}`);
@@ -422,8 +423,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                       setShowAddModal(false);
                       setCreationStep('picker');
                     } else {
-                      const errData = await res.json();
-                      alert(`Error creating Icecast service: ${errData.detail || 'Unknown error'}`);
+                      const errData = await res.json().catch(() => ({}));
+                      alert(`Error creating Icecast service: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
                     }
                   } catch (err: any) {
                     alert(`Network error: ${err.message || err}`);
@@ -449,8 +450,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                       setShowAddModal(false);
                       setCreationStep('picker');
                     } else {
-                      const errData = await res.json();
-                      alert(`Error creating Virtual Desktop service: ${errData.detail || 'Unknown error'}`);
+                      const errData = await res.json().catch(() => ({}));
+                      alert(`Error creating Virtual Desktop service: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
                     }
                   } catch (err: any) {
                     alert(`Network error: ${err.message || err}`);
@@ -475,8 +476,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                       setShowAddModal(false);
                       setCreationStep('picker');
                     } else {
-                      const errData = await res.json();
-                      alert(`Error creating Kiosk service: ${errData.detail || 'Unknown error'}`);
+                      const errData = await res.json().catch(() => ({}));
+                      alert(`Error creating Kiosk service: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
                     }
                   } catch (err: any) {
                     alert(`Network error: ${err.message || err}`);
@@ -501,8 +502,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                       setShowAddModal(false);
                       setCreationStep('picker');
                     } else {
-                      const errData = await res.json();
-                      alert(`Error creating PipeWire service: ${errData.detail || 'Unknown error'}`);
+                      const errData = await res.json().catch(() => ({}));
+                      alert(`Error creating PipeWire service: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
                     }
                   } catch (err: any) {
                     alert(`Network error: ${err.message || err}`);
@@ -555,8 +556,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                       setShowAddModal(false);
                       setCreationStep('picker');
                     } else {
-                      const errData = await res.json();
-                      alert(`Error creating service: ${errData.detail || 'Unknown error'}`);
+                      const errData = await res.json().catch(() => ({}));
+                      alert(`Error creating service: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
                     }
                   } catch (err: any) {
                     alert(`Network error creating service: ${err.message || err}`);
@@ -771,8 +772,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
                           if (res.ok) {
                             setEditingProcess(null);
                           } else {
-                            const errData = await res.json();
-                            alert(`Error saving service as copy: ${errData.detail || 'Unknown error'}`);
+                            const errData = await res.json().catch(() => ({}));
+                            alert(`Error saving service as copy: ${formatApiErrorDetail(errData.detail, 'Unknown error')}`);
                           }
                         } catch (err: any) {
                           alert(`Network error saving service copy: ${err.message || err}`);

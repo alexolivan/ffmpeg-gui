@@ -381,12 +381,29 @@ export function getHaBuildSyncBadgeMeta(
 export function formatApiErrorDetail(detail: any, fallback: string): string {
   if (!detail) return fallback;
   if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          return item.msg || item.message || item.detail || JSON.stringify(item);
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+    return msgs.length > 0 ? msgs.join('; ') : fallback;
+  }
   if (typeof detail === 'object') {
     if (typeof detail.message === 'string' && detail.message.trim()) {
       return detail.code ? `[${detail.code}] ${detail.message}` : detail.message;
     }
     if (typeof detail.detail === 'string' && detail.detail.trim()) {
       return detail.detail;
+    }
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return fallback;
     }
   }
   return fallback;
