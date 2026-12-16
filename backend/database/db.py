@@ -383,8 +383,19 @@ def init_db():
                 conn.execute(text("ALTER TABLE services ADD COLUMN ha_critical_for_health BOOLEAN DEFAULT 0"))
             if "ha_desired_running" not in services_columns:
                 conn.execute(text("ALTER TABLE services ADD COLUMN ha_desired_running BOOLEAN DEFAULT 1"))
+            if "ha_revision" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_revision INTEGER DEFAULT 0"))
+            if "ha_origin_node" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_origin_node TEXT DEFAULT NULL"))
+            if "ha_sync_state" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_sync_state TEXT DEFAULT 'synced'"))
+            if "ha_sync_error" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_sync_error TEXT DEFAULT NULL"))
+            if "ha_config_hash" not in services_columns:
+                conn.execute(text("ALTER TABLE services ADD COLUMN ha_config_hash TEXT DEFAULT NULL"))
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_services_ha_uuid ON services(ha_uuid) WHERE ha_uuid IS NOT NULL"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_services_ha_trigger_key ON services(ha_trigger_key)"))
+            conn.execute(text("UPDATE services SET ha_revision = 1 WHERE ha_enabled = 1 AND (ha_revision IS NULL OR ha_revision = 0)"))
 
             # Peer Inbound Keys HA migrations
             res_inbound = conn.execute(text("PRAGMA table_info(peer_inbound_keys)"))
