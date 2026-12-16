@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.4] - 2026-12-16
+
+### Changed
+- **HA Form Mutual-Exclusion UX (`LifecycleFormSection.tsx`, `ServiceHaSection.tsx`, all 6 service config forms, `en`/`es`/`ca`)**:
+  - Updated `ha.form.criticalForHealth` wording to `"Enable external health checking on this service (VRRP integrations, etc.)"` across English, Spanish, and Catalan.
+  - Removed the redundant two-bullet warning box inside `ServiceHaSection` and instead disabled/greyed out mutually exclusive controls directly in their own sections: `allow_peer_lease` shows a `Disabled by HA` badge in Icecast/MediaMTX forms when HA is enabled, and `Auto-start on Boot` is disabled/greyed out with a `Managed by HA` badge across all 6 forms when HA policy is `master_only` (while keeping `Startup Order` and `Startup Delay` editable for failover ordering).
+- **Boot Startup Alignment for `master_only` HA Services (`main.py::auto_start_services`)**: Armed `master_only` HA services (`ha_desired_running=True`) no longer depend on `auto_start=True` to launch on boot when the cluster trigger is `ACTIVE`, making HA persistence across reboots identical to live failover behavior.
+
 ## [3.3.3] - 2026-12-16
 
 ### Fixed

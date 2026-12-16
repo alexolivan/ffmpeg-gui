@@ -3107,9 +3107,11 @@
       "fileBlocksAlwaysOn": "Services with File/Archive output must use master_only to prevent shared-storage write collisions.",
       "masterOnlyDesc": "Starts automatically when promoted to ACTIVE and stops immediately on STANDBY demotion.",
       "alwaysOnDesc": "Runs continuously on STANDBY for zero-gap hot standby (Signal Watchdog emails suppressed on STANDBY).",
-      "criticalForHealth": "Critical for VRRP /api/ha/health probe (returns HTTP 503 only on terminal crash/exhaustion)",
+      "criticalForHealth": "Enable external health checking on this service (VRRP integrations, etc.)",
       "autoStartSubordinatedNote": "Boot auto-start is subordinated to HA: this service will only auto-start if the local trigger is ACTIVE.",
       "peerLeaseLockedNote": "Peer lease execution (allow_peer_lease) is locked off while HA management is enabled.",
+      "managedByHaBadge": "Managed by HA",
+      "disabledByHaBadge": "Disabled by HA",
       "requireHaBuildWarning": "HA services require an explicit ready Forge build marked as [HA] (and HA shared media storage for file, overlay, or HLS paths)."
     },
     "builds": {

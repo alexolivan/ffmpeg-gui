@@ -11,6 +11,7 @@ interface LifecycleFormSectionProps {
   logsStorages: any[];
   allow_auto_start_deps?: boolean;
   allow_auto_stop_deps?: boolean;
+  haManagedBoot?: boolean;
   onChange: (updates: {
     auto_start?: boolean;
     startup_order?: number;
@@ -31,6 +32,7 @@ export const LifecycleFormSection: React.FC<LifecycleFormSectionProps> = ({
   logsStorages,
   allow_auto_start_deps = true,
   allow_auto_stop_deps = true,
+  haManagedBoot = false,
   onChange,
 }) => {
   const { t } = useTranslation();
@@ -44,15 +46,23 @@ export const LifecycleFormSection: React.FC<LifecycleFormSectionProps> = ({
 
       {/* Auto Start Toggle */}
       <div className="flex flex-col p-2 bg-white/5 rounded-lg border border-white/5 gap-2">
-        <div className="flex items-center justify-between">
+        <div className={`flex items-center justify-between ${haManagedBoot ? 'opacity-50' : ''}`}>
           <div className="flex flex-col gap-0.5">
-            <span className="text-xs font-semibold text-white">{t('lifecycle.autoStart', 'Auto-start on boot')}</span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-white">{t('lifecycle.autoStart', 'Auto-start on boot')}</span>
+              {haManagedBoot && (
+                <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
+                  {t('ha.form.managedByHaBadge', 'Managed by HA')}
+                </span>
+              )}
+            </div>
             <span className="text-[10px] text-text-secondary">{t('lifecycle.autoStartDesc', 'Launch this service automatically when the application starts.')}</span>
           </div>
-          <label className="relative inline-flex items-center cursor-pointer">
+          <label className={`relative inline-flex items-center ${haManagedBoot ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
             <input
               type="checkbox"
-              checked={auto_start}
+              disabled={haManagedBoot}
+              checked={!haManagedBoot && auto_start}
               onChange={e => onChange({ auto_start: e.target.checked })}
               className="sr-only peer"
             />
@@ -60,8 +70,8 @@ export const LifecycleFormSection: React.FC<LifecycleFormSectionProps> = ({
           </label>
         </div>
 
-        {/* Proxmox-Style Startup Order and Delay (visible when BOOT enabled) */}
-        {auto_start && (
+        {/* Proxmox-Style Startup Order and Delay (visible when BOOT or HA master_only enabled) */}
+        {(auto_start || haManagedBoot) && (
           <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5 animate-in fade-in duration-200">
             <div className="flex flex-col gap-1">
               <label className="text-[11px] font-semibold text-[var(--text-primary)]">

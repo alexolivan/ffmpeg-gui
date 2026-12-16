@@ -416,6 +416,26 @@ class TestHaLifecycleGates(unittest.IsolatedAsyncioTestCase):
         with self.TestSession() as db:
             self.assertTrue(db.get(Service, 101).ha_desired_running)
 
+        # Even if auto_start=False, an armed master_only service MUST start on boot when ACTIVE (and skip when STANDBY)
+        with self.TestSession() as db:
+            s101 = db.get(Service, 101)
+            s101.config = {"auto_start": False, "output_config": {"type": "file", "storage_id": 1}}
+            db.commit()
+        self.pm.processes.clear()
+        self.pm.start_process = AsyncMock()
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            # Trigger STANDBY -> only s_always (103) boots
+            await self.app_main.auto_start_services()
+            called_ids = [c.args[0] for c in self.pm.start_process.await_args_list]
+            self.assertEqual(called_ids, [103])
+
+            # Trigger ACTIVE -> both armed master_only (101, even with auto_start=False) and always_on (103) boot; disarmed 102 skips
+            await self.ha.set_external_signal("vip-rec", "active", force=True)
+            self.pm.start_process.reset_mock()
+            await self.app_main.auto_start_services()
+            called_ids_active = sorted(c.args[0] for c in self.pm.start_process.await_args_list)
+            self.assertEqual(called_ids_active, [101, 103])
+
     async def test_manual_start_409_stop_pauses_and_peer_lease_and_dep_blocked(self):
         from fastapi.testclient import TestClient
         from core.dependency_manager import dependency_manager

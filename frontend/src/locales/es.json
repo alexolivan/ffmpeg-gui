@@ -3107,9 +3107,11 @@
       "fileBlocksAlwaysOn": "Los servicios con salida File/Archive deben usar master_only para evitar colisiones de escritura en almacenamiento compartido.",
       "masterOnlyDesc": "Arranca automáticamente al promover a ACTIVE y se detiene al instante al degradar a STANDBY.",
       "alwaysOnDesc": "Se mantiene activo en STANDBY para failover sin corte (emails de Signal Watchdog silenciados en STANDBY).",
-      "criticalForHealth": "Crítico para sonda VRRP /api/ha/health (devuelve HTTP 503 solo ante caída terminal)",
+      "criticalForHealth": "Habilitar comprobación de salud externa en este servicio (integraciones VRRP, etc.)",
       "autoStartSubordinatedNote": "El arranque automático queda subordinado a HA: solo arrancará al inicio si el trigger local está ACTIVE.",
       "peerLeaseLockedNote": "El arrendamiento remoto (allow_peer_lease) permanece bloqueado mientras HA está activado.",
+      "managedByHaBadge": "Gestionado por HA",
+      "disabledByHaBadge": "Deshabilitado por HA",
       "requireHaBuildWarning": "Los servicios HA requieren un binario de la Forja compilado y marcado explícitamente como [HA] (y storage media compartido HA para rutas de archivo, overlay o HLS)."
     },
     "builds": {

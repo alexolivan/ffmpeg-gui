@@ -4966,7 +4966,11 @@ async def auto_start_services(was_warm_reload: bool = False):
         all_services = db.query(MediaProcess).all()
         eligible_services = []
         for s in all_services:
-            if not getattr(s, 'auto_start', False):
+            is_ha_master_only = (
+                bool(getattr(s, 'ha_enabled', False))
+                and (getattr(s, 'ha_policy', 'master_only') or 'master_only') == 'master_only'
+            )
+            if not is_ha_master_only and not getattr(s, 'auto_start', False):
                 continue
             if getattr(s, 'ha_enabled', False):
                 ok_boot, boot_reason = ha_manager.should_service_run_on_boot(s)

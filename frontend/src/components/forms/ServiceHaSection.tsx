@@ -10,7 +10,7 @@ interface ServiceHaSectionProps {
   haTriggerKey: string;
   haPolicy: 'master_only' | 'always_on' | string;
   haCriticalForHealth: boolean;
-  autoStart: boolean;
+  autoStart?: boolean;
   outputConfig?: any;
   selectedBuild?: {
     id?: number;
@@ -34,7 +34,6 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
   haTriggerKey,
   haPolicy,
   haCriticalForHealth,
-  autoStart,
   outputConfig,
   selectedBuild,
   exemptFromBuildCheck = false,
@@ -218,29 +217,10 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
               <span>
                 {t(
                   'ha.form.criticalForHealth',
-                  'Critical for VRRP /api/ha/health probe (returns HTTP 503 only on terminal crash/exhaustion)'
+                  'Enable external health checking on this service (VRRP integrations, etc.)'
                 )}
               </span>
             </label>
-          </div>
-
-          <div className="p-2 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] text-[10px] text-[var(--text-secondary)] space-y-0.5">
-            {currentPolicy === 'master_only' && autoStart && (
-              <div>
-                •{' '}
-                {t(
-                  'ha.form.autoStartSubordinatedNote',
-                  'Boot auto-start is subordinated to HA: this service will only auto-start if the local trigger is ACTIVE.'
-                )}
-              </div>
-            )}
-            <div>
-              •{' '}
-              {t(
-                'ha.form.peerLeaseLockedNote',
-                'Peer lease execution (allow_peer_lease) is locked off while HA management is enabled.'
-              )}
-            </div>
           </div>
 
           {showBuildGuidance && (

@@ -1992,16 +1992,22 @@ export const PipeWireConfigForm: React.FC<PipeWireConfigFormProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
             <div className="flex items-center gap-6 flex-wrap">
-              <label className="flex items-center gap-2 cursor-pointer select-none">
+              <label className={`flex items-center gap-2 select-none ${haEnabled && haPolicy === 'master_only' ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'}`}>
                 <input
                   type="checkbox"
-                  checked={autoStart}
+                  disabled={haEnabled && haPolicy === 'master_only'}
+                  checked={!(haEnabled && haPolicy === 'master_only') && autoStart}
                   onChange={(e) => setAutoStart(e.target.checked)}
-                  className="accent-brand-lime w-4 h-4 cursor-pointer"
+                  className="accent-brand-lime w-4 h-4 cursor-pointer disabled:cursor-not-allowed"
                 />
                 <span className="font-bold uppercase tracking-wide text-xs">
                   {t('services.autoStart', 'Auto-start on Boot')}
                 </span>
+                {haEnabled && haPolicy === 'master_only' && (
+                  <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
+                    {t('ha.form.managedByHaBadge', 'Managed by HA')}
+                  </span>
+                )}
               </label>
 
               <label className="flex items-center gap-2 cursor-pointer select-none">

@@ -3107,9 +3107,11 @@
       "fileBlocksAlwaysOn": "Els serveis amb sortida File/Archive han d'usar master_only per evitar col·lisions d'escriptura en emmagatzematge compartit.",
       "masterOnlyDesc": "Arrenca automàticament en promoure a ACTIVE i s'atura a l'instant en degradar a STANDBY.",
       "alwaysOnDesc": "Es manté actiu en STANDBY per a failover sense tall (emails de Signal Watchdog silenciats en STANDBY).",
-      "criticalForHealth": "Crític per a sonda VRRP /api/ha/health (retorna HTTP 503 només davant caiguda terminal)",
+      "criticalForHealth": "Habilitar comprovació de salut externa en aquest servei (integracions VRRP, etc.)",
       "autoStartSubordinatedNote": "L'arrencada automàtica queda subordinada a HA: només arrencarà a l'inici si el trigger local és ACTIVE.",
       "peerLeaseLockedNote": "L'arrendament remot (allow_peer_lease) roman bloquejat mentre HA és activat.",
+      "managedByHaBadge": "Gestionat per HA",
+      "disabledByHaBadge": "Deshabilitat per HA",
       "requireHaBuildWarning": "Els serveis HA requereixen un binari de la Forja compilat i marcat explícitament com a [HA] (i storage media compartit HA per a rutes de fitxer, overlay o HLS)."
     },
     "builds": {
