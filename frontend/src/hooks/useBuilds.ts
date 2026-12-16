@@ -74,8 +74,8 @@ export function useBuilds(activeView: string) {
       setShowBuildForm(false);
       refreshBuilds();
     } else {
-      const err = await res.json();
-      alert(err.detail || 'Failed to create build');
+      const err = await res.json().catch(() => ({}));
+      alert(formatApiErrorDetail(err.detail, 'Failed to create build'));
     }
   };
 
@@ -91,8 +91,8 @@ export function useBuilds(activeView: string) {
       setShowBuildForm(false);
       refreshBuilds();
     } else {
-      const err = await res.json();
-      alert(err.detail || 'Failed to update build');
+      const err = await res.json().catch(() => ({}));
+      alert(formatApiErrorDetail(err.detail, 'Failed to update build'));
     }
   };
 
@@ -130,7 +130,7 @@ export function useBuilds(activeView: string) {
       const res = await fetch(`${API}/builds/${Number(id)}/rollback`, { method: 'POST' });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        alert(err.detail || 'Rollback failed');
+        alert(formatApiErrorDetail(err.detail, 'Rollback failed'));
       } else {
         refreshBuilds();
         refreshDiskInfo();
@@ -187,7 +187,7 @@ export function useBuilds(activeView: string) {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        alert(err.detail || 'Failed to schedule Forge build task');
+        alert(formatApiErrorDetail(err.detail, 'Failed to schedule Forge build task'));
       } else {
         refreshBuilds();
       }
@@ -302,8 +302,8 @@ export function useBuilds(activeView: string) {
         });
         
         if (!response.ok) {
-          const errData = await response.json();
-          throw new Error(errData.detail || 'Recipe import failed');
+          const errData = await response.json().catch(() => ({}));
+          throw new Error(formatApiErrorDetail(errData.detail, 'Recipe import failed'));
         }
         
         const newBuild = await response.json();
