@@ -791,7 +791,7 @@ export const PipeWireConfigForm: React.FC<PipeWireConfigFormProps> = ({
                 { value: '', label: t('services.pipewire.systemDefault', 'Host System Binary ($PATH / pipewire)') },
                 ...availableBuilds.map((b) => ({
                   value: String(b.id),
-                  label: `${b.name} (v${b.version_tag || 'custom'})${b.is_default ? ` [${t('common.default', 'Default')}]` : ''}`,
+                  label: `${b.name} (v${b.version_tag || 'custom'})${b.is_default ? ` [${t('common.default', 'Default')}]` : ''}${b.ha_enabled ? ' [HA]' : ''}`,
                 })),
               ]}
             />
@@ -2071,6 +2071,7 @@ export const PipeWireConfigForm: React.FC<PipeWireConfigFormProps> = ({
           haPolicy={haPolicy}
           haCriticalForHealth={haCriticalForHealth}
           autoStart={autoStart}
+          selectedBuild={availableBuilds.find((b) => b.id === buildId) || null}
           onChange={(u) => {
             if (u.ha_enabled !== undefined) setHaEnabled(u.ha_enabled);
             if (u.ha_trigger_key !== undefined) setHaTriggerKey(u.ha_trigger_key);

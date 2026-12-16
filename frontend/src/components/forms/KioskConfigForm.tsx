@@ -448,7 +448,7 @@ export const KioskConfigForm: React.FC<KioskConfigFormProps> = ({
                   : []),
                 ...availableBuilds.map((b) => ({
                   value: String(b.id),
-                  label: `${b.name || `${b.software_type} v${b.version_tag || b.version}`} (${b.binary_path || 'Precompiled'})`,
+                  label: `${b.name || `${b.software_type} v${b.version_tag || b.version}`} (${b.binary_path || 'Precompiled'})${b.ha_enabled ? ' [HA]' : ''}`,
                 })),
               ]}
             />
@@ -755,6 +755,7 @@ export const KioskConfigForm: React.FC<KioskConfigFormProps> = ({
           haPolicy={haPolicy}
           haCriticalForHealth={haCriticalForHealth}
           autoStart={autoStart}
+          selectedBuild={availableBuilds.find((b) => String(b.id) === String(buildId)) || null}
           onChange={(u) => {
             if (u.ha_enabled !== undefined) setHaEnabled(u.ha_enabled);
             if (u.ha_trigger_key !== undefined) setHaTriggerKey(u.ha_trigger_key);

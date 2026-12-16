@@ -1377,7 +1377,9 @@
       "weight": "Pes {{weight}}",
       "servicesBound": "serveis",
       "externalSignal": "external_signal",
-      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 amb enllaços VIP always_on"
+      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 amb enllaços VIP always_on",
+      "parityWarningsTitle": "Alertes de Paritat de Clúster",
+      "moreWarnings": "alertes de paritat més"
     },
     "upcomingTasksTitle": "Pròximes Execucions",
     "scheduledCount": "programades",
@@ -3094,7 +3096,7 @@
       "sslShort": "SSL"
     },
     "form": {
-      "sectionTitle": "Alta Disponibilitat (HA-1)",
+      "sectionTitle": "Alta Disponibilitat (HA)",
       "sectionSubtitle": "Vincula el cicle de vida del servei a un trigger de clúster HA (VIP / senyal extern).",
       "triggerLabel": "Trigger HA",
       "selectTrigger": "Seleccionar trigger...",
@@ -3107,7 +3109,35 @@
       "alwaysOnDesc": "Es manté actiu en STANDBY per a failover sense tall (emails de Signal Watchdog silenciats en STANDBY).",
       "criticalForHealth": "Crític per a sonda VRRP /api/ha/health (retorna HTTP 503 només davant caiguda terminal)",
       "autoStartSubordinatedNote": "L'arrencada automàtica queda subordinada a HA: només arrencarà a l'inici si el trigger local és ACTIVE.",
-      "peerLeaseLockedNote": "L'arrendament remot (allow_peer_lease) roman bloquejat mentre HA és activat."
+      "peerLeaseLockedNote": "L'arrendament remot (allow_peer_lease) roman bloquejat mentre HA és activat.",
+      "requireHaBuildWarning": "Els serveis HA requereixen un binari de la Forja compilat i marcat explícitament com a [HA] (i storage media compartit HA per a rutes de fitxer, overlay o HLS)."
+    },
+    "builds": {
+      "syncStateSynced": "HA: SYNCED",
+      "syncStateDrift": "HA: DRIFT",
+      "syncStateNotReady": "HA: NOT READY",
+      "syncStateConflict": "HA: CONFLICTE",
+      "unmanagedTooltip": "Els binaris del sistema no gestionats no poden participar en perfils HA",
+      "unmarkHaTooltip": "Treure marca de perfil de clúster HA",
+      "markHaTooltip": "Marcar com a perfil de clúster HA i replicar recepta",
+      "syncNowBtn": "SYNC RECEPTES HA",
+      "syncing": "SINCRONITZANT..."
+    },
+    "storages": {
+      "sharedToggle": "Emmagatzematge Compartit HA (muntatge clúster NFS / CIFS)",
+      "keyLabel": "Clau Lògica de Storage HA",
+      "badgeKey": "HA SHARED",
+      "fsMountTooltip": "Sistema de fitxers detectat via /proc/mounts",
+      "verifySharedBtn": "Verificar Compartit",
+      "verifyingBtn": "Sondejant...",
+      "verifySharedTooltip": "Executar sonda canari compartida multi-peer",
+      "verifyStatus": {
+        "verified": "VERIFICAT",
+        "partial_offline": "OFFLINE PARCIAL",
+        "failed": "NO COMPARTIT",
+        "no_peers": "SENSE PEERS",
+        "unverified": "SENSE VERIFICAR"
+      }
     }
   }
 }

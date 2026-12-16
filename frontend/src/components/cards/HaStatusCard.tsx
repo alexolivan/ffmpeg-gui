@@ -1,19 +1,44 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { HaKernelAdvisor, HaTriggerStatus } from '../../utils/haHelpers';
+import type { HaKernelAdvisor, HaParityResponse, HaTriggerStatus } from '../../utils/haHelpers';
 
 interface HaStatusCardProps {
   triggers?: HaTriggerStatus[];
   haWeight?: number;
   kernelAdvisor?: HaKernelAdvisor | null;
+  API?: string;
 }
 
 export const HaStatusCard: React.FC<HaStatusCardProps> = ({
   triggers = [],
   haWeight,
   kernelAdvisor,
+  API = '',
 }) => {
   const { t } = useTranslation();
+  const [parity, setParity] = useState<HaParityResponse | null>(null);
+
+  useEffect(() => {
+    if (!triggers || triggers.length === 0) return;
+    let active = true;
+    const fetchParity = async () => {
+      try {
+        const res = await fetch(`${API}/api/ha/parity`);
+        if (res.ok && active) {
+          const data = await res.json();
+          setParity(data);
+        }
+      } catch {
+        // Silent fallback on monitor poll
+      }
+    };
+    fetchParity();
+    const timer = setInterval(fetchParity, 30000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [API, triggers.length]);
 
   if (!triggers || triggers.length === 0) {
     return null;
@@ -121,6 +146,35 @@ export const HaStatusCard: React.FC<HaStatusCardProps> = ({
       {kernelAdvisor?.level === 'warning' && (
         <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-400 font-mono">
           ⚠️ {t('dashboard.haStatus.kernelWarning', 'net.ipv4.ip_nonlocal_bind=0 with always_on VIP bind(s)')}
+        </div>
+      )}
+
+      {parity && Array.isArray(parity.warnings) && parity.warnings.length > 0 && (
+        <div className="space-y-1 pt-1 border-t border-[var(--glass-border)]">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+            {t('dashboard.haStatus.parityWarningsTitle', 'Cluster Parity Alerts')} ({parity.warnings.length})
+          </div>
+          {parity.warnings.slice(0, 4).map((w, idx) => {
+            const isErr = String(w.severity || '').toLowerCase() === 'error';
+            return (
+              <div
+                key={`${w.code}-${idx}`}
+                className={`px-2 py-1 rounded border text-[10px] font-mono ${
+                  isErr
+                    ? 'bg-red-500/10 border-red-500/30 text-red-400'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                }`}
+              >
+                <span className="font-bold mr-1">[{w.code}]</span>
+                <span>{w.message}</span>
+              </div>
+            );
+          })}
+          {parity.warnings.length > 4 && (
+            <div className="text-[10px] font-mono text-[var(--text-secondary)]">
+              +{parity.warnings.length - 4} {t('dashboard.haStatus.moreWarnings', 'more parity alerts')}
+            </div>
+          )}
         </div>
       )}
     </div>

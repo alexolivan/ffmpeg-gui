@@ -11,7 +11,8 @@ import {
   ForgeIcon, 
   ClipboardIcon,
   RefreshIcon,
-  PackageIcon
+  PackageIcon,
+  ShieldIcon,
 } from '../Icons';
 import { EngineLogo } from '../common/EngineLogo';
 import { BuildSdksModal } from '../modals/BuildSdksModal';
@@ -200,6 +201,8 @@ interface ForgeViewProps {
   handleValidate: (id: number) => Promise<void>;
   handleSetDefault: (id: number) => Promise<void>;
   handleDeleteBuild: (id: number) => Promise<void>;
+  handleToggleBuildHa?: (id: number, enabled: boolean) => Promise<void>;
+  handleSyncHaBuilds?: () => Promise<{ ok: boolean; data: any }>;
   handleImportRecipeChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   handleExportRecipe: (id: number) => void;
   importRecipeRef: React.RefObject<HTMLInputElement | null>;
@@ -240,6 +243,8 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
   handleValidate,
   handleSetDefault,
   handleDeleteBuild,
+  handleToggleBuildHa,
+  handleSyncHaBuilds,
   handleImportRecipeChange,
   handleExportRecipe,
   importRecipeRef,
@@ -259,6 +264,7 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
   const [cloningBuild, setCloningBuild] = React.useState<BuildProfile | null>(null);
   const [compileModalBuild, setCompileModalBuild] = React.useState<BuildProfile | null>(null);
   const [rollbackModalBuild, setRollbackModalBuild] = React.useState<BuildProfile | null>(null);
+  const [isSyncingHaBuilds, setIsSyncingHaBuilds] = React.useState(false);
   const [storages, setStorages] = React.useState<any[]>(initialStorages);
 
   useEffect(() => {
@@ -425,7 +431,27 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
           {t('forge.activeProfilesFor', 'PROFILES')} — <span className="text-[var(--text-primary)]">{activeEngineTab.replace('_', ' ').toUpperCase()}</span>
         </h3>
         {canAdminForge && (
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            {handleSyncHaBuilds && builds.some(b => b.ha_enabled) && (
+              <button
+                type="button"
+                disabled={isSyncingHaBuilds}
+                onClick={async () => {
+                  setIsSyncingHaBuilds(true);
+                  try {
+                    await handleSyncHaBuilds();
+                  } finally {
+                    setIsSyncingHaBuilds(false);
+                  }
+                }}
+                className="pill-button bg-brand-orange/15 border border-brand-orange/35 text-brand-orange font-bold hover:bg-brand-orange/25 hover:scale-105 transition-transform flex items-center gap-1.5 text-xs cursor-pointer disabled:opacity-50"
+              >
+                <ShieldIcon size={13} />
+                {isSyncingHaBuilds
+                  ? t('ha.builds.syncing', 'SYNCING...')
+                  : t('ha.builds.syncNowBtn', 'SYNC HA RECIPES')}
+              </button>
+            )}
             <button onClick={() => importRecipeRef.current?.click()}
               className="pill-button bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)] font-bold hover:border-brand-lime/40 hover:scale-105 transition-transform flex items-center gap-1.5 text-xs">
               <ImportIcon size={14} /> {t('forge.importRecipe', 'IMPORT RECIPE')}
@@ -532,6 +558,7 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
                 onCleanSources={handleCleanSources}
                 onDelete={handleDeleteBuild}
                 onSetDefault={handleSetDefault}
+                onToggleHa={handleToggleBuildHa}
                 onEdit={(b) => { setCloningBuild(null); setEditingBuild(b); setShowBuildForm(true) }}
                 onClone={(b) => {
                   setEditingBuild(null);

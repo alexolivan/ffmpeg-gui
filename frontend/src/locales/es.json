@@ -1377,7 +1377,9 @@
       "weight": "Peso {{weight}}",
       "servicesBound": "servicios",
       "externalSignal": "external_signal",
-      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 con enlaces VIP always_on"
+      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 con enlaces VIP always_on",
+      "parityWarningsTitle": "Alertas de Paridad de Clúster",
+      "moreWarnings": "alertas de paridad más"
     },
     "upcomingTasksTitle": "Próximas Ejecuciones",
     "scheduledCount": "programadas",
@@ -3094,7 +3096,7 @@
       "sslShort": "SSL"
     },
     "form": {
-      "sectionTitle": "Alta Disponibilidad (HA-1)",
+      "sectionTitle": "Alta Disponibilidad (HA)",
       "sectionSubtitle": "Vincula el ciclo de vida del servicio a un trigger de clúster HA (VIP / señal externa).",
       "triggerLabel": "Trigger HA",
       "selectTrigger": "Seleccionar trigger...",
@@ -3107,7 +3109,35 @@
       "alwaysOnDesc": "Se mantiene activo en STANDBY para failover sin corte (emails de Signal Watchdog silenciados en STANDBY).",
       "criticalForHealth": "Crítico para sonda VRRP /api/ha/health (devuelve HTTP 503 solo ante caída terminal)",
       "autoStartSubordinatedNote": "El arranque automático queda subordinado a HA: solo arrancará al inicio si el trigger local está ACTIVE.",
-      "peerLeaseLockedNote": "El arrendamiento remoto (allow_peer_lease) permanece bloqueado mientras HA está activado."
+      "peerLeaseLockedNote": "El arrendamiento remoto (allow_peer_lease) permanece bloqueado mientras HA está activado.",
+      "requireHaBuildWarning": "Los servicios HA requieren un binario de la Forja compilado y marcado explícitamente como [HA] (y storage media compartido HA para rutas de archivo, overlay o HLS)."
+    },
+    "builds": {
+      "syncStateSynced": "HA: SYNCED",
+      "syncStateDrift": "HA: DRIFT",
+      "syncStateNotReady": "HA: NOT READY",
+      "syncStateConflict": "HA: CONFLICTO",
+      "unmanagedTooltip": "Los binarios del sistema no gestionados no pueden formar parte de perfiles HA",
+      "unmarkHaTooltip": "Quitar marca de perfil de clúster HA",
+      "markHaTooltip": "Marcar como perfil de clúster HA y replicar receta",
+      "syncNowBtn": "SYNC RECETAS HA",
+      "syncing": "SINCRONIZANDO..."
+    },
+    "storages": {
+      "sharedToggle": "Almacenamiento Compartido HA (montaje clúster NFS / CIFS)",
+      "keyLabel": "Clave Lógica de Storage HA",
+      "badgeKey": "HA SHARED",
+      "fsMountTooltip": "Sistema de archivos detectado vía /proc/mounts",
+      "verifySharedBtn": "Verificar Compartido",
+      "verifyingBtn": "Sondeando...",
+      "verifySharedTooltip": "Ejecutar sonda canario compartida multi-peer",
+      "verifyStatus": {
+        "verified": "VERIFICADO",
+        "partial_offline": "OFFLINE PARCIAL",
+        "failed": "NO COMPARTIDO",
+        "no_peers": "SIN PEERS",
+        "unverified": "SIN VERIFICAR"
+      }
     }
   }
 }

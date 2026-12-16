@@ -1377,7 +1377,9 @@
       "weight": "Weight {{weight}}",
       "servicesBound": "services",
       "externalSignal": "external_signal",
-      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 with always_on VIP bind(s)"
+      "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 with always_on VIP bind(s)",
+      "parityWarningsTitle": "Cluster Parity Alerts",
+      "moreWarnings": "more parity alerts"
     },
     "upcomingTasksTitle": "Upcoming Tasks",
     "scheduledCount": "scheduled",
@@ -3094,7 +3096,7 @@
       "sslShort": "SSL"
     },
     "form": {
-      "sectionTitle": "High Availability (HA-1)",
+      "sectionTitle": "High Availability (HA)",
       "sectionSubtitle": "Bind service lifecycle to an HA cluster trigger (VIP / external signal).",
       "triggerLabel": "HA Trigger",
       "selectTrigger": "Select trigger...",
@@ -3107,7 +3109,35 @@
       "alwaysOnDesc": "Runs continuously on STANDBY for zero-gap hot standby (Signal Watchdog emails suppressed on STANDBY).",
       "criticalForHealth": "Critical for VRRP /api/ha/health probe (returns HTTP 503 only on terminal crash/exhaustion)",
       "autoStartSubordinatedNote": "Boot auto-start is subordinated to HA: this service will only auto-start if the local trigger is ACTIVE.",
-      "peerLeaseLockedNote": "Peer lease execution (allow_peer_lease) is locked off while HA management is enabled."
+      "peerLeaseLockedNote": "Peer lease execution (allow_peer_lease) is locked off while HA management is enabled.",
+      "requireHaBuildWarning": "HA services require an explicit ready Forge build marked as [HA] (and HA shared media storage for file, overlay, or HLS paths)."
+    },
+    "builds": {
+      "syncStateSynced": "HA: SYNCED",
+      "syncStateDrift": "HA: DRIFT",
+      "syncStateNotReady": "HA: NOT READY",
+      "syncStateConflict": "HA: CONFLICT",
+      "unmanagedTooltip": "Unmanaged system binaries cannot participate in HA profiles",
+      "unmarkHaTooltip": "Remove HA cluster profile flag",
+      "markHaTooltip": "Mark as HA cluster profile & replicate recipe",
+      "syncNowBtn": "SYNC HA RECIPES",
+      "syncing": "SYNCING..."
+    },
+    "storages": {
+      "sharedToggle": "HA Shared Storage (NFS / CIFS cluster mount)",
+      "keyLabel": "Logical HA Storage Key",
+      "badgeKey": "HA SHARED",
+      "fsMountTooltip": "Filesystem detected via /proc/mounts",
+      "verifySharedBtn": "Verify Shared",
+      "verifyingBtn": "Probing...",
+      "verifySharedTooltip": "Run multi-peer Shared Canary Probe",
+      "verifyStatus": {
+        "verified": "VERIFIED",
+        "partial_offline": "PARTIAL OFFLINE",
+        "failed": "NOT SHARED",
+        "no_peers": "NO PEERS",
+        "unverified": "UNVERIFIED"
+      }
     }
   }
 }

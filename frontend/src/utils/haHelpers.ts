@@ -262,3 +262,119 @@ export function mergeHaTriggers(
   });
   return merged;
 }
+
+export interface HaParityWarning {
+  code: string;
+  severity: 'warning' | 'error' | string;
+  peer?: string;
+  target?: string;
+  message: string;
+}
+
+export interface HaParityResponse {
+  parity_ok: boolean;
+  warnings: HaParityWarning[];
+  local: {
+    ha_node_id?: string | null;
+    ha_weight: number;
+    smtp_enabled: boolean;
+    broadcast_standard: string;
+    ha_builds: Array<Record<string, any>>;
+    ha_storages: Array<Record<string, any>>;
+  };
+  peers: Array<{
+    peer_id: number;
+    peer_name: string;
+    status: string;
+    snapshot?: Record<string, any> | null;
+  }>;
+}
+
+export interface HaStorageVerifyPeerResult {
+  peer_id: number;
+  peer_name: string;
+  status: 'verified' | 'missing' | 'mismatch' | 'offline' | 'error' | string;
+  fs_type?: string | null;
+  detail?: string | null;
+}
+
+export interface HaStorageVerifyResult {
+  status: 'verified' | 'partial_offline' | 'failed' | 'no_peers' | string;
+  code?: string;
+  ha_storage_key?: string;
+  fs_type?: string | null;
+  is_shared_fs?: boolean;
+  peer_count?: number;
+  verified_count?: number;
+  failed_count?: number;
+  offline_count?: number;
+  peers?: HaStorageVerifyPeerResult[];
+  verified_at?: string | null;
+}
+
+export interface HaBuildSyncBadgeMeta {
+  state: 'synced' | 'build_drift' | 'not_ready' | 'sync_conflict' | string;
+  labelKey: string;
+  defaultLabel: string;
+  toneClass: string;
+}
+
+export function getHaBuildSyncBadgeMeta(
+  haEnabled?: boolean,
+  haSyncState?: string | null
+): HaBuildSyncBadgeMeta | null {
+  if (!haEnabled) return null;
+  const state = String(haSyncState || 'synced').toLowerCase();
+  if (state === 'build_drift') {
+    return {
+      state,
+      labelKey: 'ha.builds.syncStateDrift',
+      defaultLabel: 'HA: DRIFT',
+      toneClass: 'bg-amber-500/15 text-amber-400 border-amber-500/35',
+    };
+  }
+  if (state === 'not_ready') {
+    return {
+      state,
+      labelKey: 'ha.builds.syncStateNotReady',
+      defaultLabel: 'HA: NOT READY',
+      toneClass: 'bg-red-500/15 text-red-400 border-red-500/35',
+    };
+  }
+  if (state === 'sync_conflict') {
+    return {
+      state,
+      labelKey: 'ha.builds.syncStateConflict',
+      defaultLabel: 'HA: CONFLICT',
+      toneClass: 'bg-red-500/15 text-red-400 border-red-500/35',
+    };
+  }
+  return {
+    state: 'synced',
+    labelKey: 'ha.builds.syncStateSynced',
+    defaultLabel: 'HA: SYNCED',
+    toneClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35',
+  };
+}
+
+export function formatApiErrorDetail(detail: any, fallback: string): string {
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (typeof detail === 'object') {
+    if (typeof detail.message === 'string' && detail.message.trim()) {
+      return detail.code ? `[${detail.code}] ${detail.message}` : detail.message;
+    }
+    if (typeof detail.detail === 'string' && detail.detail.trim()) {
+      return detail.detail;
+    }
+  }
+  return fallback;
+}
+
+export function slugifyHaStorageKey(name: string): string {
+  const clean = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return clean.slice(0, 64);
+}
