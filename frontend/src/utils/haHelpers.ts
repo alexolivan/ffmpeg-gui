@@ -416,3 +416,81 @@ export function slugifyHaStorageKey(name: string): string {
     .replace(/^_+|_+$/g, '');
   return clean.slice(0, 64);
 }
+
+export interface HaActiveLockInfo {
+  ha_uuid: string;
+  holder_node_id: string;
+  holder_node_name: string;
+  holder_actor: string;
+  lock_token?: string;
+  base_revision?: number;
+  degraded_mode?: boolean;
+  acquired_at?: string | null;
+  expires_at?: string | null;
+  remaining_seconds?: number;
+}
+
+export interface HaServiceSyncBadgeMeta {
+  state: 'synced' | 'sync_conflict' | 'sync_error' | 'pending_pull' | string;
+  revision: number;
+  labelKey: string;
+  defaultLabel: string;
+  toneClass: string;
+  errorDetail: string | null;
+}
+
+export function getHaServiceSyncBadgeMeta(
+  haEnabled?: boolean,
+  haSyncState?: string | null,
+  haRevision?: number | null,
+  haSyncError?: string | null
+): HaServiceSyncBadgeMeta | null {
+  if (!haEnabled) return null;
+  const rev = Math.max(1, Number(haRevision || 1));
+  const state = String(haSyncState || 'synced').toLowerCase();
+  if (state === 'sync_conflict') {
+    return {
+      state,
+      revision: rev,
+      labelKey: 'ha.sync.conflictBadge',
+      defaultLabel: 'SYNC CONFLICT',
+      toneClass: 'bg-red-500/15 text-red-400 border-red-500/35',
+      errorDetail: haSyncError || null,
+    };
+  }
+  if (state === 'sync_error') {
+    return {
+      state,
+      revision: rev,
+      labelKey: 'ha.sync.errorBadge',
+      defaultLabel: 'SYNC ERROR',
+      toneClass: 'bg-red-500/15 text-red-400 border-red-500/35',
+      errorDetail: haSyncError || null,
+    };
+  }
+  if (state === 'pending_pull') {
+    return {
+      state,
+      revision: rev,
+      labelKey: 'ha.sync.pendingBadge',
+      defaultLabel: 'PENDING PULL',
+      toneClass: 'bg-amber-500/15 text-amber-400 border-amber-500/35',
+      errorDetail: haSyncError || null,
+    };
+  }
+  return {
+    state: 'synced',
+    revision: rev,
+    labelKey: 'ha.sync.syncedBadge',
+    defaultLabel: `SYNCED v${rev}`,
+    toneClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35',
+    errorDetail: null,
+  };
+}
+
+export function formatLockRemainingSeconds(seconds?: number | null): string {
+  const s = Math.max(0, Math.floor(Number(seconds || 0)));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}

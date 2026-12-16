@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatApiErrorDetail,
+  formatLockRemainingSeconds,
   getHaBadgeMeta,
   getHaBuildSyncBadgeMeta,
+  getHaServiceSyncBadgeMeta,
   isHaStandbyBlockedError,
   normalizeHaVerifyPeerEntry,
   shouldBlockAlwaysOnForOutput,
@@ -122,5 +124,27 @@ describe('haHelpers', () => {
     expect(bad.state).toBe('failed');
     expect(bad.detail).toBe('missing');
     expect(bad.toneClass).toContain('red');
+  });
+
+  it('computes HA-2B service sync badge metadata and formats lock countdowns', () => {
+    expect(getHaServiceSyncBadgeMeta(false, 'synced', 2)).toBeNull();
+
+    const synced = getHaServiceSyncBadgeMeta(true, 'synced', 4, null);
+    expect(synced?.state).toBe('synced');
+    expect(synced?.revision).toBe(4);
+    expect(synced?.defaultLabel).toBe('SYNCED v4');
+    expect(synced?.toneClass).toContain('emerald');
+
+    const conflict = getHaServiceSyncBadgeMeta(true, 'sync_conflict', 3, 'Split-brain');
+    expect(conflict?.state).toBe('sync_conflict');
+    expect(conflict?.errorDetail).toBe('Split-brain');
+    expect(conflict?.toneClass).toContain('red');
+
+    const pending = getHaServiceSyncBadgeMeta(true, 'pending_pull', 2);
+    expect(pending?.toneClass).toContain('amber');
+
+    expect(formatLockRemainingSeconds(300)).toBe('05:00');
+    expect(formatLockRemainingSeconds(65)).toBe('01:05');
+    expect(formatLockRemainingSeconds(-4)).toBe('00:00');
   });
 });

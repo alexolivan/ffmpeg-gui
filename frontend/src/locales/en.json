@@ -3141,6 +3141,57 @@
         "no_peers": "NO PEERS",
         "unverified": "UNVERIFIED"
       }
+    },
+    "sync": {
+      "syncedBadge": "SYNCED v{{rev}}",
+      "conflictBadge": "SYNC CONFLICT",
+      "errorBadge": "SYNC ERROR",
+      "pendingBadge": "PENDING PULL",
+      "resolveBtn": "Resolve",
+      "resolveTooltip": "Resolve split-brain conflict using local version as winner",
+      "resolveConfirm": "Resolve HA split-brain conflict by promoting this local node configuration as authoritative winner and pushing to peers?",
+      "resolveError": "Failed to resolve HA conflict"
+    },
+    "rollingRestart": {
+      "btn": "Rolling Restart ({{count}})",
+      "running": "Rolling...",
+      "tooltip": "{{count}} node(s) have pending configuration changes — click for zero-blindness HA Rolling Restart",
+      "error": "HA Rolling Restart failed",
+      "aborted": "Rolling Restart aborted at standby canary ({{node}}): {{detail}}",
+      "completed": "HA Rolling Restart completed across {{count}} node(s)."
+    },
+    "lock": {
+      "acquiring": "Acquiring cluster edit lock...",
+      "heldByOther": "Read-only: locked by {{actor}} on {{node}} ({{remaining}} left)",
+      "cannotEdit": "Read-only: cluster consensus unavailable",
+      "lockedFallback": "Locked by another operator",
+      "networkError": "Network error acquiring HA edit lock",
+      "retryBtn": "Retry Lock",
+      "detachLocalBtn": "Detach Local HA",
+      "detachConfirm": "Detach this service from HA replication on this node only? Peers will keep their replicated HA service intact.",
+      "degradedTitle": "Degraded Lock Mode",
+      "degradedDesc": "Peer unreachable — editing allowed with catch-up sync upon reconnect ({{remaining}} TTL).",
+      "acquiredStandalone": "HA edit lock active (standalone 0-peer mode · v{{rev}})",
+      "acquiredCluster": "Cluster edit lock acquired (v{{rev}} · {{remaining}} TTL)",
+      "lockBadge": "LOCKED FOR EDIT",
+      "cardBadge": "LOCK: {{actor}}@{{node}}",
+      "cardTooltip": "Locked for editing by {{actor}} on {{node}}"
+    },
+    "deleteModal": {
+      "title": "Delete HA Service: {{name}}",
+      "subtitle": "Replicated HA service (rev v{{rev}}) — choose deletion scope",
+      "detachOptionTitle": "Option 1: Detach Local HA (Safe / Node-Only)",
+      "detachOptionDesc": "Converts this service into a standalone local service on this node without touching peer nodes. Other cluster nodes keep their HA copy running normally.",
+      "alsoDeleteLocal": "Also permanently delete the detached local service from this node afterwards",
+      "clusterOptionTitle": "Option 2: Delete from Entire HA Cluster",
+      "clusterOptionDesc": "Stops and deletes this service across all online cluster peers and writes a tombstone so offline peers automatically remove their copy on reconnect.",
+      "clusterConfirmCheck": "I understand this will stop and permanently delete \"{{name}}\" across all cluster peers.",
+      "submitClusterDelete": "Delete from Cluster",
+      "submitDetachAndDelete": "Detach & Delete Locally",
+      "submitDetachOnly": "Detach Local HA",
+      "detachError": "Failed to detach service from HA",
+      "localDeleteError": "Detached from HA, but failed to delete local copy",
+      "clusterDeleteError": "Failed to delete service across HA cluster"
     }
   }
 }

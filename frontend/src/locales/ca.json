@@ -3141,6 +3141,57 @@
         "no_peers": "SENSE PEERS",
         "unverified": "SENSE VERIFICAR"
       }
+    },
+    "sync": {
+      "syncedBadge": "SYNC v{{rev}}",
+      "conflictBadge": "CONFLICTE SYNC",
+      "errorBadge": "ERROR SYNC",
+      "pendingBadge": "PULL PENDENT",
+      "resolveBtn": "Resoldre",
+      "resolveTooltip": "Resoldre el conflicte split-brain fent servir la versió local com a guanyadora",
+      "resolveConfirm": "Resoldre el conflicte split-brain d'HA promovent la configuració d'aquest node local com a guanyadora i propagant-la als peers?",
+      "resolveError": "Error en resoldre el conflicte HA"
+    },
+    "rollingRestart": {
+      "btn": "Rolling Restart ({{count}})",
+      "running": "Reiniciant...",
+      "tooltip": "{{count}} node(s) tenen canvis pendents — clic per executar Rolling Restart HA sense talls cecs",
+      "error": "Error en HA Rolling Restart",
+      "aborted": "Rolling Restart avortat al node canari standby ({{node}}): {{detail}}",
+      "completed": "HA Rolling Restart completat a {{count}} node(s)."
+    },
+    "lock": {
+      "acquiring": "Adquirint bloqueig d'edició del clúster...",
+      "heldByOther": "Només lectura: bloquejat per {{actor}} a {{node}} ({{remaining}} restants)",
+      "cannotEdit": "Només lectura: quòrum del clúster no disponible",
+      "lockedFallback": "Bloquejat per un altre operador",
+      "networkError": "Error de xarxa en adquirir el bloqueig HA",
+      "retryBtn": "Reintentar bloqueig",
+      "detachLocalBtn": "Desvincular HA Local",
+      "detachConfirm": "Desvincular aquest servei de la replicació HA només en aquest node? Els peers conservaran la seva còpia HA intacta.",
+      "degradedTitle": "Bloqueig en Mode Degradat",
+      "degradedDesc": "Peer inaccessible — edició permesa amb sincronització diferida en reconnectar (TTL {{remaining}}).",
+      "acquiredStandalone": "Bloqueig d'edició HA actiu (mode aïllat sense peers · v{{rev}})",
+      "acquiredCluster": "Bloqueig d'edició del clúster adquirit (v{{rev}} · TTL {{remaining}})",
+      "lockBadge": "BLOQUEJAT PER EDICIÓ",
+      "cardBadge": "LOCK: {{actor}}@{{node}}",
+      "cardTooltip": "Bloquejat en edició per {{actor}} a {{node}}"
+    },
+    "deleteModal": {
+      "title": "Eliminar Servei HA: {{name}}",
+      "subtitle": "Servei replicat HA (rev v{{rev}}) — tria l'abast d'eliminació",
+      "detachOptionTitle": "Opció 1: Desvincular HA Local (Segur / Només aquest node)",
+      "detachOptionDesc": "Converteix aquest servei en un servei local independent només en aquest node. La resta del clúster manté la seva còpia HA funcionant amb normalitat.",
+      "alsoDeleteLocal": "També eliminar permanentment el servei local desvinculat en aquest node després",
+      "clusterOptionTitle": "Opció 2: Eliminar de Tot el Clúster HA",
+      "clusterOptionDesc": "Atura i elimina aquest servei a tots els peers online i registra un tombstone perquè els nodes offline l'esborrin en reconnectar.",
+      "clusterConfirmCheck": "Entenc que això aturarà i eliminarà permanentment \"{{name}}\" a tots els peers del clúster.",
+      "submitClusterDelete": "Eliminar del Clúster",
+      "submitDetachAndDelete": "Desvincular i Eliminar Local",
+      "submitDetachOnly": "Desvincular HA Local",
+      "detachError": "Error en desvincular el servei HA",
+      "localDeleteError": "Desvinculat d'HA, però ha fallat l'eliminació local",
+      "clusterDeleteError": "Error en eliminar el servei a tot el clúster HA"
     }
   }
 }
