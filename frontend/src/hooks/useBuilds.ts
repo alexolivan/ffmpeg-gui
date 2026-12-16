@@ -3,6 +3,7 @@ import type { BuildProfile } from '../components/BuildProfileCard';
 import type { BuildFormData } from '../components/BuildFormModal';
 import { datetimeLocalToDailyCron } from '../utils/forgeBuildHelpers';
 import { localDatetimeInputToUtcIso } from '../utils/dateTimeFormat';
+import { formatApiErrorDetail } from '../utils/haHelpers';
 
 const API = '';
 
@@ -252,6 +253,40 @@ export function useBuilds(activeView: string) {
     }
   };
 
+  const handleToggleBuildHa = async (id: number, enabled: boolean) => {
+    try {
+      const res = await fetch(`${API}/api/ha/builds/${id}/toggle-ha`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ha_enabled: enabled }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(formatApiErrorDetail(err.detail, 'Failed to update HA profile status'));
+        return;
+      }
+      await refreshBuilds();
+    } catch (err) {
+      console.error("Failed to toggle HA profile:", err);
+    }
+  };
+
+  const handleSyncHaBuilds = async () => {
+    try {
+      const res = await fetch(`${API}/api/ha/builds/sync-now`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(formatApiErrorDetail(data.detail, 'Failed to sync HA recipes'));
+        return { ok: false, data };
+      }
+      await refreshBuilds();
+      return { ok: true, data };
+    } catch (err) {
+      console.error("Failed to sync HA builds:", err);
+      return { ok: false, data: null };
+    }
+  };
+
   const handleImportRecipeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -353,6 +388,8 @@ export function useBuilds(activeView: string) {
     handleValidate,
     handleSetDefault,
     handleDeleteBuild,
+    handleToggleBuildHa,
+    handleSyncHaBuilds,
     handleImportRecipeChange,
     handleExportRecipe,
   };

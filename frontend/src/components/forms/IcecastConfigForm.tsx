@@ -637,7 +637,7 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
                 { value: '', label: t('services.icecast.systemDefault', 'Binario del Sistema Host ($PATH / icecast2)') },
                 ...availableBuilds.map((b) => ({
                   value: String(b.id),
-                  label: `${b.name} (v${b.version_tag || 'custom'})${b.is_default ? ` [${t('common.default', 'Default')}]` : ''}`,
+                  label: `${b.name} (v${b.version_tag || 'custom'})${b.is_default ? ` [${t('common.default', 'Default')}]` : ''}${b.ha_enabled ? ' [HA]' : ''}`,
                 })),
               ]}
             />
@@ -1258,6 +1258,7 @@ export const IcecastConfigForm: React.FC<IcecastConfigFormProps> = ({
           haPolicy={haPolicy}
           haCriticalForHealth={haCriticalForHealth}
           autoStart={autoStart}
+          selectedBuild={availableBuilds.find((b) => b.id === buildId) || null}
           onChange={(u) => {
             if (u.ha_enabled !== undefined) {
               setHaEnabled(u.ha_enabled);

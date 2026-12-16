@@ -738,6 +738,7 @@ export const DesktopConfigForm: React.FC<DesktopConfigFormProps> = ({
           haPolicy={haPolicy}
           haCriticalForHealth={haCriticalForHealth}
           autoStart={autoStart}
+          exemptFromBuildCheck={true}
           onChange={(u) => {
             if (u.ha_enabled !== undefined) setHaEnabled(u.ha_enabled);
             if (u.ha_trigger_key !== undefined) setHaTriggerKey(u.ha_trigger_key);

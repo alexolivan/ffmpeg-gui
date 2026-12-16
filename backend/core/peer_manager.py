@@ -4,11 +4,12 @@ import asyncio
 import logging
 import hashlib
 import datetime
+import threading
 from typing import Dict, Any, List, Optional, Tuple
 import requests
 
 from core.peer_crypto import PeerCrypto
-from database.models import Service, PeerInboundKey, PeerRemoteNode, SystemSettings
+from database.models import Service, PeerInboundKey, PeerRemoteNode, SoftwareBuild, SystemSettings
 
 logger = logging.getLogger("PeerManager")
 
@@ -29,6 +30,8 @@ class PeerManager:
         self._active_remote_leases: Dict[int, Dict[str, float]] = {}
         self._cached_catalog_version: int = 1
         self._cached_catalog_hash: str = ""
+        self._peer_parity_cache: Dict[int, Dict[str, Any]] = {}
+        self._rpc_db_lock = threading.Lock()
 
     def get_active_remote_lease_count(self, service_id: int) -> int:
         self.purge_expired_leases()
@@ -348,7 +351,8 @@ class PeerManager:
 
         action = req.get("action")
         cat_ver, cat_hash = self.get_catalog_version_and_hash(db_session)
-        ha_ssl_consented = bool(getattr(inbound_key, "allow_ha_replication", False) and getattr(inbound_key, "ha_ssl_sync_enabled", False))
+        ha_replicated_consented = bool(getattr(inbound_key, "allow_ha_replication", False))
+        ha_ssl_consented = bool(ha_replicated_consented and getattr(inbound_key, "ha_ssl_sync_enabled", False))
 
         res_payload: Dict[str, Any] = {}
 
@@ -366,6 +370,12 @@ class PeerManager:
                 }
             if ha_ssl_consented:
                 res_payload.update(self._build_ssl_discovery_metadata(db_session))
+            if ha_replicated_consented:
+                try:
+                    from core.ha_parity import build_local_parity_snapshot
+                except ImportError:
+                    from backend.core.ha_parity import build_local_parity_snapshot
+                res_payload["ha_parity"] = build_local_parity_snapshot(db_session)
 
         elif action == "GET_RESOURCE_LOCKS":
             from core.resource_lock_manager import resource_lock_manager
@@ -570,6 +580,48 @@ class PeerManager:
                     peer_label=inbound_key.alias or token_id,
                     process_manager=process_manager,
                 )
+
+        elif action in ("HA_BUILD_SYNC", "HA_BUILD_PULL", "HA_STORAGE_CANARY_VERIFY", "HA_PARITY_SNAPSHOT"):
+            if not ha_replicated_consented:
+                return 403, {"detail": "HA replication consent not enabled for this inbound key"}
+            try:
+                from core.ha_parity import (
+                    apply_inbound_ha_build_sync,
+                    build_local_parity_snapshot,
+                    handle_inbound_canary_verify,
+                    serialize_ha_build_payload,
+                )
+            except ImportError:
+                from backend.core.ha_parity import (
+                    apply_inbound_ha_build_sync,
+                    build_local_parity_snapshot,
+                    handle_inbound_canary_verify,
+                    serialize_ha_build_payload,
+                )
+
+            if action == "HA_BUILD_SYNC":
+                res_payload = apply_inbound_ha_build_sync(
+                    db_session, req, peer_label=inbound_key.alias or token_id
+                )
+            elif action == "HA_BUILD_PULL":
+                target_uuid = str(req.get("ha_build_uuid") or "").strip()
+                q = db_session.query(SoftwareBuild).filter(SoftwareBuild.ha_enabled == True)
+                if target_uuid:
+                    q = q.filter(SoftwareBuild.ha_build_uuid == target_uuid)
+                rows = q.order_by(SoftwareBuild.id).all()
+                res_payload = {
+                    "status": "OK",
+                    "builds": [serialize_ha_build_payload(db_session, b) for b in rows],
+                }
+            elif action == "HA_STORAGE_CANARY_VERIFY":
+                res_payload = handle_inbound_canary_verify(
+                    db=db_session,
+                    ha_storage_key=str(req.get("ha_storage_key") or ""),
+                    probe_id=str(req.get("probe_id") or ""),
+                    require_write=bool(req.get("require_write", True)),
+                )
+            else:
+                res_payload = {"status": "OK", **build_local_parity_snapshot(db_session)}
 
         else:
             res_payload = {"status": "ERROR", "detail": f"Unknown action: {action}"}
@@ -829,6 +881,18 @@ class PeerManager:
                 self._reconcile_ssl_on_peer_sync(db_session, node, dec_res)
             except Exception as ssl_sync_err:
                 logger.warning(f"Peer SSL catch-up sync error for node {node.id}: {ssl_sync_err}")
+            if getattr(node, "allow_ha_replication", False) and isinstance(dec_res.get("ha_parity"), dict):
+                self._peer_parity_cache[node.id] = {
+                    "peer_id": node.id,
+                    "peer_name": node.name,
+                    "status": "online",
+                    "snapshot": dec_res["ha_parity"],
+                    "updated_at": datetime.datetime.utcnow().isoformat() + "Z",
+                }
+                try:
+                    self._reconcile_ha_builds_on_peer_sync(db_session, node, dec_res["ha_parity"])
+                except Exception as ha_sync_err:
+                    logger.warning(f"Peer HA build catch-up error for node {node.id}: {ha_sync_err}")
             return True, None
 
         except Exception as e:
@@ -846,14 +910,18 @@ class PeerManager:
                 logger.error(f"Error syncing peer node {node.name} (ID: {node.id}): {e}")
 
     def _send_rpc_to_node(self, db_session, node_id: int, payload: Dict[str, Any]) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
-        node = db_session.get(PeerRemoteNode, node_id) if hasattr(db_session, "get") else db_session.query(PeerRemoteNode).get(node_id)
-        if not node:
-            return False, None, "Peer node not found"
+        with self._rpc_db_lock:
+            node = db_session.get(PeerRemoteNode, node_id) if hasattr(db_session, "get") else db_session.query(PeerRemoteNode).get(node_id)
+            if not node:
+                return False, None, "Peer node not found"
+            base_url = node.base_url
+            token_id = node.token_id
+            secret_key = node.secret_key
         try:
-            enc_pkg = PeerCrypto.encrypt_payload(payload, node.secret_key)
-            endpoint = f"{node.base_url.rstrip('/')}/api/peer-federation/v1/rpc"
+            enc_pkg = PeerCrypto.encrypt_payload(payload, secret_key)
+            endpoint = f"{base_url.rstrip('/')}/api/peer-federation/v1/rpc"
             headers = {
-                "X-Peer-Key-ID": node.token_id,
+                "X-Peer-Key-ID": token_id,
                 "Content-Type": "application/json"
             }
             try:
@@ -862,10 +930,151 @@ class PeerManager:
                 resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=5, verify=False)
             if resp.status_code not in (200, 409):
                 return False, None, f"HTTP {resp.status_code}: {resp.text[:100]}"
-            dec_res = PeerCrypto.decrypt_payload(resp.json(), node.secret_key)
+            dec_res = PeerCrypto.decrypt_payload(resp.json(), secret_key)
             return True, dec_res, None
         except Exception as e:
             return False, None, str(e)
+
+    def _reconcile_ha_builds_on_peer_sync(
+        self,
+        db_session,
+        node: PeerRemoteNode,
+        remote_parity: Dict[str, Any],
+    ) -> None:
+        """Pull missing or newer HA Forge recipes from an online consented HA peer."""
+        if not getattr(node, "allow_ha_replication", False):
+            return
+        remote_builds = remote_parity.get("ha_builds") or []
+        if not isinstance(remote_builds, list) or not remote_builds:
+            return
+
+        local_by_uuid = {
+            b.ha_build_uuid: int(b.ha_revision or 0)
+            for b in db_session.query(SoftwareBuild).filter(SoftwareBuild.ha_enabled == True).all()
+            if b.ha_build_uuid
+        }
+        needed_uuids = [
+            str(rb.get("ha_build_uuid"))
+            for rb in remote_builds
+            if isinstance(rb, dict)
+            and rb.get("ha_build_uuid")
+            and (
+                str(rb.get("ha_build_uuid")) not in local_by_uuid
+                or int(rb.get("ha_revision") or 0) > local_by_uuid[str(rb.get("ha_build_uuid"))]
+            )
+        ]
+        if not needed_uuids:
+            return
+
+        ok, pull_res, _ = self._send_rpc_to_node(db_session, node.id, {"action": "HA_BUILD_PULL"})
+        if not ok or not isinstance(pull_res, dict) or pull_res.get("status") != "OK":
+            return
+
+        try:
+            from core.ha_parity import apply_inbound_ha_build_sync
+        except ImportError:
+            from backend.core.ha_parity import apply_inbound_ha_build_sync
+
+        for item in pull_res.get("builds") or []:
+            if isinstance(item, dict) and str(item.get("ha_build_uuid") or "") in needed_uuids:
+                apply_inbound_ha_build_sync(db_session, item, peer_label=node.name or node.token_id)
+
+    def push_ha_builds_to_peers(self, db_session, build_id: Optional[int] = None) -> Dict[str, Any]:
+        """Push one or all HA Forge build recipes over encrypted P2P RPC to consenting HA peers."""
+        try:
+            from core.ha_parity import serialize_ha_build_payload
+        except ImportError:
+            from backend.core.ha_parity import serialize_ha_build_payload
+
+        q = db_session.query(SoftwareBuild).filter(
+            SoftwareBuild.ha_enabled == True,
+            SoftwareBuild.source_type != "installed",
+        )
+        if build_id is not None:
+            q = q.filter(SoftwareBuild.id == build_id)
+        builds = q.order_by(SoftwareBuild.id).all()
+
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        summary: Dict[str, Any] = {
+            "pushed": 0,
+            "unchanged": 0,
+            "conflicts": 0,
+            "failed": 0,
+            "details": [],
+        }
+        if not builds or not ha_peers:
+            return summary
+
+        for bld in builds:
+            payload = serialize_ha_build_payload(db_session, bld)
+            for peer in ha_peers:
+                ok, res, err = self._send_rpc_to_node(db_session, peer.id, payload)
+                if not ok or not isinstance(res, dict):
+                    summary["failed"] += 1
+                    summary["details"].append(
+                        {"build": bld.name, "peer": peer.name, "status": "failed", "error": err}
+                    )
+                    continue
+                st = res.get("status")
+                if st in ("INSTALLED", "DRIFT"):
+                    summary["pushed"] += 1
+                elif st == "UNCHANGED":
+                    summary["unchanged"] += 1
+                elif st == "SYNC_CONFLICT":
+                    summary["conflicts"] += 1
+                else:
+                    summary["failed"] += 1
+                summary["details"].append(
+                    {"build": bld.name, "peer": peer.name, "status": st, "detail": res.get("detail")}
+                )
+        return summary
+
+    def get_cluster_parity(self, db_session, refresh_live: bool = True) -> Dict[str, Any]:
+        """Collect cluster parity snapshots across consenting HA peers and compute cluster parity report."""
+        try:
+            from core.ha_parity import compute_cluster_parity
+        except ImportError:
+            from backend.core.ha_parity import compute_cluster_parity
+
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        peer_entries: List[Dict[str, Any]] = []
+        for peer in ha_peers:
+            if refresh_live:
+                ok, res, err = self._send_rpc_to_node(db_session, peer.id, {"action": "HA_PARITY_SNAPSHOT"})
+                if ok and isinstance(res, dict) and res.get("status") == "OK":
+                    entry = {
+                        "peer_id": peer.id,
+                        "peer_name": peer.name,
+                        "status": "online",
+                        "snapshot": res,
+                        "updated_at": datetime.datetime.utcnow().isoformat() + "Z",
+                    }
+                    self._peer_parity_cache[peer.id] = entry
+                    peer_entries.append(entry)
+                    continue
+            cached = self._peer_parity_cache.get(peer.id)
+            if cached:
+                peer_entries.append({**cached, "status": peer.status or cached.get("status", "offline")})
+            else:
+                peer_entries.append(
+                    {
+                        "peer_id": peer.id,
+                        "peer_name": peer.name,
+                        "status": peer.status or "offline",
+                        "snapshot": None,
+                    }
+                )
+        return compute_cluster_parity(db_session, peer_entries)
 
     def acquire_remote_lease(self, db_session, node_id: int, service_id: int, resource_path: Optional[str] = None) -> Tuple[bool, Optional[str]]:
         payload = {

@@ -16,6 +16,8 @@ from database.models import (
     PeerRemoteNode,
     SchemaInfo,
     Service,
+    SoftwareBuild,
+    Storage,
     SystemSettings,
 )
 from database.version import __schema_version__
@@ -41,14 +43,16 @@ class TestHaSchemaMigration(unittest.TestCase):
         self.test_engine.dispose()
         self.tmp_dir.cleanup()
 
-    def test_schema_version_2_11_0_and_idempotent_migration_from_2_10_0(self):
-        self.assertEqual(__schema_version__, "2.11.0")
+    def test_schema_version_2_12_0_and_idempotent_migration_from_2_10_0(self):
+        self.assertEqual(__schema_version__, "2.12.0")
 
-        # Build an exact 2.10.0 schema by cloning all ORM tables except ha_triggers & HA-1 columns
+        # Build an exact 2.10.0 schema by cloning all ORM tables except ha_triggers & HA-1/HA-2A columns
         from sqlalchemy import MetaData, Table, Column as SAColumn
         ha_service_cols = {"ha_enabled", "ha_uuid", "ha_trigger_key", "ha_policy", "ha_critical_for_health", "ha_desired_running"}
         ha_settings_cols = {"ha_node_id", "ha_weight", "ha_ssl_trigger_key"}
         ha_peer_cols = {"allow_ha_replication", "ha_ssl_sync_enabled", "ha_group", "ha_weight"}
+        ha_build_cols = {"ha_enabled", "ha_build_uuid", "ha_revision", "ha_sync_state", "ha_sync_error"}
+        ha_storage_cols = {"is_ha_shared", "ha_storage_key", "ha_storage_fs_type", "ha_storage_verified_at", "ha_storage_verify_status", "ha_storage_verify_detail"}
 
         legacy_meta = MetaData()
         for tbl_name, tbl in Base.metadata.tables.items():
@@ -61,6 +65,10 @@ class TestHaSchemaMigration(unittest.TestCase):
                 skip_cols = ha_settings_cols
             elif tbl_name in ("peer_inbound_keys", "peer_remote_nodes"):
                 skip_cols = ha_peer_cols
+            elif tbl_name == "software_builds":
+                skip_cols = ha_build_cols
+            elif tbl_name == "storages":
+                skip_cols = ha_storage_cols
             cols = [
                 SAColumn(c.name, c.type, primary_key=c.primary_key, nullable=c.nullable)
                 for c in tbl.columns
@@ -75,6 +83,8 @@ class TestHaSchemaMigration(unittest.TestCase):
             conn.execute(text("INSERT INTO services (id, name, service_type, config, status) VALUES (1, 'LegacySvc', 'ffmpeg_stream', '{}', 'stopped')"))
             conn.execute(text("INSERT INTO peer_inbound_keys (id, alias, token_id, secret_key, status) VALUES (1, 'K1', 't1', 's1', 'active')"))
             conn.execute(text("INSERT INTO peer_remote_nodes (id, name, base_url, token_id, secret_key, status) VALUES (1, 'R1', 'http://10.0.0.2:8000', 't1', 's1', 'offline')"))
+            conn.execute(text("INSERT INTO software_builds (id, name, software_type, source_type, version_tag, is_managed, status) VALUES (1, 'Build1', 'ffmpeg', 'compiled', 'n7.1.3', 1, 'ready')"))
+            conn.execute(text("INSERT INTO storages (id, name, path, type, is_default) VALUES (1, 'Media1', '/tmp/legacy_media', 'media', 1)"))
 
         # Run init_db twice to verify idempotency
         db_module.init_db()
@@ -83,7 +93,20 @@ class TestHaSchemaMigration(unittest.TestCase):
         with self.TestSession() as db:
             latest_ver = db.query(SchemaInfo).order_by(SchemaInfo.id.desc()).first()
             self.assertIsNotNone(latest_ver)
-            self.assertEqual(latest_ver.version, "2.11.0")
+            self.assertEqual(latest_ver.version, "2.12.0")
+
+            bld = db.query(SoftwareBuild).filter(SoftwareBuild.id == 1).first()
+            self.assertIsNotNone(bld)
+            self.assertFalse(bool(bld.ha_enabled))
+            self.assertIsNone(bld.ha_build_uuid)
+            self.assertEqual(bld.ha_revision, 0)
+            self.assertEqual(bld.ha_sync_state, "synced")
+
+            st_row = db.query(Storage).filter(Storage.id == 1).first()
+            self.assertIsNotNone(st_row)
+            self.assertFalse(bool(st_row.is_ha_shared))
+            self.assertIsNone(st_row.ha_storage_key)
+            self.assertEqual(st_row.ha_storage_verify_status, "unverified")
 
             settings = db.query(SystemSettings).first()
             self.assertIsNotNone(settings)
@@ -404,6 +427,11 @@ class TestHaLifecycleGates(unittest.IsolatedAsyncioTestCase):
         with self.TestSession() as db:
             db.add(HATrigger(key="vip-1", name="VIP1", trigger_type="external_signal", last_state="standby"))
             db.add(PeerInboundKey(id=1, alias="PeerA", token_id=tok_id, secret_key=sec_key, status="active"))
+            db.add(SoftwareBuild(
+                id=91, name="HA FFmpeg", software_type="ffmpeg", source_type="compiled",
+                version_tag="n7.1.3", status="ready", is_managed=True,
+                ha_enabled=True, ha_build_uuid="ha-bld-91", ha_revision=1, ha_sync_state="synced",
+            ))
             db.add(Service(
                 id=201, name="VIP1 Master", service_type="icecast_server",
                 config={}, status="stopped",
@@ -446,6 +474,7 @@ class TestHaLifecycleGates(unittest.IsolatedAsyncioTestCase):
                 json={
                     "name": "GoodPush",
                     "service_type": "ffmpeg_stream",
+                    "ffmpeg_build_id": 91,
                     "allow_peer_lease": True,
                     "ha_enabled": True,
                     "ha_trigger_key": "vip-1",

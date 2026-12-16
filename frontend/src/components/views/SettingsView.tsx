@@ -19,7 +19,14 @@ import { SearchableSelect } from '../common/SearchableSelect';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { canAccessDomain, getDomainLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { useOptionalTelemetry } from '../../context/TelemetryContext';
-import { mergeHaTriggers, type HaStatusResponse, type HaTriggerStatus } from '../../utils/haHelpers';
+import {
+  formatApiErrorDetail,
+  mergeHaTriggers,
+  slugifyHaStorageKey,
+  type HaStatusResponse,
+  type HaStorageVerifyResult,
+  type HaTriggerStatus,
+} from '../../utils/haHelpers';
 import {
   DECKLINK_PRESETS_50HZ,
   DECKLINK_PRESETS_60HZ,
@@ -195,15 +202,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isAdding, setIsAdding] = useState(false);
   const [isAddingValidating, setIsAddingValidating] = useState(false);
   const [newRoutePath, setNewRoutePath] = useState('');
+  const [newIsHaShared, setNewIsHaShared] = useState(false);
+  const [newHaStorageKey, setNewHaStorageKey] = useState('');
 
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editName, setEditName] = useState('');
   const [editPath, setEditPath] = useState('');
   const [editRoutePath, setEditRoutePath] = useState('');
+  const [editIsHaShared, setEditIsHaShared] = useState(false);
+  const [editHaStorageKey, setEditHaStorageKey] = useState('');
   const [editValidationError, setEditValidationError] = useState('');
   const [editValidationSuccess, setEditValidationSuccess] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isEditValidating, setIsEditValidating] = useState(false);
+  const [verifyingStorageId, setVerifyingStorageId] = useState<number | null>(null);
+  const [verifyReports, setVerifyReports] = useState<Record<number, HaStorageVerifyResult>>({});
 
   // SSL & Network States
   const [bindAddress, setBindAddress] = useState(settings?.bind_address || '0.0.0.0');
@@ -622,6 +635,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (currentStorage?.type === 'hls') {
         payload.route_path = editRoutePath.trim() || null;
       }
+      if (currentStorage?.type === 'media') {
+        payload.is_ha_shared = editIsHaShared;
+        payload.ha_storage_key = editIsHaShared
+          ? (editHaStorageKey.trim() || slugifyHaStorageKey(editName))
+          : null;
+      }
       const res = await fetch(`${API}/settings/storages/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -632,13 +651,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setEditingId(null);
         fetchStorages();
       } else {
-        setEditValidationError(`⚠️ ${data.detail || 'Failed to update storage'}`);
+        setEditValidationError(`⚠️ ${formatApiErrorDetail(data.detail, 'Failed to update storage')}`);
       }
     } catch (err) {
       console.error(err);
       setEditValidationError('⚠️ Error updating storage');
     } finally {
       setIsSavingEdit(false);
+    }
+  };
+
+  const handleVerifySharedStorage = async (id: number) => {
+    setVerifyingStorageId(id);
+    try {
+      const res = await fetch(`${API}/api/ha/storages/${id}/verify-shared`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(formatApiErrorDetail(data.detail, 'Shared canary verification failed'));
+        return;
+      }
+      setVerifyReports(prev => ({ ...prev, [id]: data }));
+      fetchStorages();
+    } catch (err) {
+      console.error('Failed to verify shared storage:', err);
+    } finally {
+      setVerifyingStorageId(null);
     }
   };
 
@@ -655,6 +694,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (newType === 'hls' && newRoutePath.trim()) {
         payload.route_path = newRoutePath.trim();
       }
+      if (newType === 'media') {
+        payload.is_ha_shared = newIsHaShared;
+        if (newIsHaShared) {
+          payload.ha_storage_key = newHaStorageKey.trim() || slugifyHaStorageKey(newName);
+        }
+      }
       const res = await fetch(`${API}/settings/storages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -665,9 +710,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setNewName('');
         setNewPath('');
         setNewRoutePath('');
+        setNewIsHaShared(false);
+        setNewHaStorageKey('');
         fetchStorages();
       } else {
-        setAddValidationError(`⚠️ ${data.detail || 'Failed to add storage'}`);
+        setAddValidationError(`⚠️ ${formatApiErrorDetail(data.detail, 'Failed to add storage')}`);
       }
     } catch (err) {
       console.error(err);
@@ -2238,6 +2285,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 )}
 
+                {newType === 'media' && (
+                  <div className="p-3 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                    <label className="inline-flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newIsHaShared}
+                        onChange={e => {
+                          const checked = e.target.checked;
+                          setNewIsHaShared(checked);
+                          if (checked && !newHaStorageKey.trim() && newName.trim()) {
+                            setNewHaStorageKey(slugifyHaStorageKey(newName));
+                          }
+                        }}
+                        className="w-4 h-4 rounded accent-brand-orange cursor-pointer"
+                      />
+                      <span className="font-bold">
+                        {t('ha.storages.sharedToggle', 'HA Shared Storage (NFS / CIFS cluster mount)')}
+                      </span>
+                    </label>
+                    {newIsHaShared && (
+                      <div className="space-y-1">
+                        <label className="text-[10px] uppercase font-bold text-text-secondary tracking-wider block">
+                          {t('ha.storages.keyLabel', 'Logical HA Storage Key')}
+                        </label>
+                        <input
+                          type="text"
+                          value={newHaStorageKey}
+                          onChange={e => setNewHaStorageKey(e.target.value)}
+                          placeholder="e.g. shared_nas_media"
+                          className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] focus:border-brand-orange outline-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {addValidationError && (
                   <p className="text-[10px] text-red-500 font-bold mt-1">{addValidationError}</p>
                 )}
@@ -2315,7 +2398,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block">{t('settings.storage.name', 'Storage Name')}</label>
                                           <input
                                             type="text"
-                                            className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime transition-all text-[var(--text-primary)]"
+                                            disabled={Boolean(s.is_default)}
+                                            className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime transition-all text-[var(--text-primary)] disabled:opacity-50 disabled:cursor-not-allowed"
                                             value={editName}
                                             onChange={e => setEditName(e.target.value)}
                                           />
@@ -2324,7 +2408,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block">{t('settings.storage.path', 'Absolute Directory Path')}</label>
                                           <input
                                             type="text"
-                                            className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime transition-all font-mono text-[var(--text-primary)]"
+                                            disabled={Boolean(s.is_default)}
+                                            className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime transition-all font-mono text-[var(--text-primary)] disabled:opacity-50 disabled:cursor-not-allowed"
                                             value={editPath}
                                             onChange={e => setEditPath(e.target.value)}
                                           />
@@ -2342,6 +2427,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           </div>
                                         )}
                                       </div>
+
+                                      {s.type === 'media' && (
+                                        <div className="p-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                                          <label className="inline-flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={editIsHaShared}
+                                              onChange={e => {
+                                                const checked = e.target.checked;
+                                                setEditIsHaShared(checked);
+                                                if (checked && !editHaStorageKey.trim()) {
+                                                  setEditHaStorageKey(slugifyHaStorageKey(editName || s.name));
+                                                }
+                                              }}
+                                              className="w-4 h-4 rounded accent-brand-orange cursor-pointer"
+                                            />
+                                            <span className="font-bold">
+                                              {t('ha.storages.sharedToggle', 'HA Shared Storage (NFS / CIFS cluster mount)')}
+                                            </span>
+                                          </label>
+                                          {editIsHaShared && (
+                                            <div className="space-y-1">
+                                              <label className="text-[9px] uppercase font-bold text-text-secondary tracking-wider block">
+                                                {t('ha.storages.keyLabel', 'Logical HA Storage Key')}
+                                              </label>
+                                              <input
+                                                type="text"
+                                                value={editHaStorageKey}
+                                                onChange={e => setEditHaStorageKey(e.target.value)}
+                                                placeholder="e.g. shared_nas_media"
+                                                className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] focus:border-brand-orange outline-none"
+                                              />
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
 
                                       {editValidationError && (
                                         <p className="text-[10px] text-red-500 font-bold mt-1">{editValidationError}</p>
@@ -2411,6 +2532,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                                 ✓ {t('settings.storage.writable', 'WRITABLE')}
                                               </span>
                                             )}
+                                            {s.type === 'media' && s.is_ha_shared && (
+                                              <>
+                                                <span className="text-[9px] font-mono font-bold uppercase bg-brand-orange/15 text-brand-orange border border-brand-orange/35 px-2 py-0.5 rounded">
+                                                  {t('ha.storages.badgeKey', 'HA SHARED')}: {s.ha_storage_key || '—'}
+                                                </span>
+                                                <span
+                                                  className={`text-[9px] font-mono font-bold uppercase px-2 py-0.5 rounded border ${
+                                                    s.is_shared_fs
+                                                      ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                                      : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                                                  }`}
+                                                  title={t('ha.storages.fsMountTooltip', 'Filesystem detected via /proc/mounts')}
+                                                >
+                                                  FS: {s.ha_storage_fs_type || 'unknown'}
+                                                </span>
+                                                {(() => {
+                                                  const vst = String(s.ha_storage_verify_status || 'unverified').toLowerCase();
+                                                  const vCls =
+                                                    vst === 'verified'
+                                                      ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                                      : vst === 'partial_offline'
+                                                        ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                                                        : vst === 'failed'
+                                                          ? 'bg-red-500/15 text-red-400 border-red-500/30'
+                                                          : 'bg-[var(--input-bg)] text-[var(--text-secondary)] border-[var(--glass-border)]';
+                                                  return (
+                                                    <span className={`text-[9px] font-mono font-bold uppercase px-2 py-0.5 rounded border ${vCls}`}>
+                                                      {t(`ha.storages.verifyStatus.${vst}`, vst.toUpperCase())}
+                                                    </span>
+                                                  );
+                                                })()}
+                                              </>
+                                            )}
                                           </div>
                                           <div className="text-xs font-mono text-text-secondary truncate block" title={s.path}>
                                             {s.path}
@@ -2418,22 +2572,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                         </div>
 
                                         {canManageSettings && (
-                                          <div className="flex gap-2 shrink-0">
+                                          <div className="flex gap-2 shrink-0 items-center">
+                                            {s.type === 'media' && s.is_ha_shared && (
+                                              <button
+                                                type="button"
+                                                disabled={verifyingStorageId === s.id}
+                                                onClick={() => handleVerifySharedStorage(s.id)}
+                                                className="px-2.5 py-1 rounded bg-brand-orange/15 border border-brand-orange/35 hover:bg-brand-orange/25 text-brand-orange font-bold text-[10px] uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
+                                                title={t('ha.storages.verifySharedTooltip', 'Run multi-peer Shared Canary Probe')}
+                                              >
+                                                {verifyingStorageId === s.id
+                                                  ? t('ha.storages.verifyingBtn', 'Probing...')
+                                                  : t('ha.storages.verifySharedBtn', 'Verify Shared')}
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
-                                              disabled={s.is_default}
+                                              disabled={Boolean(s.is_default && s.type !== 'media')}
                                               onClick={() => {
                                                 setEditingId(s.id);
                                                 setEditName(s.name);
                                                 setEditPath(s.path);
                                                 setEditRoutePath(s.route_path || '');
+                                                setEditIsHaShared(Boolean(s.is_ha_shared));
+                                                setEditHaStorageKey(s.ha_storage_key || '');
                                                 setEditValidationError('');
                                                 setEditValidationSuccess('');
                                               }}
                                               className={`p-1.5 rounded bg-[var(--input-bg)] border border-[var(--glass-border)] hover:border-brand-lime/40 transition-all text-[var(--text-primary)] cursor-pointer ${
-                                                s.is_default ? 'opacity-30 cursor-not-allowed' : ''
+                                                s.is_default && s.type !== 'media' ? 'opacity-30 cursor-not-allowed' : ''
                                               }`}
-                                              title={s.is_default ? t('settings.storage.cannotEditDefault', 'Cannot edit default storage') : t('settings.storage.editStorage', 'Edit Storage')}
+                                              title={
+                                                s.is_default && s.type !== 'media'
+                                                  ? t('settings.storage.cannotEditDefault', 'Cannot edit default storage')
+                                                  : t('settings.storage.editStorage', 'Edit Storage')
+                                              }
                                             >
                                               <PencilIcon size={12} />
                                             </button>
@@ -2467,6 +2640,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           />
                                         </div>
                                       </div>
+
+                                      {(() => {
+                                        const report = verifyReports[s.id] || s.ha_storage_verify_detail;
+                                        const peersList = Array.isArray(report?.peers) ? report.peers : [];
+                                        if (!s.is_ha_shared || peersList.length === 0) return null;
+                                        return (
+                                          <div className="flex flex-wrap gap-1.5 pt-1">
+                                            {peersList.map((pr: any) => {
+                                              const pCls =
+                                                pr.status === 'verified'
+                                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                                  : pr.status === 'offline'
+                                                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                                                    : 'bg-red-500/10 text-red-400 border-red-500/30';
+                                              return (
+                                                <span
+                                                  key={pr.peer_id || pr.peer_name}
+                                                  title={pr.detail || ''}
+                                                  className={`text-[10px] font-mono px-2 py-0.5 rounded border ${pCls}`}
+                                                >
+                                                  {pr.peer_name}: {pr.status}{pr.fs_type ? ` (${pr.fs_type})` : ''}
+                                                </span>
+                                              );
+                                            })}
+                                          </div>
+                                        );
+                                      })()}
                                     </div>
                                   )}
                                 </div>

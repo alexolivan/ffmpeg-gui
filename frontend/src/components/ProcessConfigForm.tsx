@@ -1589,7 +1589,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                 { value: '', label: 'Default FFmpeg build' },
                 ...availableBuilds.map(b => ({
                   value: String(b.id),
-                  label: `${b.name} — FFmpeg ${b.ffmpeg_version}${b.is_default ? ' ★' : ''}`,
+                  label: `${b.name} — FFmpeg ${b.ffmpeg_version}${b.is_default ? ' ★' : ''}${b.ha_enabled ? ' [HA]' : ''}`,
                 })),
               ]}
             />
@@ -2369,6 +2369,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   haCriticalForHealth={Boolean(config.ha_critical_for_health)}
                   autoStart={config.auto_start}
                   outputConfig={config.output}
+                  selectedBuild={selectedBuild || null}
                   onChange={handleLifecycleOrSchedulingChange}
                 />
               )}

@@ -123,6 +123,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
     handleValidate,
     handleSetDefault,
     handleDeleteBuild,
+    handleToggleBuildHa,
+    handleSyncHaBuilds,
     handleImportRecipeChange,
     handleExportRecipe,
     fetchDeps,
@@ -310,6 +312,8 @@ export const AuthenticatedDashboard: React.FC<AuthenticatedDashboardProps> = ({
             handleValidate={handleValidate}
             handleSetDefault={handleSetDefault}
             handleDeleteBuild={handleDeleteBuild}
+            handleToggleBuildHa={handleToggleBuildHa}
+            handleSyncHaBuilds={handleSyncHaBuilds}
             handleImportRecipeChange={handleImportRecipeChange}
             handleExportRecipe={handleExportRecipe}
             importRecipeRef={importRecipeRef}

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatApiErrorDetail,
   getHaBadgeMeta,
+  getHaBuildSyncBadgeMeta,
   isHaStandbyBlockedError,
   shouldBlockAlwaysOnForOutput,
   shouldShowStandbyArmAction,
+  slugifyHaStorageKey,
   validateHaHysteresis,
 } from '../haHelpers';
 
@@ -78,5 +81,22 @@ describe('haHelpers', () => {
 
     expect(isHaStandbyBlockedError({ code: 'HA_STANDBY_BLOCKED' })).toBe(true);
     expect(isHaStandbyBlockedError({ code: 'OTHER' })).toBe(false);
+  });
+
+  it('computes HA-2A Forge build sync badges, API error formatting, and storage key slugs', () => {
+    expect(getHaBuildSyncBadgeMeta(false, 'synced')).toBeNull();
+    expect(getHaBuildSyncBadgeMeta(true, 'synced')?.defaultLabel).toBe('HA: SYNCED');
+    expect(getHaBuildSyncBadgeMeta(true, 'build_drift')?.defaultLabel).toBe('HA: DRIFT');
+    expect(getHaBuildSyncBadgeMeta(true, 'not_ready')?.defaultLabel).toBe('HA: NOT READY');
+    expect(getHaBuildSyncBadgeMeta(true, 'sync_conflict')?.defaultLabel).toBe('HA: CONFLICT');
+
+    expect(formatApiErrorDetail({ code: 'HA_BUILD_IN_USE', message: 'Used by active service' }, 'Fallback')).toBe(
+      '[HA_BUILD_IN_USE] Used by active service'
+    );
+    expect(formatApiErrorDetail('Plain error', 'Fallback')).toBe('Plain error');
+    expect(formatApiErrorDetail(null, 'Fallback')).toBe('Fallback');
+
+    expect(slugifyHaStorageKey('Shared NAS Media #1')).toBe('shared_nas_media_1');
+    expect(slugifyHaStorageKey('___nas-pool___')).toBe('nas-pool');
   });
 });

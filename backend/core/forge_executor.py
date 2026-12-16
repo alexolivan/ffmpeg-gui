@@ -363,6 +363,9 @@ async def execute_forge_build_pipeline(
                     recipe_revision=get_recipe_revision(resolved_stype),
                 )
                 flag_modified(db_build, "compiled_snapshot")
+                if getattr(db_build, "ha_enabled", False):
+                    db_build.ha_sync_state = "synced"
+                    db_build.ha_sync_error = None
 
                 keep_paths = [
                     db_build.install_path,

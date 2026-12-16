@@ -1,1 +1,1 @@
-__schema_version__ = "2.11.0"
+__schema_version__ = "2.12.0"

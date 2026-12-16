@@ -11,11 +11,13 @@ import {
   CheckIcon,
   BroomIcon,
   ClipboardIcon,
-  UndoIcon
+  UndoIcon,
+  ShieldIcon,
 } from './Icons'
 import { EngineLogo } from './common/EngineLogo'
 import { hasMinLevel, type CapabilityLevel } from '../utils/permissions'
 import { formatDateTime24h } from '../utils/dateTimeFormat'
+import { getHaBuildSyncBadgeMeta } from '../utils/haHelpers'
 import {
   formatRecipeChangeLabel,
   getCompileButtonState,
@@ -59,6 +61,11 @@ export interface BuildProfile {
   rollback_info?: RollbackInfo | null
   last_compile_error?: string | null
   scheduled_build?: ScheduledBuildInfo | null
+  ha_enabled?: boolean
+  ha_build_uuid?: string | null
+  ha_revision?: number
+  ha_sync_state?: string | null
+  ha_sync_error?: string | null
 }
 
 interface BuildProfileCardProps {
@@ -72,6 +79,7 @@ interface BuildProfileCardProps {
   onRollback?: (build: BuildProfile) => void
   onDelete: (id: number) => void
   onSetDefault: (id: number) => void
+  onToggleHa?: (id: number, enabled: boolean) => void
   onEdit: (build: BuildProfile) => void
   onClone?: (build: BuildProfile) => void
   onViewLogs: (id: number) => void
@@ -117,7 +125,7 @@ function matchesVersion(sdkVersion: string | null | undefined, reqVersion: strin
 }
 
 export default function BuildProfileCard({
-  build, installedSdks: installedSdksProp, isAnyBuilding = false, onCompile, onStop, onValidate, onCleanSources, onRollback, onDelete, onSetDefault, onEdit, onClone, onViewLogs, onExport, forgeLevel = 'admin', API = '',
+  build, installedSdks: installedSdksProp, isAnyBuilding = false, onCompile, onStop, onValidate, onCleanSources, onRollback, onDelete, onSetDefault, onToggleHa, onEdit, onClone, onViewLogs, onExport, forgeLevel = 'admin', API = '',
 }: BuildProfileCardProps) {
   const { t } = useTranslation()
   const canOperate = hasMinLevel(forgeLevel, 'operate')
@@ -160,6 +168,8 @@ export default function BuildProfileCard({
   }
 
   const style = STATUS_STYLES[build.status] || STATUS_STYLES.pending
+  const haBadgeMeta = getHaBuildSyncBadgeMeta(build.ha_enabled, build.ha_sync_state)
+  const isUnmanagedBuild = (build.source_type || 'compiled') === 'installed'
 
   return (
     <div className={`glass-card p-5 border transition-all duration-300 ${
@@ -173,6 +183,15 @@ export default function BuildProfileCard({
             <span className="text-brand-lime text-base" title={t('forge.defaultBuildTitle', 'Default Build')}>★</span>
           )}
           <h4 className="text-base font-bold text-[var(--text-primary)] truncate">{build.name}</h4>
+          {haBadgeMeta && (
+            <span
+              className={`text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-full border shrink-0 ${haBadgeMeta.toneClass}`}
+              title={build.ha_sync_error || build.ha_build_uuid || ''}
+            >
+              {t(haBadgeMeta.labelKey, haBadgeMeta.defaultLabel)}
+              {build.ha_revision ? ` v${build.ha_revision}` : ''}
+            </span>
+          )}
         </div>
 
         {/* Status Indicator */}
@@ -348,6 +367,31 @@ export default function BuildProfileCard({
               className="w-9 h-9 rounded-xl bg-brand-lime/10 text-brand-lime hover:bg-brand-lime/20 border border-brand-lime/30 flex items-center justify-center transition-all hover:scale-105"
             >
               <StarIcon size={16} />
+            </button>
+          )}
+
+          {/* 2b. Toggle HA Profile Button */}
+          {canAdmin && onToggleHa && (
+            <button
+              type="button"
+              disabled={isUnmanagedBuild || build.status === 'building'}
+              onClick={() => onToggleHa(build.id, !build.ha_enabled)}
+              title={
+                isUnmanagedBuild
+                  ? t('ha.builds.unmanagedTooltip', 'Unmanaged system binaries cannot participate in HA profiles')
+                  : build.ha_enabled
+                    ? t('ha.builds.unmarkHaTooltip', 'Remove HA cluster profile flag')
+                    : t('ha.builds.markHaTooltip', 'Mark as HA cluster profile & replicate recipe')
+              }
+              className={`w-9 h-9 rounded-xl flex items-center justify-center border transition-all ${
+                isUnmanagedBuild || build.status === 'building'
+                  ? 'opacity-30 cursor-not-allowed bg-[var(--input-bg)] text-[var(--text-secondary)] border-[var(--glass-border)]'
+                  : build.ha_enabled
+                    ? 'bg-brand-orange/20 text-brand-orange border-brand-orange/40 hover:bg-brand-orange/30 hover:scale-105 cursor-pointer'
+                    : 'bg-[var(--input-bg)] text-[var(--text-secondary)] border-[var(--glass-border)] hover:border-brand-orange/40 hover:text-brand-orange hover:scale-105 cursor-pointer'
+              }`}
+            >
+              <ShieldIcon size={15} />
             </button>
           )}
 

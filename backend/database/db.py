@@ -256,6 +256,17 @@ def init_db():
                 conn.execute(text("ALTER TABLE software_builds ADD COLUMN previous_revision JSON DEFAULT NULL"))
             if "last_compile_error" not in build_columns:
                 conn.execute(text("ALTER TABLE software_builds ADD COLUMN last_compile_error TEXT DEFAULT NULL"))
+            if "ha_enabled" not in build_columns:
+                conn.execute(text("ALTER TABLE software_builds ADD COLUMN ha_enabled BOOLEAN DEFAULT 0"))
+            if "ha_build_uuid" not in build_columns:
+                conn.execute(text("ALTER TABLE software_builds ADD COLUMN ha_build_uuid TEXT DEFAULT NULL"))
+            if "ha_revision" not in build_columns:
+                conn.execute(text("ALTER TABLE software_builds ADD COLUMN ha_revision INTEGER DEFAULT 0"))
+            if "ha_sync_state" not in build_columns:
+                conn.execute(text("ALTER TABLE software_builds ADD COLUMN ha_sync_state TEXT DEFAULT 'synced'"))
+            if "ha_sync_error" not in build_columns:
+                conn.execute(text("ALTER TABLE software_builds ADD COLUMN ha_sync_error TEXT DEFAULT NULL"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_software_builds_ha_uuid ON software_builds(ha_build_uuid) WHERE ha_build_uuid IS NOT NULL"))
                 
             # Migración para la tabla system_settings
             result = conn.execute(text("PRAGMA table_info(system_settings)"))
@@ -339,6 +350,19 @@ def init_db():
             storage_columns = [row[1] for row in res_storage.fetchall()]
             if "route_path" not in storage_columns:
                 conn.execute(text("ALTER TABLE storages ADD COLUMN route_path TEXT"))
+            if "is_ha_shared" not in storage_columns:
+                conn.execute(text("ALTER TABLE storages ADD COLUMN is_ha_shared BOOLEAN DEFAULT 0"))
+            if "ha_storage_key" not in storage_columns:
+                conn.execute(text("ALTER TABLE storages ADD COLUMN ha_storage_key TEXT DEFAULT NULL"))
+            if "ha_storage_fs_type" not in storage_columns:
+                conn.execute(text("ALTER TABLE storages ADD COLUMN ha_storage_fs_type TEXT DEFAULT NULL"))
+            if "ha_storage_verified_at" not in storage_columns:
+                conn.execute(text("ALTER TABLE storages ADD COLUMN ha_storage_verified_at DATETIME DEFAULT NULL"))
+            if "ha_storage_verify_status" not in storage_columns:
+                conn.execute(text("ALTER TABLE storages ADD COLUMN ha_storage_verify_status TEXT DEFAULT 'unverified'"))
+            if "ha_storage_verify_detail" not in storage_columns:
+                conn.execute(text("ALTER TABLE storages ADD COLUMN ha_storage_verify_detail TEXT DEFAULT NULL"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_storages_ha_storage_key ON storages(ha_storage_key) WHERE ha_storage_key IS NOT NULL"))
 
             # Services table migrations (peer federation)
             res_services = conn.execute(text("PRAGMA table_info(services)"))

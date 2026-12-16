@@ -12,6 +12,14 @@ interface ServiceHaSectionProps {
   haCriticalForHealth: boolean;
   autoStart: boolean;
   outputConfig?: any;
+  selectedBuild?: {
+    id?: number;
+    name?: string;
+    ha_enabled?: boolean;
+    status?: string;
+    source_type?: string;
+  } | null;
+  exemptFromBuildCheck?: boolean;
   onChange: (updates: {
     ha_enabled?: boolean;
     ha_trigger_key?: string;
@@ -28,6 +36,8 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
   haCriticalForHealth,
   autoStart,
   outputConfig,
+  selectedBuild,
+  exemptFromBuildCheck = false,
   onChange,
 }) => {
   const { t } = useTranslation();
@@ -89,6 +99,15 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
     });
   };
 
+  const showBuildGuidance =
+    Boolean(haEnabled) &&
+    !exemptFromBuildCheck &&
+    selectedBuild !== undefined &&
+    (!selectedBuild ||
+      !selectedBuild.ha_enabled ||
+      selectedBuild.source_type === 'installed' ||
+      (selectedBuild.status && selectedBuild.status !== 'ready'));
+
   return (
     <div className="glass-card p-3 !rounded-xl border border-[var(--glass-border)] space-y-2.5">
       <div className="flex items-center justify-between gap-2">
@@ -96,7 +115,7 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
           <ShieldIcon size={15} className="text-brand-orange" />
           <div>
             <h4 className="text-xs font-bold uppercase tracking-wider text-brand-orange">
-              {t('ha.form.sectionTitle', 'High Availability (HA-1)')}
+              {t('ha.form.sectionTitle', 'High Availability (HA)')}
             </h4>
             <p className="text-[10px] text-[var(--text-secondary)]">
               {t(
@@ -223,6 +242,16 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
               )}
             </div>
           </div>
+
+          {showBuildGuidance && (
+            <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-400">
+              ⚠️{' '}
+              {t(
+                'ha.form.requireHaBuildWarning',
+                'HA services require an explicit ready Forge build marked as [HA] (and HA shared media storage for file, overlay, or HLS paths).'
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

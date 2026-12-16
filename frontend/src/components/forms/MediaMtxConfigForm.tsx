@@ -609,7 +609,7 @@ export const MediaMtxConfigForm: React.FC<MediaMtxConfigFormProps> = ({
                 buttonClassName="px-3 py-1.5 font-mono"
                 options={availableBuilds.map((b) => ({
                   value: String(b.id),
-                  label: `${b.name} (v${b.version_tag})${b.is_default ? ' ★ Default' : ''}`,
+                  label: `${b.name} (v${b.version_tag})${b.is_default ? ' ★ Default' : ''}${b.ha_enabled ? ' [HA]' : ''}`,
                 }))}
               />
             ) : (
@@ -1676,6 +1676,7 @@ export const MediaMtxConfigForm: React.FC<MediaMtxConfigFormProps> = ({
         haPolicy={haPolicy}
         haCriticalForHealth={haCriticalForHealth}
         autoStart={autoStart}
+        selectedBuild={availableBuilds.find((b) => b.id === buildId) || null}
         onChange={(u) => {
           if (u.ha_enabled !== undefined) {
             setHaEnabled(u.ha_enabled);
