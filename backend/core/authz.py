@@ -563,10 +563,10 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
         req_lvl = "monitor" if method == "GET" else "manage"
         return None if ctx.has_domain("settings", req_lvl) else f"Settings '{req_lvl}' permission required"
 
-    # 3b. High Availability (HA-1)
+    # 3b. High Availability (HA-1 / HA-2A / HA-2B)
     if path.startswith("/api/ha/health/"):
         return None
-    if path in ("/api/ha/status", "/api/ha/triggers", "/api/ha/kernel-advisor", "/api/ha/parity") and method == "GET":
+    if path in ("/api/ha/status", "/api/ha/triggers", "/api/ha/kernel-advisor", "/api/ha/parity", "/api/ha/services/status") and method == "GET":
         if (
             ctx.has_domain("settings", "monitor")
             or ctx.has_domain("dashboard", "monitor")
@@ -574,6 +574,22 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
         ):
             return None
         return "Dashboard, Settings, or Process 'monitor' permission required"
+    m_ha_svc_lock = re.match(r"^/api/ha/services/(\d+)/lock$", path)
+    if m_ha_svc_lock and method == "GET":
+        sid = int(m_ha_svc_lock.group(1))
+        if ctx.has_domain("settings", "monitor") or has_min_level(ctx.service_level(db, sid), "monitor"):
+            return None
+        return "Service or Settings 'monitor' permission required"
+    m_ha_svc_op = re.match(r"^/api/ha/services/(\d+)/(lock/(?:acquire|renew|release)|preflight|rolling-restart|resolve-conflict)$", path)
+    if m_ha_svc_op and method == "POST":
+        sid = int(m_ha_svc_op.group(1))
+        if ctx.has_domain("settings", "admin") or has_min_level(ctx.service_level(db, sid), "manage"):
+            return None
+        return "Service 'manage' or Settings 'admin' permission required"
+    if path == "/api/ha/services/sync-now" and method == "POST":
+        if ctx.has_domain("settings", "admin") or ctx.has_any_process_level(db, "manage"):
+            return None
+        return "Process 'manage' or Settings 'admin' permission required"
     if path.startswith("/api/ha/triggers/") and path.endswith("/keepalived-template") and method == "GET":
         return None if ctx.has_domain("settings", "monitor") else "Settings 'monitor' permission required"
     if path.startswith("/api/ha/"):

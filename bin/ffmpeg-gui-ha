@@ -359,6 +359,95 @@ def _cmd_parity(args: argparse.Namespace) -> int:
     return 0 if report.get("parity_ok") else 1
 
 
+def _cmd_services(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
+    qs = "?refresh=true" if getattr(args, "refresh", False) else ""
+    code, report = http_request_json(
+        base_url,
+        f"/api/ha/services/status{qs}",
+        method="GET",
+        token=token,
+        timeout=max(args.timeout, 10.0),
+    )
+    if code != 200 or not isinstance(report, dict):
+        if args.json:
+            print(json.dumps({"http_status": code, "error": report}, indent=2))
+        else:
+            print(f"ERROR (HTTP {code}): {report}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    services = report.get("services") or []
+    print(f"HA Services ({len(services)}):")
+    for svc in services:
+        lock = svc.get("active_lock")
+        lock_s = f"lock={lock.get('holder_actor')}@{lock.get('holder_node_name')}" if lock else "lock=-"
+        print(
+            f"  - [{svc.get('service_id')}] {svc.get('name')} ({svc.get('service_type')}) "
+            f"rev=v{svc.get('ha_revision')} sync={svc.get('ha_sync_state')} "
+            f"status={svc.get('status')} pending_restarts={svc.get('pending_restarts_count', 0)} {lock_s}"
+        )
+    return 0
+
+
+def _cmd_sync_services(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
+    qs = f"?service_id={args.service_id}" if getattr(args, "service_id", None) else ""
+    code, report = http_request_json(
+        base_url,
+        f"/api/ha/services/sync-now{qs}",
+        method="POST",
+        token=token,
+        timeout=max(args.timeout, 15.0),
+    )
+    if code != 200 or not isinstance(report, dict):
+        if args.json:
+            print(json.dumps({"http_status": code, "error": report}, indent=2))
+        else:
+            print(f"ERROR (HTTP {code}): {report}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"Pushed {report.get('pushed_count', 0)} HA service(s) across cluster peers.")
+    return 0
+
+
+def _cmd_rolling_restart(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
+    code, report = http_request_json(
+        base_url,
+        f"/api/ha/services/{args.service_id}/rolling-restart",
+        method="POST",
+        token=token,
+        timeout=max(args.timeout, 30.0),
+    )
+    if code != 200 or not isinstance(report, dict):
+        if args.json:
+            print(json.dumps({"http_status": code, "error": report}, indent=2))
+        else:
+            print(f"ERROR (HTTP {code}): {report}", file=sys.stderr)
+        return 2
+
+    st = report.get("status")
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"Rolling Restart status={st}")
+        for step in report.get("steps") or []:
+            print(
+                f"  - [{step.get('role')}] {step.get('node')}: {step.get('status')} "
+                f"{step.get('detail') or ''}".rstrip()
+            )
+    return 0 if st == "COMPLETED" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ffmpeg-gui-ha",
@@ -390,6 +479,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("parity", help="Show HA cluster parity status (SMTP, broadcast standard, Forge builds, shared storages)")
 
+    p_svcs = sub.add_parser("services", help="List replicated HA services, sync states, locks, and pending restarts")
+    p_svcs.add_argument("--refresh", action="store_true", help="Poll live peer snapshots before reporting")
+
+    p_sync_svcs = sub.add_parser("sync-services", help="Push HA service definitions immediately to all HA peers")
+    p_sync_svcs.add_argument("--service-id", type=int, help="Optional single service ID to push")
+
+    p_rr = sub.add_parser("rolling-restart", help="Execute zero-blindness HA Rolling Restart (standbys first, active last)")
+    p_rr.add_argument("service_id", type=int, help="Local HA service ID")
+
     return parser
 
 
@@ -408,6 +506,12 @@ def main(argv: Optional[list] = None) -> int:
         return _cmd_verify_storage(args)
     if args.command == "parity":
         return _cmd_parity(args)
+    if args.command == "services":
+        return _cmd_services(args)
+    if args.command == "sync-services":
+        return _cmd_sync_services(args)
+    if args.command == "rolling-restart":
+        return _cmd_rolling_restart(args)
     parser.print_help()
     return 2
 

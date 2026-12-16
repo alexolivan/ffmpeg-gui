@@ -76,6 +76,12 @@ _PROVIDER_ID_KEYS = (
 )
 _ALSA_NUMERIC_RE = re.compile(r"^(?:plughw|hw):[0-9]+(?:,[0-9]+)?$", re.IGNORECASE)
 _HW_CODEC_HINTS = ("nvenc", "qsv", "vaapi", "cuvid")
+_MEDIA_REF_KEYS = (
+    "media_asset_id",
+    "media_folder_id",
+    "storage_id",
+    "path",
+)
 _MEDIA_TRANSIENT_KEYS = (
     "ha_storage_key",
     "ha_relative_path",

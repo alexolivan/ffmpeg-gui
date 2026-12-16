@@ -968,6 +968,11 @@ def _read_local_smtp_enabled() -> bool:
 
 def build_local_parity_snapshot(db: Session) -> Dict[str, Any]:
     """Assemble non-sensitive local node HA parity metadata (never leaks SMTP passwords)."""
+    try:
+        from database.models import HADeletedTombstone, Service
+    except ImportError:
+        from backend.database.models import HADeletedTombstone, Service
+
     settings = db.query(SystemSettings).first()
     smtp_enabled = _read_local_smtp_enabled()
     broadcast_std = getattr(settings, "broadcast_standard", "50hz") or "50hz"
@@ -999,6 +1004,41 @@ def build_local_parity_snapshot(db: Session) -> Dict[str, Any]:
             }
         )
 
+    ha_services = []
+    for svc in db.query(Service).filter(Service.ha_enabled == True).order_by(Service.id).all():
+        try:
+            pcm = svc.pending_change_mode
+        except Exception:
+            pcm = "none"
+        ha_services.append(
+            {
+                "ha_uuid": svc.ha_uuid,
+                "service_id": svc.id,
+                "name": svc.name,
+                "service_type": svc.service_type or "ffmpeg_stream",
+                "ha_revision": int(svc.ha_revision or 0),
+                "ha_config_hash": svc.ha_config_hash,
+                "ha_sync_state": svc.ha_sync_state or "synced",
+                "ha_sync_error": svc.ha_sync_error,
+                "ha_policy": getattr(svc, "ha_policy", None) or "master_only",
+                "ha_trigger_key": svc.ha_trigger_key,
+                "ha_desired_running": bool(getattr(svc, "ha_desired_running", True)),
+                "status": svc.status,
+                "pending_restart": bool(svc.status == "running" and pcm != "none"),
+                "pending_change_mode": pcm,
+            }
+        )
+
+    ha_tombstones = []
+    for tomb in db.query(HADeletedTombstone).order_by(HADeletedTombstone.ha_uuid).all():
+        ha_tombstones.append(
+            {
+                "ha_uuid": tomb.ha_uuid,
+                "deleted_revision": int(tomb.deleted_revision or 1),
+                "deleted_by_node": tomb.deleted_by_node,
+            }
+        )
+
     return {
         "ha_node_id": getattr(settings, "ha_node_id", None) if settings else None,
         "ha_weight": int(getattr(settings, "ha_weight", 100) or 100) if settings else 100,
@@ -1006,6 +1046,8 @@ def build_local_parity_snapshot(db: Session) -> Dict[str, Any]:
         "broadcast_standard": broadcast_std,
         "ha_builds": ha_builds,
         "ha_storages": ha_storages,
+        "ha_services": ha_services,
+        "ha_tombstones": ha_tombstones,
     }
 
 
@@ -1016,6 +1058,37 @@ def compute_cluster_parity(db: Session, peer_entries: List[Dict[str, Any]]) -> D
 
     local_builds_by_uuid = {b["ha_build_uuid"]: b for b in local["ha_builds"] if b.get("ha_build_uuid")}
     local_storages_by_key = {s["ha_storage_key"]: s for s in local["ha_storages"] if s.get("ha_storage_key")}
+    local_services_by_uuid = {s["ha_uuid"]: s for s in local.get("ha_services", []) if s.get("ha_uuid")}
+
+    for ls_item in local.get("ha_services", []):
+        sync_st = ls_item.get("ha_sync_state") or "synced"
+        if sync_st == "sync_conflict":
+            warnings.append(
+                {
+                    "code": "HA_SERVICE_SYNC_CONFLICT",
+                    "severity": "error",
+                    "target": ls_item.get("ha_uuid"),
+                    "message": f"Local HA service '{ls_item.get('name')}' has a split-brain sync conflict.",
+                }
+            )
+        elif sync_st in ("sync_error", "pending_pull"):
+            warnings.append(
+                {
+                    "code": "HA_SERVICE_REVISION_DRIFT",
+                    "severity": "warning",
+                    "target": ls_item.get("ha_uuid"),
+                    "message": f"Local HA service '{ls_item.get('name')}' sync state is '{sync_st}'.",
+                }
+            )
+        if ls_item.get("pending_restart"):
+            warnings.append(
+                {
+                    "code": "HA_SERVICE_PENDING_RESTART",
+                    "severity": "warning",
+                    "target": ls_item.get("ha_uuid"),
+                    "message": f"Local running HA service '{ls_item.get('name')}' has pending changes awaiting restart/reload.",
+                }
+            )
 
     for st_item in local["ha_storages"]:
         if st_item.get("verify_status") != "verified":
@@ -1119,6 +1192,56 @@ def compute_cluster_parity(db: Session, peer_entries: List[Dict[str, Any]]) -> D
                         "message": f"Shared storage key '{skey}' is missing on peer '{peer_name}'.",
                     }
                 )
+
+        peer_services = {sv.get("ha_uuid"): sv for sv in (snap.get("ha_services") or []) if sv.get("ha_uuid")}
+        for suuid, ls_item in local_services_by_uuid.items():
+            ps = peer_services.get(suuid)
+            if not ps:
+                warnings.append(
+                    {
+                        "code": "HA_SERVICE_MISSING_ON_PEER",
+                        "severity": "warning",
+                        "peer": peer_name,
+                        "target": suuid,
+                        "message": f"HA service '{ls_item.get('name')}' is missing on peer '{peer_name}'.",
+                    }
+                )
+            else:
+                if ps.get("ha_sync_state") == "sync_conflict":
+                    warnings.append(
+                        {
+                            "code": "HA_SERVICE_SYNC_CONFLICT",
+                            "severity": "error",
+                            "peer": peer_name,
+                            "target": suuid,
+                            "message": f"Peer '{peer_name}' reports split-brain sync conflict on HA service '{ls_item.get('name')}'.",
+                        }
+                    )
+                if int(ps.get("ha_revision") or 0) != int(ls_item.get("ha_revision") or 0) or (
+                    ps.get("ha_config_hash") and ls_item.get("ha_config_hash") and ps.get("ha_config_hash") != ls_item.get("ha_config_hash")
+                ):
+                    warnings.append(
+                        {
+                            "code": "HA_SERVICE_REVISION_DRIFT",
+                            "severity": "warning",
+                            "peer": peer_name,
+                            "target": suuid,
+                            "message": (
+                                f"HA service '{ls_item.get('name')}' revision/hash differs on '{peer_name}' "
+                                f"(local=v{ls_item.get('ha_revision')}, peer=v{ps.get('ha_revision')})."
+                            ),
+                        }
+                    )
+                if ps.get("pending_restart"):
+                    warnings.append(
+                        {
+                            "code": "HA_SERVICE_PENDING_RESTART",
+                            "severity": "warning",
+                            "peer": peer_name,
+                            "target": suuid,
+                            "message": f"HA service '{ls_item.get('name')}' on peer '{peer_name}' has pending changes awaiting restart.",
+                        }
+                    )
 
     return {
         "local": local,

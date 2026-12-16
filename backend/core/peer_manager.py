@@ -354,8 +354,14 @@ class PeerManager:
         cat_ver, cat_hash = self.get_catalog_version_and_hash(db_session)
         ha_replicated_consented = bool(getattr(inbound_key, "allow_ha_replication", False))
         ha_ssl_consented = bool(ha_replicated_consented and getattr(inbound_key, "ha_ssl_sync_enabled", False))
+        if process_manager is not None:
+            self._process_manager_ref = process_manager
 
         res_payload: Dict[str, Any] = {}
+        pending_pm_op: Optional[Dict[str, Any]] = None
+        defer_pm_effects = bool(kwargs.pop("defer_pm_effects", False))
+        req_client_ip = kwargs.get("client_ip")
+        ha_mgr = kwargs.get("ha_manager")
 
         if action == "DISCOVER_SERVICES":
             known_ver = req.get("known_version", 0)
@@ -624,8 +630,190 @@ class PeerManager:
             else:
                 res_payload = {"status": "OK", **build_local_parity_snapshot(db_session)}
 
+        elif action in (
+            "HA_LOCK_ACQUIRE",
+            "HA_LOCK_RENEW",
+            "HA_LOCK_RELEASE",
+            "HA_PREFLIGHT_CHECK",
+            "HA_SYNC_PUSH",
+            "HA_SYNC_PULL",
+            "HA_SERVICE_DELETE",
+            "HA_RUNTIME_STATE_SYNC",
+            "HA_SERVICE_RESTART",
+        ):
+            if not ha_replicated_consented:
+                return 403, {"detail": "HA replication consent not enabled for this inbound key"}
+            try:
+                from core.ha_replication import (
+                    apply_inbound_ha_service_delete,
+                    apply_inbound_ha_service_sync,
+                    apply_inbound_runtime_state_sync,
+                    handle_inbound_ha_lock_acquire,
+                    handle_inbound_ha_lock_release,
+                    handle_inbound_ha_lock_renew,
+                    handle_inbound_preflight,
+                    serialize_ha_service_payload,
+                )
+                from database.models import HADeletedTombstone
+            except ImportError:
+                from backend.core.ha_replication import (
+                    apply_inbound_ha_service_delete,
+                    apply_inbound_ha_service_sync,
+                    apply_inbound_runtime_state_sync,
+                    handle_inbound_ha_lock_acquire,
+                    handle_inbound_ha_lock_release,
+                    handle_inbound_ha_lock_renew,
+                    handle_inbound_preflight,
+                    serialize_ha_service_payload,
+                )
+                from backend.database.models import HADeletedTombstone
+
+            peer_label = inbound_key.alias or token_id
+            if action == "HA_LOCK_ACQUIRE":
+                res_payload = {"status": "OK", **handle_inbound_ha_lock_acquire(db_session, req)}
+            elif action == "HA_LOCK_RENEW":
+                res_payload = {"status": "OK", **handle_inbound_ha_lock_renew(db_session, req)}
+            elif action == "HA_LOCK_RELEASE":
+                res_payload = {"status": "OK", **handle_inbound_ha_lock_release(db_session, req)}
+            elif action == "HA_PREFLIGHT_CHECK":
+                res_payload = handle_inbound_preflight(db_session, req.get("service") or req)
+            elif action == "HA_SYNC_PUSH":
+                res = apply_inbound_ha_service_sync(
+                    db_session,
+                    req.get("service") or req,
+                    source_peer_name=peer_label,
+                    source_ip=req_client_ip,
+                )
+                res_payload = {"status": res.get("status", "OK"), **res}
+            elif action == "HA_SYNC_PULL":
+                target_uuid = str(req.get("ha_uuid") or "").strip()
+                if target_uuid:
+                    tomb = (
+                        db_session.query(HADeletedTombstone)
+                        .filter(HADeletedTombstone.ha_uuid == target_uuid)
+                        .first()
+                    )
+                    svc = db_session.query(Service).filter(Service.ha_uuid == target_uuid).first()
+                    if tomb and (not svc or int(tomb.deleted_revision or 0) >= int(svc.ha_revision or 0)):
+                        res_payload = {
+                            "status": "TOMBSTONED",
+                            "ha_uuid": target_uuid,
+                            "deleted_revision": int(tomb.deleted_revision or 1),
+                            "deleted_by_node": tomb.deleted_by_node,
+                        }
+                    elif not svc:
+                        res_payload = {"status": "NOT_FOUND", "ha_uuid": target_uuid}
+                    else:
+                        res_payload = {
+                            "status": "OK",
+                            "service": serialize_ha_service_payload(db_session, svc, strict=False),
+                        }
+                else:
+                    all_ha = db_session.query(Service).filter(Service.ha_enabled == True).order_by(Service.id).all()
+                    all_tombs = db_session.query(HADeletedTombstone).order_by(HADeletedTombstone.ha_uuid).all()
+                    res_payload = {
+                        "status": "OK",
+                        "services": [serialize_ha_service_payload(db_session, s, strict=False) for s in all_ha],
+                        "tombstones": [
+                            {
+                                "ha_uuid": t.ha_uuid,
+                                "deleted_revision": int(t.deleted_revision or 1),
+                                "deleted_by_node": t.deleted_by_node,
+                            }
+                            for t in all_tombs
+                        ],
+                    }
+            elif action == "HA_SERVICE_DELETE":
+                target_uuid = str(req.get("ha_uuid") or "").strip()
+                del_rev = int(req.get("deleted_revision") or 1)
+                del_by = req.get("deleted_by_node")
+                svc = db_session.query(Service).filter(Service.ha_uuid == target_uuid).first() if target_uuid else None
+                if svc and svc.status == "running" and process_manager is not None:
+                    pending_pm_op = {
+                        "op": "delete_after_stop",
+                        "service_id": svc.id,
+                        "ha_uuid": target_uuid,
+                        "deleted_revision": del_rev,
+                        "deleted_by_node": del_by,
+                        "peer_label": peer_label,
+                        "source_ip": req_client_ip,
+                    }
+                    res_payload = {"status": "PENDING_STOP", "ha_uuid": target_uuid}
+                else:
+                    res = apply_inbound_ha_service_delete(
+                        db_session,
+                        target_uuid,
+                        del_rev,
+                        del_by,
+                        source_peer_name=peer_label,
+                        source_ip=req_client_ip,
+                    )
+                    res_payload = {"status": res.get("status", "OK"), **res}
+            elif action == "HA_RUNTIME_STATE_SYNC":
+                res = apply_inbound_runtime_state_sync(
+                    db_session,
+                    req,
+                    source_peer_name=peer_label,
+                    source_ip=req_client_ip,
+                )
+                res_payload = {"status": res.get("status", "OK"), **res}
+                if process_manager is not None and res.get("service_id") and (
+                    res.get("fallback_target") or res.get("ha_desired_running_changed")
+                ):
+                    pending_pm_op = {
+                        "op": "runtime_sync_apply",
+                        "service_id": res["service_id"],
+                        "fallback_target": res.get("fallback_target"),
+                        "ha_desired_running_changed": bool(res.get("ha_desired_running_changed")),
+                    }
+            elif action == "HA_SERVICE_RESTART":
+                target_uuid = str(req.get("ha_uuid") or "").strip()
+                svc = db_session.query(Service).filter(Service.ha_uuid == target_uuid).first() if target_uuid else None
+                if not svc:
+                    res_payload = {"status": "NOT_FOUND", "ok": False, "ha_uuid": target_uuid}
+                elif svc.status != "running":
+                    res_payload = {
+                        "status": "SKIPPED_STANDBY",
+                        "ok": True,
+                        "service_id": svc.id,
+                        "ha_uuid": target_uuid,
+                        "service_status": svc.status,
+                    }
+                elif process_manager is None:
+                    res_payload = {"status": "ERROR", "ok": False, "detail": "ProcessManager unavailable"}
+                else:
+                    pending_pm_op = {
+                        "op": "rolling_restart_node",
+                        "service_id": svc.id,
+                        "ha_uuid": target_uuid,
+                    }
+                    res_payload = {"status": "PENDING_RESTART", "ok": True, "service_id": svc.id}
+
         else:
             res_payload = {"status": "ERROR", "detail": f"Unknown action: {action}"}
+
+        if pending_pm_op and not defer_pm_effects:
+            try:
+                asyncio.get_running_loop()
+                has_loop = True
+            except RuntimeError:
+                has_loop = False
+            if not has_loop:
+                res_payload = asyncio.run(
+                    self._execute_pm_op(db_session, process_manager, ha_mgr, pending_pm_op, res_payload)
+                )
+            else:
+                # Caller is inside an event loop using sync signature; schedule best-effort background task
+                asyncio.get_running_loop().create_task(
+                    self._execute_pm_op(db_session, process_manager, ha_mgr, pending_pm_op, res_payload)
+                )
+
+        if defer_pm_effects:
+            return 200, {
+                "__deferred_pm_op__": pending_pm_op,
+                "__res_payload__": res_payload,
+                "__secret_key__": inbound_key.secret_key,
+            }
 
         encrypted_res = PeerCrypto.encrypt_payload(res_payload, inbound_key.secret_key)
         return 200, encrypted_res
@@ -898,6 +1086,14 @@ class PeerManager:
                     except Exception:
                         pass
                     logger.warning(f"Peer HA build catch-up error for node {node.id}: {ha_sync_err}")
+                try:
+                    self._reconcile_ha_services_on_peer_sync(db_session, node, dec_res["ha_parity"])
+                except Exception as ha_svc_sync_err:
+                    try:
+                        db_session.rollback()
+                    except Exception:
+                        pass
+                    logger.warning(f"Peer HA service catch-up error for node {node.id}: {ha_svc_sync_err}")
             return True, None
 
         except Exception as e:
@@ -1154,5 +1350,998 @@ class PeerManager:
             lock_copy["peer_node_id"] = node_id
             enriched.append(lock_copy)
         return enriched
+
+    # ------------------------------------------------------------------
+    # HA-2B Async RPC Execution, Catch-up Reconciliation & Orchestration
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _send_encrypted_rpc_direct(
+        base_url: str,
+        token_id: str,
+        secret_key: str,
+        payload: Dict[str, Any],
+        timeout: int = 8,
+    ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+        try:
+            enc_pkg = PeerCrypto.encrypt_payload(payload, secret_key)
+            endpoint = f"{base_url.rstrip('/')}/api/peer-federation/v1/rpc"
+            headers = {
+                "X-Peer-Key-ID": token_id,
+                "Content-Type": "application/json",
+            }
+            try:
+                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=timeout)
+            except requests.exceptions.SSLError:
+                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=timeout, verify=False)
+            if resp.status_code != 200:
+                return False, None, f"HTTP {resp.status_code}: {resp.text[:200]}"
+            dec_res = PeerCrypto.decrypt_payload(resp.json(), secret_key)
+            return True, dec_res, None
+        except Exception as exc:
+            return False, None, str(exc)
+
+    async def _execute_pm_op(
+        self,
+        db_session,
+        process_manager,
+        ha_manager,
+        op: Optional[Dict[str, Any]],
+        res_payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        if not op:
+            return res_payload
+        kind = op.get("op")
+        if kind == "delete_after_stop":
+            svc_id = op["service_id"]
+            if process_manager is not None:
+                try:
+                    res = process_manager.stop_process(svc_id, stop_origin="manual")
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception as stop_err:
+                    logger.warning(f"HA_SERVICE_DELETE stop error on service {svc_id}: {stop_err}")
+            try:
+                from core.ha_replication import apply_inbound_ha_service_delete
+            except ImportError:
+                from backend.core.ha_replication import apply_inbound_ha_service_delete
+            del_res = apply_inbound_ha_service_delete(
+                db_session,
+                op["ha_uuid"],
+                op["deleted_revision"],
+                op.get("deleted_by_node"),
+                source_peer_name=op.get("peer_label") or "peer",
+                source_ip=op.get("source_ip"),
+            )
+            return {"status": del_res.get("status", "OK"), **del_res}
+
+        if kind == "runtime_sync_apply":
+            svc_id = op["service_id"]
+            svc = db_session.query(Service).get(svc_id)
+            if not svc:
+                return res_payload
+            if op.get("fallback_target") and svc.status == "running" and process_manager is not None:
+                if hasattr(process_manager, "switch_service_input"):
+                    try:
+                        await process_manager.switch_service_input(
+                            svc_id,
+                            op["fallback_target"],
+                            reason="ha_runtime_sync",
+                            confirm_while_alarm=True,
+                            db_session=db_session,
+                        )
+                    except Exception as sw_err:
+                        logger.warning(f"HA_RUNTIME_STATE_SYNC switch_service_input failed on {svc_id}: {sw_err}")
+            if op.get("ha_desired_running_changed") and process_manager is not None:
+                desired = bool(getattr(svc, "ha_desired_running", True))
+                try:
+                    if not desired and svc.status in ("running", "restarting", "starting"):
+                        await process_manager.stop_process(svc_id, stop_origin="manual")
+                    elif desired and ha_manager is not None and svc.status not in ("running", "restarting", "starting"):
+                        allowed, _ = ha_manager.can_service_start(svc)
+                        if allowed:
+                            await process_manager.start_process(svc_id, is_restart=False)
+                except Exception as arm_err:
+                    logger.warning(f"HA_RUNTIME_STATE_SYNC arm apply error on {svc_id}: {arm_err}")
+            return res_payload
+
+        if kind == "rolling_restart_node":
+            svc_id = op["service_id"]
+            svc = db_session.query(Service).get(svc_id)
+            if not svc:
+                return {"status": "NOT_FOUND", "ok": False, "service_id": svc_id}
+            if svc.status != "running":
+                return {"status": "SKIPPED_STANDBY", "ok": True, "service_id": svc_id, "service_status": svc.status}
+            try:
+                pcm = svc.pending_change_mode
+            except Exception:
+                pcm = "restart"
+            try:
+                if pcm == "reload" and hasattr(process_manager, "reload_process"):
+                    await process_manager.reload_process(svc_id)
+                    action_taken = "reload"
+                else:
+                    await process_manager.restart_process(svc_id)
+                    action_taken = "restart"
+                await asyncio.sleep(0.5)
+                db_session.expire(svc)
+                svc = db_session.query(Service).get(svc_id)
+                alive = bool(svc and svc.status == "running")
+                if not alive:
+                    return {
+                        "status": "FAILED",
+                        "ok": False,
+                        "service_id": svc_id,
+                        "action_taken": action_taken,
+                        "service_status": svc.status if svc else "missing",
+                        "detail": f"Service entered '{svc.status if svc else 'missing'}' instead of 'running' after {action_taken}.",
+                    }
+                return {
+                    "status": "OK",
+                    "ok": True,
+                    "service_id": svc_id,
+                    "action_taken": action_taken,
+                    "service_status": svc.status,
+                }
+            except Exception as rr_err:
+                return {"status": "FAILED", "ok": False, "service_id": svc_id, "detail": str(rr_err)}
+
+        return res_payload
+
+    async def handle_inbound_rpc_async(
+        self,
+        token_id=None,
+        encrypted_pkg=None,
+        db_session=None,
+        process_manager=None,
+        ha_manager=None,
+        client_ip: Optional[str] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        """Async variant of handle_inbound_rpc that awaits ProcessManager effects on the active loop."""
+        if process_manager is not None:
+            self._process_manager_ref = process_manager
+        try:
+            self._main_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+
+        status_code, data = self.handle_inbound_rpc(
+            token_id=token_id,
+            encrypted_pkg=encrypted_pkg,
+            db_session=db_session,
+            process_manager=process_manager,
+            ha_manager=ha_manager,
+            client_ip=client_ip,
+            defer_pm_effects=True,
+        )
+        if status_code != 200 or "__deferred_pm_op__" not in data:
+            return status_code, data
+
+        pending_op = data["__deferred_pm_op__"]
+        res_payload = data["__res_payload__"]
+        secret_key = data["__secret_key__"]
+        if pending_op:
+            res_payload = await self._execute_pm_op(db_session, process_manager, ha_manager, pending_op, res_payload)
+
+        encrypted_res = PeerCrypto.encrypt_payload(res_payload, secret_key)
+        return 200, encrypted_res
+
+    def _reconcile_ha_services_on_peer_sync(
+        self,
+        db_session,
+        node: PeerRemoteNode,
+        remote_parity: Dict[str, Any],
+    ) -> None:
+        """Catch-up reconciliation of HA services & tombstones after a peer comes online."""
+        if not getattr(node, "allow_ha_replication", False):
+            return
+        try:
+            from core.ha_replication import (
+                apply_inbound_ha_service_delete,
+                apply_inbound_ha_service_sync,
+                ensure_ha_tombstone,
+                serialize_ha_service_payload,
+            )
+            from database.models import HADeletedTombstone
+        except ImportError:
+            from backend.core.ha_replication import (
+                apply_inbound_ha_service_delete,
+                apply_inbound_ha_service_sync,
+                ensure_ha_tombstone,
+                serialize_ha_service_payload,
+            )
+            from backend.database.models import HADeletedTombstone
+
+        remote_tombs = {
+            t.get("ha_uuid"): t
+            for t in (remote_parity.get("ha_tombstones") or [])
+            if t.get("ha_uuid")
+        }
+        remote_services = {
+            s.get("ha_uuid"): s
+            for s in (remote_parity.get("ha_services") or [])
+            if s.get("ha_uuid")
+        }
+
+        local_services = {
+            s.ha_uuid: s
+            for s in db_session.query(Service).filter(Service.ha_enabled == True).all()
+            if s.ha_uuid
+        }
+        local_tombs = {
+            t.ha_uuid: t
+            for t in db_session.query(HADeletedTombstone).all()
+            if t.ha_uuid
+        }
+
+        # 1. Apply remote tombstones locally
+        for t_uuid, rt in remote_tombs.items():
+            rt_rev = int(rt.get("deleted_revision") or 1)
+            local_svc = local_services.get(t_uuid)
+            local_tomb = local_tombs.get(t_uuid)
+            if local_svc and rt_rev >= int(local_svc.ha_revision or 0):
+                pm = getattr(self, "_process_manager_ref", None)
+                loop = getattr(self, "_main_loop", None)
+                if local_svc.status == "running" and pm is not None and loop is not None and loop.is_running():
+                    try:
+                        fut = asyncio.run_coroutine_threadsafe(pm.stop_process(local_svc.id, stop_origin="manual"), loop)
+                        fut.result(timeout=8)
+                    except Exception as stop_err:
+                        logger.warning(f"Catch-up tombstone stop failed on service {local_svc.id}: {stop_err}")
+                apply_inbound_ha_service_delete(
+                    db_session,
+                    t_uuid,
+                    rt_rev,
+                    rt.get("deleted_by_node"),
+                    source_peer_name=node.name,
+                )
+                local_services.pop(t_uuid, None)
+                local_tombs[t_uuid] = ensure_ha_tombstone(db_session, t_uuid, rt_rev, rt.get("deleted_by_node"))
+            elif not local_tomb or int(local_tomb.deleted_revision or 0) < rt_rev:
+                local_tombs[t_uuid] = ensure_ha_tombstone(db_session, t_uuid, rt_rev, rt.get("deleted_by_node"))
+                db_session.commit()
+
+        # 2. Propagate local tombstones to peer if peer still hosts the deleted service
+        for t_uuid, lt in local_tombs.items():
+            if t_uuid in remote_services:
+                rsvc = remote_services[t_uuid]
+                if int(lt.deleted_revision or 0) >= int(rsvc.get("ha_revision") or 0):
+                    self._send_rpc_to_node(
+                        db_session,
+                        node.id,
+                        {
+                            "action": "HA_SERVICE_DELETE",
+                            "ha_uuid": t_uuid,
+                            "deleted_revision": int(lt.deleted_revision or 1),
+                            "deleted_by_node": lt.deleted_by_node,
+                        },
+                    )
+                    remote_services.pop(t_uuid, None)
+
+        # 3. Pull missing/newer services from peer
+        for suuid, rmeta in remote_services.items():
+            r_rev = int(rmeta.get("ha_revision") or 1)
+            local_tomb = local_tombs.get(suuid)
+            if local_tomb and int(local_tomb.deleted_revision or 0) >= r_rev:
+                continue
+            local_svc = local_services.get(suuid)
+            local_rev = int(local_svc.ha_revision or 0) if local_svc else 0
+            should_pull = (local_svc is None) or (r_rev > local_rev) or (
+                r_rev == local_rev
+                and rmeta.get("ha_config_hash")
+                and local_svc.ha_config_hash
+                and rmeta.get("ha_config_hash") != local_svc.ha_config_hash
+            )
+            if should_pull:
+                ok, pull_res, _ = self._send_rpc_to_node(
+                    db_session,
+                    node.id,
+                    {"action": "HA_SYNC_PULL", "ha_uuid": suuid},
+                )
+                if ok and isinstance(pull_res, dict) and pull_res.get("status") == "OK" and isinstance(pull_res.get("service"), dict):
+                    apply_inbound_ha_service_sync(
+                        db_session,
+                        pull_res["service"],
+                        source_peer_name=node.name,
+                    )
+
+        # 4. Push missing/newer local HA services to peer
+        for suuid, lsvc in list(local_services.items()):
+            l_rev = int(lsvc.ha_revision or 1)
+            rt = remote_tombs.get(suuid)
+            if rt and int(rt.get("deleted_revision") or 0) >= l_rev:
+                continue
+            rmeta = remote_services.get(suuid)
+            if rmeta is None or l_rev > int(rmeta.get("ha_revision") or 0):
+                try:
+                    payload = serialize_ha_service_payload(db_session, lsvc, strict=False)
+                except Exception as ser_err:
+                    logger.warning(f"Skipping HA push catch-up for service {lsvc.id}: {ser_err}")
+                    continue
+                self._send_rpc_to_node(
+                    db_session,
+                    node.id,
+                    {"action": "HA_SYNC_PUSH", "service": payload},
+                )
+
+    def acquire_ha_edit_lock(
+        self,
+        db_session,
+        service_id: int,
+        actor: str = "operator",
+        allow_degraded: bool = True,
+    ) -> Dict[str, Any]:
+        """Acquire a cluster-wide distributed edit lock before editing an HA service."""
+        try:
+            from core.ha_replication import (
+                evaluate_lock_consensus,
+                get_local_ha_node_info,
+                handle_inbound_ha_lock_acquire,
+                handle_inbound_ha_lock_release,
+            )
+        except ImportError:
+            from backend.core.ha_replication import (
+                evaluate_lock_consensus,
+                get_local_ha_node_info,
+                handle_inbound_ha_lock_acquire,
+                handle_inbound_ha_lock_release,
+            )
+
+        svc = db_session.query(Service).get(service_id)
+        if not svc or not getattr(svc, "ha_enabled", False) or not svc.ha_uuid:
+            return {"status": "NOT_HA", "granted": True, "zero_peer_bypass": True}
+
+        local_node_id, local_node_name = get_local_ha_node_info(db_session)
+        lock_token = str(uuid.uuid4())
+        lock_req = {
+            "ha_uuid": svc.ha_uuid,
+            "holder_node_id": local_node_id,
+            "holder_node_name": local_node_name,
+            "holder_actor": actor or "operator",
+            "lock_token": lock_token,
+            "base_revision": int(svc.ha_revision or 0),
+            "degraded_mode": False,
+        }
+
+        local_res = handle_inbound_ha_lock_acquire(db_session, lock_req)
+        if not local_res.get("granted"):
+            return {
+                "status": "REJECTED",
+                "granted": False,
+                "code": local_res.get("code", "HA_EDIT_LOCKED"),
+                "lock": local_res.get("lock"),
+                "message": local_res.get("message"),
+            }
+
+        lock_token = local_res["lock"]["lock_token"]
+        lock_req["lock_token"] = lock_token
+
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        peer_results: List[Dict[str, Any]] = []
+        granted_peer_ids: List[int] = []
+        for peer in ha_peers:
+            ok, rpc_res, rpc_err = self._send_rpc_to_node(
+                db_session,
+                peer.id,
+                {"action": "HA_LOCK_ACQUIRE", **lock_req},
+            )
+            if not ok or not isinstance(rpc_res, dict):
+                peer_results.append({"peer_id": peer.id, "peer_name": peer.name, "granted": False, "error": rpc_err})
+            elif rpc_res.get("granted"):
+                peer_results.append({"peer_id": peer.id, "peer_name": peer.name, "granted": True})
+                granted_peer_ids.append(peer.id)
+            else:
+                peer_results.append(
+                    {
+                        "peer_id": peer.id,
+                        "peer_name": peer.name,
+                        "granted": False,
+                        "code": rpc_res.get("code", "HA_EDIT_LOCKED"),
+                        "lock": rpc_res.get("lock"),
+                        "message": rpc_res.get("message"),
+                    }
+                )
+
+        consensus = evaluate_lock_consensus(ha_peers, peer_results, allow_degraded=allow_degraded)
+        if not consensus["allowed"]:
+            # Rollback acquired peer locks + local lock
+            for pid in granted_peer_ids:
+                self._send_rpc_to_node(
+                    db_session,
+                    pid,
+                    {"action": "HA_LOCK_RELEASE", "ha_uuid": svc.ha_uuid, "lock_token": lock_token},
+                )
+            handle_inbound_ha_lock_release(db_session, {"ha_uuid": svc.ha_uuid, "lock_token": lock_token, "force": True})
+            conflict = consensus.get("conflict") or {}
+            return {
+                "status": "REJECTED",
+                "granted": False,
+                "code": conflict.get("code", "HA_EDIT_LOCKED"),
+                "lock": conflict.get("lock"),
+                "message": conflict.get("message") or "Failed to acquire HA edit lock quorum.",
+                "consensus": consensus,
+            }
+
+        if consensus.get("degraded_mode"):
+            from database.models import HAEditLock
+            local_lock = db_session.query(HAEditLock).filter(HAEditLock.ha_uuid == svc.ha_uuid).first()
+            if local_lock:
+                local_lock.degraded_mode = True
+                db_session.commit()
+                local_res["lock"]["degraded_mode"] = True
+
+        return {
+            "status": "GRANTED",
+            "granted": True,
+            "lock": local_res["lock"],
+            **consensus,
+        }
+
+    def renew_ha_edit_lock(
+        self,
+        db_session,
+        service_id: int,
+        lock_token: str,
+    ) -> Dict[str, Any]:
+        try:
+            from core.ha_replication import handle_inbound_ha_lock_renew
+        except ImportError:
+            from backend.core.ha_replication import handle_inbound_ha_lock_renew
+
+        svc = db_session.query(Service).get(service_id)
+        if not svc or not getattr(svc, "ha_enabled", False) or not svc.ha_uuid:
+            return {"status": "NOT_HA", "granted": True}
+
+        local_res = handle_inbound_ha_lock_renew(
+            db_session,
+            {"ha_uuid": svc.ha_uuid, "lock_token": lock_token},
+        )
+        if not local_res.get("granted"):
+            return {"status": "REJECTED", **local_res}
+
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        for peer in ha_peers:
+            self._send_rpc_to_node(
+                db_session,
+                peer.id,
+                {"action": "HA_LOCK_RENEW", "ha_uuid": svc.ha_uuid, "lock_token": lock_token},
+            )
+        return {"status": "RENEWED", **local_res}
+
+    def release_ha_edit_lock(
+        self,
+        db_session,
+        service_id: Optional[int] = None,
+        lock_token: Optional[str] = None,
+        force: bool = False,
+        ha_uuid: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        try:
+            from core.ha_replication import handle_inbound_ha_lock_release
+        except ImportError:
+            from backend.core.ha_replication import handle_inbound_ha_lock_release
+
+        eff_uuid = ha_uuid
+        if not eff_uuid and service_id is not None:
+            svc = db_session.query(Service).get(service_id)
+            eff_uuid = svc.ha_uuid if svc else None
+        if not eff_uuid:
+            return {"released": True, "already_absent": True}
+
+        local_res = handle_inbound_ha_lock_release(
+            db_session,
+            {"ha_uuid": eff_uuid, "lock_token": lock_token or "", "force": force},
+        )
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        for peer in ha_peers:
+            self._send_rpc_to_node(
+                db_session,
+                peer.id,
+                {
+                    "action": "HA_LOCK_RELEASE",
+                    "ha_uuid": eff_uuid,
+                    "lock_token": lock_token or "",
+                    "force": force,
+                },
+            )
+        return local_res
+
+    def run_ha_service_preflight(self, db_session, service_id: int) -> Dict[str, Any]:
+        """Run distributed preflight verification across all HA replication peers for a service."""
+        try:
+            from core.ha_replication import serialize_ha_service_payload
+        except ImportError:
+            from backend.core.ha_replication import serialize_ha_service_payload
+
+        svc = db_session.query(Service).get(service_id)
+        if not svc:
+            return {"ok": False, "blockers": [{"code": "NOT_FOUND", "message": "Service not found"}], "warnings": [], "peers": []}
+
+        payload = serialize_ha_service_payload(db_session, svc, strict=False)
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        peer_reports: List[Dict[str, Any]] = []
+        all_blockers: List[Dict[str, Any]] = []
+        all_warnings: List[Dict[str, Any]] = []
+        for peer in ha_peers:
+            ok, rpc_res, rpc_err = self._send_rpc_to_node(
+                db_session,
+                peer.id,
+                {"action": "HA_PREFLIGHT_CHECK", "service": payload},
+            )
+            if not ok or not isinstance(rpc_res, dict):
+                peer_reports.append({"peer_id": peer.id, "peer_name": peer.name, "status": "offline", "error": rpc_err})
+                continue
+            p_blockers = rpc_res.get("blockers") or []
+            p_warnings = rpc_res.get("warnings") or []
+            for b in p_blockers:
+                all_blockers.append({**b, "peer": peer.name, "peer_id": peer.id})
+            for w in p_warnings:
+                all_warnings.append({**w, "peer": peer.name, "peer_id": peer.id})
+            peer_reports.append(
+                {
+                    "peer_id": peer.id,
+                    "peer_name": peer.name,
+                    "status": rpc_res.get("status", "OK"),
+                    "ok": bool(rpc_res.get("ok", True)),
+                    "blockers": p_blockers,
+                    "warnings": p_warnings,
+                }
+            )
+        return {
+            "ok": len(all_blockers) == 0,
+            "service_id": svc.id,
+            "ha_uuid": svc.ha_uuid,
+            "blockers": all_blockers,
+            "warnings": all_warnings,
+            "peers": peer_reports,
+        }
+
+    def push_ha_service_to_peers(
+        self,
+        db_session,
+        service_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Push one HA service (or all local HA services) to all HA-replication peers."""
+        try:
+            from core.ha_replication import serialize_ha_service_payload
+        except ImportError:
+            from backend.core.ha_replication import serialize_ha_service_payload
+
+        query = db_session.query(Service).filter(Service.ha_enabled == True)
+        if service_id is not None:
+            query = query.filter(Service.id == service_id)
+        services = query.order_by(Service.id).all()
+
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+
+        results: List[Dict[str, Any]] = []
+        for svc in services:
+            if not svc.ha_uuid:
+                continue
+            payload = serialize_ha_service_payload(db_session, svc, strict=False)
+            svc_peer_outcomes: List[Dict[str, Any]] = []
+            for peer in ha_peers:
+                ok, rpc_res, rpc_err = self._send_rpc_to_node(
+                    db_session,
+                    peer.id,
+                    {"action": "HA_SYNC_PUSH", "service": payload},
+                )
+                if not ok or not isinstance(rpc_res, dict):
+                    svc_peer_outcomes.append(
+                        {"peer_id": peer.id, "peer_name": peer.name, "status": "OFFLINE", "error": rpc_err}
+                    )
+                else:
+                    svc_peer_outcomes.append(
+                        {
+                            "peer_id": peer.id,
+                            "peer_name": peer.name,
+                            "status": rpc_res.get("status", "OK"),
+                            "pending_restart": bool(rpc_res.get("pending_restart", False)),
+                            "warnings": rpc_res.get("warnings") or [],
+                            "blockers": rpc_res.get("blockers") or [],
+                            "message": rpc_res.get("message"),
+                        }
+                    )
+            results.append(
+                {
+                    "service_id": svc.id,
+                    "ha_uuid": svc.ha_uuid,
+                    "name": svc.name,
+                    "ha_revision": int(svc.ha_revision or 1),
+                    "peers": svc_peer_outcomes,
+                }
+            )
+        return {"status": "OK", "pushed_count": len(results), "services": results}
+
+    def push_ha_service_delete_to_peers(
+        self,
+        db_session,
+        ha_uuid: str,
+        deleted_revision: int,
+        deleted_by_node: Optional[str],
+    ) -> Dict[str, Any]:
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        peer_outcomes: List[Dict[str, Any]] = []
+        for peer in ha_peers:
+            ok, rpc_res, rpc_err = self._send_rpc_to_node(
+                db_session,
+                peer.id,
+                {
+                    "action": "HA_SERVICE_DELETE",
+                    "ha_uuid": ha_uuid,
+                    "deleted_revision": int(deleted_revision or 1),
+                    "deleted_by_node": deleted_by_node,
+                },
+            )
+            peer_outcomes.append(
+                {
+                    "peer_id": peer.id,
+                    "peer_name": peer.name,
+                    "status": rpc_res.get("status", "OK") if ok and isinstance(rpc_res, dict) else "OFFLINE",
+                    "error": rpc_err,
+                }
+            )
+        return {"status": "OK", "ha_uuid": ha_uuid, "peers": peer_outcomes}
+
+    def push_ha_runtime_state_to_peers(
+        self,
+        db_session,
+        svc: Service,
+        updates: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Best-effort broadcast of non-revision runtime toggles across HA peers."""
+        if not svc or not getattr(svc, "ha_enabled", False) or not svc.ha_uuid:
+            return {"status": "SKIPPED", "peers": []}
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        payload = {"action": "HA_RUNTIME_STATE_SYNC", "ha_uuid": svc.ha_uuid, **updates}
+        outcomes: List[Dict[str, Any]] = []
+        for peer in ha_peers:
+            ok, rpc_res, rpc_err = self._send_rpc_to_node(db_session, peer.id, payload)
+            outcomes.append(
+                {
+                    "peer_id": peer.id,
+                    "peer_name": peer.name,
+                    "status": rpc_res.get("status", "OK") if ok and isinstance(rpc_res, dict) else "OFFLINE",
+                    "error": rpc_err,
+                }
+            )
+        return {"status": "OK", "peers": outcomes}
+
+    def get_ha_service_cluster_status(
+        self,
+        db_session,
+        service_id: Optional[int] = None,
+        refresh_live: bool = False,
+    ) -> Dict[str, Any]:
+        try:
+            from core.ha_replication import get_local_active_lock
+        except ImportError:
+            from backend.core.ha_replication import get_local_active_lock
+
+        parity = self.get_cluster_parity(db_session, refresh_live=refresh_live)
+        local_svcs = (parity.get("local") or {}).get("ha_services") or []
+        if service_id is not None:
+            local_svcs = [s for s in local_svcs if s.get("service_id") == service_id]
+
+        peers = parity.get("peers") or []
+        items: List[Dict[str, Any]] = []
+        for ls in local_svcs:
+            suuid = ls.get("ha_uuid")
+            active_lock = get_local_active_lock(db_session, suuid) if suuid else None
+            peer_states: List[Dict[str, Any]] = []
+            pending_restarts = 1 if ls.get("pending_restart") else 0
+            for p in peers:
+                snap = p.get("snapshot") or {}
+                ps_map = {x.get("ha_uuid"): x for x in (snap.get("ha_services") or []) if x.get("ha_uuid")}
+                ps = ps_map.get(suuid)
+                if ps and ps.get("pending_restart"):
+                    pending_restarts += 1
+                peer_states.append(
+                    {
+                        "peer_id": p.get("peer_id"),
+                        "peer_name": p.get("peer_name"),
+                        "peer_status": p.get("status"),
+                        "service": ps,
+                    }
+                )
+            items.append(
+                {
+                    **ls,
+                    "active_lock": active_lock,
+                    "pending_restarts_count": pending_restarts,
+                    "peers": peer_states,
+                }
+            )
+
+        return {
+            "local_node_id": (parity.get("local") or {}).get("ha_node_id"),
+            "services": items,
+            "warnings": parity.get("warnings") or [],
+        }
+
+    def resolve_ha_service_conflict(
+        self,
+        db_session,
+        service_id: int,
+        winner: str = "local",
+        peer_id: Optional[int] = None,
+        actor: str = "admin",
+    ) -> Dict[str, Any]:
+        try:
+            from core.audit_logger import audit_logger
+            from core.ha_replication import (
+                apply_inbound_ha_service_sync,
+                compute_ha_service_config_hash,
+                get_local_ha_node_info,
+                serialize_ha_service_payload,
+            )
+        except ImportError:
+            from backend.core.audit_logger import audit_logger
+            from backend.core.ha_replication import (
+                apply_inbound_ha_service_sync,
+                compute_ha_service_config_hash,
+                get_local_ha_node_info,
+                serialize_ha_service_payload,
+            )
+
+        svc = db_session.query(Service).get(service_id)
+        if not svc or not getattr(svc, "ha_enabled", False) or not svc.ha_uuid:
+            return {"status": "ERROR", "detail": "Service is not HA-enabled"}
+
+        local_node_id, _ = get_local_ha_node_info(db_session)
+        if winner == "peer":
+            if peer_id is None:
+                return {"status": "ERROR", "detail": "peer_id is required when winner='peer'"}
+            peer = db_session.query(PeerRemoteNode).get(peer_id)
+            if not peer:
+                return {"status": "ERROR", "detail": "Peer not found"}
+            ok, pull_res, rpc_err = self._send_rpc_to_node(
+                db_session,
+                peer.id,
+                {"action": "HA_SYNC_PULL", "ha_uuid": svc.ha_uuid},
+            )
+            if not ok or not isinstance(pull_res, dict) or pull_res.get("status") != "OK":
+                return {"status": "ERROR", "detail": rpc_err or "Failed to pull conflict winner from peer"}
+            incoming = dict(pull_res["service"])
+            incoming["ha_revision"] = max(int(svc.ha_revision or 0), int(incoming.get("ha_revision") or 0)) + 1
+            incoming["ha_config_hash"] = compute_ha_service_config_hash(incoming)
+            res = apply_inbound_ha_service_sync(db_session, incoming, source_peer_name=peer.name)
+            push_summary = self.push_ha_service_to_peers(db_session, service_id=svc.id)
+            audit_logger.log(
+                action="HA_CONFLICT_RESOLVED",
+                target_type="service",
+                target_id=str(svc.id),
+                target_name=svc.name,
+                channel="local_gui",
+                username=actor,
+                details=f"Resolved HA split-brain conflict using peer '{peer.name}' as winner.",
+            )
+            return {"status": "RESOLVED", "winner": "peer", "sync": res, "push": push_summary}
+
+        # Default: winner == 'local'
+        svc.ha_revision = int(svc.ha_revision or 0) + 1
+        svc.ha_origin_node = local_node_id
+        svc.ha_sync_state = "synced"
+        svc.ha_sync_error = None
+        payload = serialize_ha_service_payload(db_session, svc, strict=False)
+        svc.ha_config_hash = payload["ha_config_hash"]
+        db_session.commit()
+        push_summary = self.push_ha_service_to_peers(db_session, service_id=svc.id)
+        audit_logger.log(
+            action="HA_CONFLICT_RESOLVED",
+            target_type="service",
+            target_id=str(svc.id),
+            target_name=svc.name,
+            channel="local_gui",
+            username=actor,
+            details=f"Resolved HA split-brain conflict using local node copy as winner (rev v{svc.ha_revision}).",
+        )
+        return {"status": "RESOLVED", "winner": "local", "ha_revision": svc.ha_revision, "push": push_summary}
+
+    async def execute_ha_rolling_restart(
+        self,
+        db_session,
+        service_id: int,
+        process_manager,
+        ha_manager,
+        actor: str = "admin",
+    ) -> Dict[str, Any]:
+        """
+        Zero-blindness HA Rolling Restart:
+        1. Restart STANDBY/canary peers first and verify post-restart health.
+        2. Abort immediately BEFORE touching ACTIVE node(s) if any standby fails.
+        3. Restart/reload ACTIVE node last only after all standbys succeed.
+        """
+        try:
+            from core.audit_logger import audit_logger
+        except ImportError:
+            from backend.core.audit_logger import audit_logger
+
+        svc = db_session.query(Service).get(service_id)
+        if not svc or not getattr(svc, "ha_enabled", False) or not svc.ha_uuid:
+            return {"status": "ERROR", "detail": "Service is not HA-enabled", "steps": []}
+
+        ha_uuid = svc.ha_uuid
+        local_active = False
+        if svc.status == "running":
+            if getattr(svc, "ha_policy", "master_only") == "always_on" and ha_manager and svc.ha_trigger_key:
+                local_active = ha_manager.get_trigger_state(svc.ha_trigger_key) == "active"
+            else:
+                local_active = True
+
+        ha_peers = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .order_by(PeerRemoteNode.id)
+            .all()
+        )
+        peer_infos = [
+            {
+                "id": p.id,
+                "name": p.name,
+                "base_url": p.base_url,
+                "token_id": p.token_id,
+                "secret_key": p.secret_key,
+            }
+            for p in ha_peers
+        ]
+
+        standby_peers: List[Dict[str, Any]] = []
+        active_peers: List[Dict[str, Any]] = []
+        for pinfo in peer_infos:
+            ok, snap, _ = await asyncio.to_thread(
+                self._send_encrypted_rpc_direct,
+                pinfo["base_url"],
+                pinfo["token_id"],
+                pinfo["secret_key"],
+                {"action": "HA_PARITY_SNAPSHOT"},
+            )
+            if not ok or not isinstance(snap, dict):
+                pinfo["peer_service_status"] = "offline"
+                standby_peers.append(pinfo)
+                continue
+            r_svc = next((x for x in (snap.get("ha_services") or []) if x.get("ha_uuid") == ha_uuid), None)
+            pinfo["peer_service_status"] = r_svc.get("status") if r_svc else "missing"
+            if r_svc and r_svc.get("status") == "running" and not local_active:
+                active_peers.append(pinfo)
+            else:
+                standby_peers.append(pinfo)
+
+        steps: List[Dict[str, Any]] = []
+
+        # Build execution order: standbys first (remote standbys + local if standby), active last
+        standby_targets = [("peer", p) for p in standby_peers]
+        active_targets = [("peer", p) for p in active_peers]
+        if not local_active:
+            standby_targets.append(("local", None))
+        else:
+            active_targets.append(("local", None))
+
+        async def _restart_one(kind: str, info: Optional[Dict[str, Any]], role: str) -> Tuple[bool, Dict[str, Any]]:
+            if kind == "local":
+                res = await self._execute_pm_op(
+                    db_session,
+                    process_manager,
+                    ha_manager,
+                    {"op": "rolling_restart_node", "service_id": svc.id, "ha_uuid": ha_uuid},
+                    {},
+                )
+                ok_step = bool(res.get("ok", True))
+                return ok_step, {"node": "local", "role": role, **res}
+
+            assert info is not None
+            if info.get("peer_service_status") == "offline":
+                return False, {
+                    "node": info["name"],
+                    "peer_id": info["id"],
+                    "role": role,
+                    "status": "FAILED",
+                    "ok": False,
+                    "detail": f"Peer '{info['name']}' is offline/unreachable.",
+                }
+            ok_rpc, rpc_res, rpc_err = await asyncio.to_thread(
+                self._send_encrypted_rpc_direct,
+                info["base_url"],
+                info["token_id"],
+                info["secret_key"],
+                {"action": "HA_SERVICE_RESTART", "ha_uuid": ha_uuid},
+                15,
+            )
+            if not ok_rpc or not isinstance(rpc_res, dict):
+                return False, {
+                    "node": info["name"],
+                    "peer_id": info["id"],
+                    "role": role,
+                    "status": "FAILED",
+                    "ok": False,
+                    "detail": rpc_err or "RPC failed",
+                }
+            ok_step = bool(rpc_res.get("ok", rpc_res.get("status") in ("OK", "SKIPPED_STANDBY")))
+            return ok_step, {"node": info["name"], "peer_id": info["id"], "role": role, **rpc_res}
+
+        # Phase 1: Standbys / Canaries
+        for kind, info in standby_targets:
+            ok_step, step_entry = await _restart_one(kind, info, "standby")
+            steps.append(step_entry)
+            if not ok_step:
+                audit_logger.log(
+                    action="HA_ROLLING_RESTART_ABORTED",
+                    target_type="service",
+                    target_id=str(svc.id),
+                    target_name=svc.name,
+                    channel="local_gui",
+                    username=actor,
+                    details=(
+                        f"HA Rolling Restart aborted at standby canary '{step_entry.get('node')}' "
+                        f"before touching ACTIVE node: {step_entry.get('detail')}"
+                    ),
+                    structured_diff={"steps": steps},
+                )
+                return {
+                    "status": "ABORTED_CANARY_FAILED",
+                    "aborted_at_node": step_entry.get("node"),
+                    "detail": step_entry.get("detail") or "Standby canary restart check failed",
+                    "steps": steps,
+                }
+
+        # Phase 2: Active node(s)
+        for kind, info in active_targets:
+            ok_step, step_entry = await _restart_one(kind, info, "active")
+            steps.append(step_entry)
+            if not ok_step:
+                return {
+                    "status": "PARTIAL_ACTIVE_FAILED",
+                    "failed_node": step_entry.get("node"),
+                    "detail": step_entry.get("detail") or "Active node restart failed",
+                    "steps": steps,
+                }
+
+        audit_logger.log(
+            action="HA_ROLLING_RESTART_COMPLETED",
+            target_type="service",
+            target_id=str(svc.id),
+            target_name=svc.name,
+            channel="local_gui",
+            username=actor,
+            details=f"Completed HA Rolling Restart for '{svc.name}' across {len(steps)} node(s).",
+            structured_diff={"steps": steps},
+        )
+        return {"status": "COMPLETED", "steps": steps}
+
 
 peer_manager = PeerManager()
