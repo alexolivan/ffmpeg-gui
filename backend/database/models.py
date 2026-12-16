@@ -56,6 +56,13 @@ class SoftwareBuild(Base):
     previous_revision = Column(JSON, nullable=True)
     last_compile_error = Column(Text, nullable=True)
 
+    # High Availability (HA-2A) Forge recipe fields
+    ha_enabled = Column(Boolean, default=False)
+    ha_build_uuid = Column(String, nullable=True, index=True)
+    ha_revision = Column(Integer, default=0)
+    ha_sync_state = Column(String, default='synced')  # 'synced', 'not_ready', 'build_drift', 'sync_conflict'
+    ha_sync_error = Column(Text, nullable=True)
+
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     built_at = Column(DateTime, nullable=True)
 
@@ -881,6 +888,14 @@ class Storage(Base):
     is_default = Column(Boolean, default=False)
     route_path = Column(String, nullable=True)  # Optional HTTP route path for HLS serving
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    # High Availability (HA-2A) Shared Media Storage fields
+    is_ha_shared = Column(Boolean, default=False)
+    ha_storage_key = Column(String, nullable=True, index=True)
+    ha_storage_fs_type = Column(String, nullable=True)
+    ha_storage_verified_at = Column(DateTime, nullable=True)
+    ha_storage_verify_status = Column(String, default='unverified')  # 'verified', 'unverified', 'failed', 'partial_offline'
+    ha_storage_verify_detail = Column(Text, nullable=True)
 
     builds = relationship("SoftwareBuild", back_populates="storage")
 
