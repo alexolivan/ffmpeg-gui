@@ -4,6 +4,7 @@ import {
   getHaBadgeMeta,
   getHaBuildSyncBadgeMeta,
   isHaStandbyBlockedError,
+  normalizeHaVerifyPeerEntry,
   shouldBlockAlwaysOnForOutput,
   shouldShowStandbyArmAction,
   slugifyHaStorageKey,
@@ -98,5 +99,24 @@ describe('haHelpers', () => {
 
     expect(slugifyHaStorageKey('Shared NAS Media #1')).toBe('shared_nas_media_1');
     expect(slugifyHaStorageKey('___nas-pool___')).toBe('nas-pool');
+
+    const off = normalizeHaVerifyPeerEntry({
+      peer_id: 1,
+      peer_name: 'Test1',
+      result: 'offline',
+      error: 'HTTP 403: consent missing',
+    });
+    expect(off.state).toBe('offline');
+    expect(off.detail).toBe('HTTP 403: consent missing');
+    expect(off.toneClass).toContain('amber');
+
+    const ok = normalizeHaVerifyPeerEntry({ peer_id: 2, peer_name: 'Test3', result: 'verified' });
+    expect(ok.state).toBe('verified');
+    expect(ok.toneClass).toContain('emerald');
+
+    const bad = normalizeHaVerifyPeerEntry({ peer_id: 3, peer_name: 'TestX', result: 'failed', reason: 'missing' });
+    expect(bad.state).toBe('failed');
+    expect(bad.detail).toBe('missing');
+    expect(bad.toneClass).toContain('red');
   });
 });

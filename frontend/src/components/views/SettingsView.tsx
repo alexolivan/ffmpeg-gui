@@ -22,6 +22,7 @@ import { useOptionalTelemetry } from '../../context/TelemetryContext';
 import {
   formatApiErrorDetail,
   mergeHaTriggers,
+  normalizeHaVerifyPeerEntry,
   slugifyHaStorageKey,
   type HaStatusResponse,
   type HaStorageVerifyResult,
@@ -2644,23 +2645,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       {(() => {
                                         const report = verifyReports[s.id] || s.ha_storage_verify_detail;
                                         const peersList = Array.isArray(report?.peers) ? report.peers : [];
-                                        if (!s.is_ha_shared || peersList.length === 0) return null;
+                                        if (!s.is_ha_shared || (!report?.message && peersList.length === 0)) return null;
                                         return (
                                           <div className="flex flex-wrap gap-1.5 pt-1">
+                                            {peersList.length === 0 && report?.message && (
+                                              <span className="text-[10px] font-mono px-2 py-0.5 rounded border bg-amber-500/10 text-amber-400 border-amber-500/30">
+                                                ⚠️ {report.message}
+                                              </span>
+                                            )}
                                             {peersList.map((pr: any) => {
-                                              const pCls =
-                                                pr.status === 'verified'
-                                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                                                  : pr.status === 'offline'
-                                                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                                                    : 'bg-red-500/10 text-red-400 border-red-500/30';
+                                              const norm = normalizeHaVerifyPeerEntry(pr);
                                               return (
                                                 <span
                                                   key={pr.peer_id || pr.peer_name}
-                                                  title={pr.detail || ''}
-                                                  className={`text-[10px] font-mono px-2 py-0.5 rounded border ${pCls}`}
+                                                  title={norm.detail}
+                                                  className={`text-[10px] font-mono px-2 py-0.5 rounded border max-w-full truncate ${norm.toneClass}`}
                                                 >
-                                                  {pr.peer_name}: {pr.status}{pr.fs_type ? ` (${pr.fs_type})` : ''}
+                                                  {pr.peer_name}: {norm.state}{pr.fs_type ? ` (${pr.fs_type})` : ''}
+                                                  {norm.detail ? ` — ${norm.detail}` : ''}
                                                 </span>
                                               );
                                             })}
