@@ -293,14 +293,19 @@ export interface HaParityResponse {
 export interface HaStorageVerifyPeerResult {
   peer_id: number;
   peer_name: string;
-  status: 'verified' | 'missing' | 'mismatch' | 'offline' | 'error' | string;
+  result?: 'verified' | 'failed' | 'offline' | string;
+  status?: 'verified' | 'missing' | 'mismatch' | 'offline' | 'error' | string;
   fs_type?: string | null;
+  writable?: boolean;
+  error?: string | null;
+  reason?: string | null;
   detail?: string | null;
 }
 
 export interface HaStorageVerifyResult {
   status: 'verified' | 'partial_offline' | 'failed' | 'no_peers' | string;
   code?: string;
+  message?: string | null;
   ha_storage_key?: string;
   fs_type?: string | null;
   is_shared_fs?: boolean;
@@ -310,6 +315,22 @@ export interface HaStorageVerifyResult {
   offline_count?: number;
   peers?: HaStorageVerifyPeerResult[];
   verified_at?: string | null;
+}
+
+export function normalizeHaVerifyPeerEntry(pr: HaStorageVerifyPeerResult): {
+  state: string;
+  detail: string;
+  toneClass: string;
+} {
+  const state = String(pr.result || pr.status || 'unknown').toLowerCase();
+  const detail = String(pr.error || pr.reason || pr.detail || '').trim();
+  const toneClass =
+    state === 'verified'
+      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+      : state === 'offline'
+        ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+        : 'bg-red-500/10 text-red-400 border-red-500/30';
+  return { state, detail, toneClass };
 }
 
 export interface HaBuildSyncBadgeMeta {

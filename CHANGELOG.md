@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.1] - 2026-12-16
+
+### Fixed
+- **Shared Storage Canary UI Feedback (`haHelpers.ts`, `SettingsView.tsx`)**: Normalized per-peer Canary Probe chips (`normalizeHaVerifyPeerEntry`) to read the backend's `result`, `error`, and `reason` fields (instead of missing `status`/`detail` keys), displayed descriptive error reasons inline (such as `HTTP 403` missing inbound HA consent), and surfaced `no_peers` guidance messages when zero HA peers are enabled.
+
 ## [3.3.0] - 2026-12-16
 
 ### Added
