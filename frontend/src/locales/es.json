@@ -3121,7 +3121,8 @@
       "unmarkHaTooltip": "Quitar marca de perfil de clúster HA",
       "markHaTooltip": "Marcar como perfil de clúster HA y replicar receta",
       "syncNowBtn": "SYNC RECETAS HA",
-      "syncing": "SINCRONIZANDO..."
+      "syncing": "SINCRONIZANDO...",
+      "syncSummary": "Enviadas: {{pushed}}, Sin cambios: {{unchanged}}, Conflictos: {{conflicts}}, Fallidas: {{failed}}"
     },
     "storages": {
       "sharedToggle": "Almacenamiento Compartido HA (montaje clúster NFS / CIFS)",

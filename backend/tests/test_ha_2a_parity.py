@@ -562,6 +562,92 @@ class TestHa2AParityAndCanary(unittest.TestCase):
             ],
         )
 
+    def test_inbound_ha_build_sync_sets_non_null_install_path_for_migrated_dbs(self):
+        from sqlalchemy import text
+        from core.ha_parity import apply_inbound_ha_build_sync
+
+        tok_ok, sec_ok = PeerCrypto.generate_keypair()
+        with self.TestSession() as db:
+            db.add(
+                PeerInboundKey(
+                    alias="MigratedPeer",
+                    token_id=tok_ok,
+                    secret_key=sec_ok,
+                    allow_ha_replication=True,
+                    status="active",
+                )
+            )
+            db.commit()
+
+        # Replicate strict NOT NULL constraint from legacy migrated SQLite DBs on software_builds.install_path
+        mig_db_path = os.path.join(self.tmp_dir.name, "migrated_strict.db")
+        mig_engine = create_engine(f"sqlite:///{mig_db_path}", connect_args={"check_same_thread": False})
+        self.addCleanup(mig_engine.dispose)
+        Base.metadata.create_all(bind=mig_engine)
+        with mig_engine.begin() as conn:
+            conn.execute(text("DROP TABLE software_builds"))
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE software_builds (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name VARCHAR NOT NULL,
+                        software_type VARCHAR NOT NULL DEFAULT 'ffmpeg',
+                        source_type VARCHAR NOT NULL DEFAULT 'compiled',
+                        version_tag VARCHAR NOT NULL,
+                        binary_path VARCHAR,
+                        system_path VARCHAR,
+                        is_managed BOOLEAN NOT NULL DEFAULT 1,
+                        build_options JSON,
+                        sdk_paths JSON,
+                        install_path VARCHAR NOT NULL,
+                        status VARCHAR DEFAULT 'pending',
+                        is_default BOOLEAN DEFAULT 0,
+                        sources_cleaned BOOLEAN DEFAULT 0,
+                        auto_clean BOOLEAN DEFAULT 0,
+                        disk_usage_mb FLOAT,
+                        build_log_summary VARCHAR,
+                        version_output VARCHAR,
+                        compiled_snapshot JSON,
+                        previous_revision JSON,
+                        last_compile_error TEXT,
+                        ha_enabled BOOLEAN DEFAULT 0,
+                        ha_build_uuid VARCHAR,
+                        ha_revision INTEGER DEFAULT 0,
+                        ha_sync_state VARCHAR DEFAULT 'synced',
+                        ha_sync_error TEXT,
+                        created_at DATETIME,
+                        built_at DATETIME,
+                        storage_id INTEGER
+                    )
+                    """
+                )
+            )
+        MigSession = sessionmaker(autocommit=False, autoflush=False, bind=mig_engine)
+        with MigSession() as mdb:
+            mdb.add(Storage(id=1, name="BuildRoot", path=self.build_root, type="build", is_default=True))
+            mdb.commit()
+            res = apply_inbound_ha_build_sync(
+                mdb,
+                {
+                    "action": "HA_BUILD_SYNC",
+                    "ha_build_uuid": "uuid-migrated-icecast",
+                    "ha_revision": 1,
+                    "name": "HA Estable",
+                    "software_type": "icecast2",
+                    "source_type": "compiled",
+                    "version_tag": "2.5.0",
+                    "recipe_snapshot": {"software_type": "icecast2", "version_tag": "2.5.0", "build_options": {}, "sdk_paths": {}},
+                    "required_sdks": [],
+                },
+                peer_label="test1",
+            )
+            self.assertEqual(res["status"], "INSTALLED")
+            created = mdb.query(SoftwareBuild).filter(SoftwareBuild.ha_build_uuid == "uuid-migrated-icecast").first()
+            self.assertIsNotNone(created)
+            self.assertIsInstance(created.install_path, str)
+            self.assertTrue(len(created.install_path) > 0)
+
 
 if __name__ == "__main__":
     unittest.main()

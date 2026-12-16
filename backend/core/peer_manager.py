@@ -7,6 +7,7 @@ import datetime
 import threading
 from typing import Dict, Any, List, Optional, Tuple
 import requests
+from sqlalchemy import or_
 
 from core.peer_crypto import PeerCrypto
 from database.models import Service, PeerInboundKey, PeerRemoteNode, SoftwareBuild, SystemSettings
@@ -892,6 +893,10 @@ class PeerManager:
                 try:
                     self._reconcile_ha_builds_on_peer_sync(db_session, node, dec_res["ha_parity"])
                 except Exception as ha_sync_err:
+                    try:
+                        db_session.rollback()
+                    except Exception:
+                        pass
                     logger.warning(f"Peer HA build catch-up error for node {node.id}: {ha_sync_err}")
             return True, None
 
@@ -988,7 +993,7 @@ class PeerManager:
 
         q = db_session.query(SoftwareBuild).filter(
             SoftwareBuild.ha_enabled == True,
-            SoftwareBuild.source_type != "installed",
+            or_(SoftwareBuild.source_type == None, SoftwareBuild.source_type != "installed"),
         )
         if build_id is not None:
             q = q.filter(SoftwareBuild.id == build_id)
