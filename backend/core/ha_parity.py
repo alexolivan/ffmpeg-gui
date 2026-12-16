@@ -1,3 +1,4 @@
+import configparser
 import copy
 import datetime
 import json
@@ -416,8 +417,8 @@ def run_shared_canary_probe(
         target_type="storage",
         target_id=str(storage.id),
         target_name=f"{storage.name} ({storage.ha_storage_key})",
-        actor="system",
-        origin="system",
+        channel="system",
+        username="ha-parity",
         details=(
             f"Shared Canary Probe '{storage.ha_storage_key}' -> {overall} "
             f"(verified={len(verified_peers)}, failed={len(failed_peers)}, offline={len(offline_peers)}, fs={fs_type})"
@@ -630,8 +631,8 @@ def apply_inbound_ha_build_sync(db: Session, payload: Dict[str, Any], peer_label
                 target_type="build",
                 target_id=ha_uuid,
                 target_name=name,
-                actor=peer_label,
-                origin="peer",
+                channel="peer",
+                username=peer_label,
                 details=conflict_msg,
             )
             return {"status": "SYNC_CONFLICT", "code": "SYNC_CONFLICT", "detail": conflict_msg}
@@ -680,8 +681,8 @@ def apply_inbound_ha_build_sync(db: Session, payload: Dict[str, Any], peer_label
         target_type="build",
         target_id=str(existing.id),
         target_name=f"{existing.name} ({stype})",
-        actor=peer_label,
-        origin="peer",
+        channel="peer",
+        username=peer_label,
         details=f"Synced HA build recipe rev={incoming_rev} -> state={state}" + (f" ({err})" if err else ""),
     )
     return {
@@ -936,11 +937,32 @@ def validate_service_ha_media(
                     _assert_storage_ha_shared(matched_st, slot_name)
 
 
+def _read_local_smtp_enabled() -> bool:
+    """Read SMTP enabled flag from INI config ([notifications] enabled) or notification_manager."""
+    cfg_path = os.environ.get("CONFIG_FILE_PATH")
+    if cfg_path and os.path.exists(cfg_path):
+        try:
+            cp = configparser.ConfigParser()
+            cp.read(cfg_path)
+            if cp.has_section("notifications") and cp.has_option("notifications", "enabled"):
+                return cp.getboolean("notifications", "enabled", fallback=False)
+        except Exception:
+            pass
+    try:
+        from core.notification_manager import notification_manager
+        return bool((getattr(notification_manager, "config", None) or {}).get("enabled", False))
+    except Exception:
+        try:
+            from backend.core.notification_manager import notification_manager
+            return bool((getattr(notification_manager, "config", None) or {}).get("enabled", False))
+        except Exception:
+            return False
+
+
 def build_local_parity_snapshot(db: Session) -> Dict[str, Any]:
     """Assemble non-sensitive local node HA parity metadata (never leaks SMTP passwords)."""
     settings = db.query(SystemSettings).first()
-    notif = (settings.notifications_config if settings and isinstance(settings.notifications_config, dict) else {})
-    smtp_enabled = bool(notif.get("enabled", False))
+    smtp_enabled = _read_local_smtp_enabled()
     broadcast_std = getattr(settings, "broadcast_standard", "50hz") or "50hz"
 
     ha_builds = []

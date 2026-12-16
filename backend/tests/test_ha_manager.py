@@ -427,6 +427,11 @@ class TestHaLifecycleGates(unittest.IsolatedAsyncioTestCase):
         with self.TestSession() as db:
             db.add(HATrigger(key="vip-1", name="VIP1", trigger_type="external_signal", last_state="standby"))
             db.add(PeerInboundKey(id=1, alias="PeerA", token_id=tok_id, secret_key=sec_key, status="active"))
+            db.add(SoftwareBuild(
+                id=91, name="HA FFmpeg", software_type="ffmpeg", source_type="compiled",
+                version_tag="n7.1.3", status="ready", is_managed=True,
+                ha_enabled=True, ha_build_uuid="ha-bld-91", ha_revision=1, ha_sync_state="synced",
+            ))
             db.add(Service(
                 id=201, name="VIP1 Master", service_type="icecast_server",
                 config={}, status="stopped",
@@ -469,6 +474,7 @@ class TestHaLifecycleGates(unittest.IsolatedAsyncioTestCase):
                 json={
                     "name": "GoodPush",
                     "service_type": "ffmpeg_stream",
+                    "ffmpeg_build_id": 91,
                     "allow_peer_lease": True,
                     "ha_enabled": True,
                     "ha_trigger_key": "vip-1",

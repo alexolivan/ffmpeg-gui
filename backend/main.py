@@ -872,11 +872,15 @@ class StorageCreate(BaseModel):
     path: str
     type: str  # 'build', 'media', 'hls', 'logs', 'sdk', 'preview'
     route_path: Optional[str] = None
+    is_ha_shared: Optional[bool] = False
+    ha_storage_key: Optional[str] = None
 
 class StorageUpdate(BaseModel):
     name: str
     path: str
     route_path: Optional[str] = None
+    is_ha_shared: Optional[bool] = None
+    ha_storage_key: Optional[str] = None
 
 class StorageTest(BaseModel):
     path: str
@@ -6305,8 +6309,24 @@ def update_build(build_id: int, data: BuildUpdate, db: Session = Depends(get_db)
     if data.software_type is not None:
         build.software_type = data.software_type
 
+    if getattr(build, "ha_enabled", False) and any(
+        k in fields_set for k in ("name", "ffmpeg_version", "build_options", "srt_version", "sdk_paths")
+    ):
+        from core.ha_parity import compute_local_build_ha_state
+        build.ha_revision = int(getattr(build, "ha_revision", 0) or 0) + 1
+        st, st_err = compute_local_build_ha_state(build)
+        build.ha_sync_state = st
+        build.ha_sync_error = st_err
+
     db.commit()
     db.refresh(build)
+    if getattr(build, "ha_enabled", False) and any(
+        k in fields_set for k in ("name", "ffmpeg_version", "build_options", "srt_version", "sdk_paths")
+    ):
+        try:
+            peer_manager.push_ha_builds_to_peers(db, build_id=build.id)
+        except Exception as sync_err:
+            logger.warning(f"Best-effort HA build push failed after update: {sync_err}")
     return _serialize_build(build)
 
 @app.delete("/builds/{build_id}")
@@ -6740,8 +6760,14 @@ def _validate_and_normalize_ha_fields(
     allow_peer_lease: bool,
     output_cfg: Optional[dict],
     existing_uuid: Optional[str] = None,
+    service_type: Optional[str] = "ffmpeg_stream",
+    ffmpeg_build_id: Optional[int] = None,
+    config: Optional[dict] = None,
+    input_cfg: Optional[dict] = None,
+    fallback_cfg: Optional[dict] = None,
+    filter_cfg: Optional[dict] = None,
 ) -> Tuple[bool, Optional[str], str, bool, bool, Optional[str]]:
-    """Validate and normalize HA-1 service configuration fields (returns tuple)."""
+    """Validate and normalize HA-1/HA-2A service configuration fields (returns tuple)."""
     if not ha_enabled:
         return (
             False,
@@ -6768,6 +6794,10 @@ def _validate_and_normalize_ha_fields(
             status_code=400,
             detail="Services recording to file outputs must use HA policy 'master_only' to prevent concurrent write corruption.",
         )
+
+    from core.ha_parity import validate_service_ha_build, validate_service_ha_media
+    validate_service_ha_build(db, service_type, ffmpeg_build_id, config)
+    validate_service_ha_media(db, input_cfg, fallback_cfg, filter_cfg, output_cfg, config=config)
 
     eff_uuid = existing_uuid or str(uuid.uuid4())
     return True, clean_key, clean_policy, bool(ha_critical_for_health), False, eff_uuid
@@ -6874,6 +6904,12 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
         ha_critical_for_health=bool(proc_in.ha_critical_for_health),
         allow_peer_lease=bool(proc_in.allow_peer_lease),
         output_cfg=output_cfg,
+        service_type=svc_type,
+        ffmpeg_build_id=build_id,
+        config=proc_cfg,
+        input_cfg=input_cfg,
+        fallback_cfg=fb_cfg if isinstance(fb_cfg, dict) else None,
+        filter_cfg=filter_cfg,
     )
 
     db_proc = MediaProcess(
@@ -7194,6 +7230,9 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
     next_ha_pol = proc_in.ha_policy if proc_in.ha_policy is not None else (getattr(db_proc, "ha_policy", "master_only") or "master_only")
     next_ha_crit = bool(proc_in.ha_critical_for_health) if proc_in.ha_critical_for_health is not None else bool(getattr(db_proc, "ha_critical_for_health", False))
     eff_out_for_ha = (db_proc.config or {}).get("output_config") or db_proc.output_config
+    eff_in_for_ha = (db_proc.config or {}).get("input_config") or db_proc.input_config
+    eff_fb_for_ha = (db_proc.config or {}).get("fallback_input")
+    eff_flt_for_ha = (db_proc.config or {}).get("filter_config") or db_proc.filter_config
 
     ha_en, ha_key, ha_pol, ha_crit, eff_peer_lease, eff_ha_uuid = _validate_and_normalize_ha_fields(
         db=db,
@@ -7204,6 +7243,12 @@ def update_process(process_id: int, proc_in: ProcessUpdate, request: Request, db
         allow_peer_lease=bool(getattr(db_proc, "allow_peer_lease", False)),
         output_cfg=eff_out_for_ha,
         existing_uuid=getattr(db_proc, "ha_uuid", None),
+        service_type=db_proc.service_type,
+        ffmpeg_build_id=db_proc.ffmpeg_build_id,
+        config=db_proc.config,
+        input_cfg=eff_in_for_ha,
+        fallback_cfg=eff_fb_for_ha,
+        filter_cfg=eff_flt_for_ha,
     )
     db_proc.ha_enabled = ha_en
     db_proc.ha_trigger_key = ha_key
@@ -8914,6 +8959,11 @@ def create_service(svc_in: ServiceCreate, request: Request, db: Session = Depend
         ha_critical_for_health=bool(svc_in.ha_critical_for_health),
         allow_peer_lease=bool(svc_in.allow_peer_lease) if svc_in.allow_peer_lease is not None else False,
         output_cfg=svc_cfg.get("output_config") if isinstance(svc_cfg, dict) else None,
+        service_type=svc_in.service_type,
+        config=svc_cfg if isinstance(svc_cfg, dict) else None,
+        input_cfg=svc_cfg.get("input_config") if isinstance(svc_cfg, dict) else None,
+        fallback_cfg=svc_cfg.get("fallback_input") if isinstance(svc_cfg, dict) else None,
+        filter_cfg=svc_cfg.get("filter_config") if isinstance(svc_cfg, dict) else None,
     )
     svc = MediaProcess(
         name=svc_in.name,
@@ -9035,7 +9085,8 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
     )
     next_ha_pol = svc_in.ha_policy if svc_in.ha_policy is not None else (getattr(svc, "ha_policy", "master_only") or "master_only")
     next_ha_crit = bool(svc_in.ha_critical_for_health) if svc_in.ha_critical_for_health is not None else bool(getattr(svc, "ha_critical_for_health", False))
-    eff_svc_out = (svc.config or {}).get("output_config") if isinstance(svc.config, dict) else None
+    eff_svc_cfg = svc.config if isinstance(svc.config, dict) else {}
+    eff_svc_out = eff_svc_cfg.get("output_config")
     ha_en, ha_key, ha_pol, ha_crit, eff_peer_lease, eff_ha_uuid = _validate_and_normalize_ha_fields(
         db=db,
         ha_enabled=next_ha_en,
@@ -9045,6 +9096,12 @@ def update_service(service_id: int, svc_in: ServiceUpdate, request: Request, db:
         allow_peer_lease=bool(getattr(svc, "allow_peer_lease", False)),
         output_cfg=eff_svc_out,
         existing_uuid=getattr(svc, "ha_uuid", None),
+        service_type=svc.service_type,
+        ffmpeg_build_id=svc.ffmpeg_build_id,
+        config=eff_svc_cfg,
+        input_cfg=eff_svc_cfg.get("input_config"),
+        fallback_cfg=eff_svc_cfg.get("fallback_input"),
+        filter_cfg=eff_svc_cfg.get("filter_config"),
     )
     svc.ha_enabled = ha_en
     svc.ha_trigger_key = ha_key
@@ -9809,6 +9866,11 @@ def _serialize_build(build: FfmpegBuild, scheduled_forge_tasks: Optional[dict[in
         "last_compile_error": getattr(build, "last_compile_error", None),
         "scheduled_build": (scheduled_forge_tasks or {}).get(build.id),
         "supports_zmq": supports_zmq,
+        "ha_enabled": bool(getattr(build, "ha_enabled", False)),
+        "ha_build_uuid": getattr(build, "ha_build_uuid", None),
+        "ha_revision": int(getattr(build, "ha_revision", 0) or 0),
+        "ha_sync_state": getattr(build, "ha_sync_state", "synced") or "synced",
+        "ha_sync_error": getattr(build, "ha_sync_error", None),
     }
 
 
@@ -10864,9 +10926,43 @@ try:
 except Exception:
     pass
 
+def _apply_storage_ha_fields(
+    db: Session,
+    storage_type: str,
+    abs_path: str,
+    is_ha_shared: bool,
+    ha_storage_key: Optional[str],
+    existing_id: Optional[int] = None,
+) -> Tuple[bool, Optional[str], Optional[str]]:
+    """Validate and resolve HA shared storage metadata + /proc/mounts fs_type."""
+    from core.ha_parity import detect_mount_fs_type, validate_ha_storage_key
+
+    fs_type, _ = detect_mount_fs_type(abs_path)
+    if not is_ha_shared:
+        return False, None, fs_type
+
+    if storage_type != "media":
+        raise HTTPException(
+            status_code=400,
+            detail="Only storages of type 'media' can be marked as HA shared.",
+        )
+    clean_key = validate_ha_storage_key(ha_storage_key)
+    dup_q = db.query(Storage).filter(Storage.ha_storage_key == clean_key)
+    if existing_id is not None:
+        dup_q = dup_q.filter(Storage.id != existing_id)
+    if dup_q.first():
+        raise HTTPException(
+            status_code=409,
+            detail=f"HA storage key '{clean_key}' is already assigned to another storage.",
+        )
+    return True, clean_key, fs_type
+
+
 @app.get("/settings/storages")
 @app.get("/api/settings/storages")
 def get_storages(db: Session = Depends(get_db)):
+    from core.ha_parity import detect_mount_fs_type
+
     storages = db.query(Storage).all()
     results = []
     for s in storages:
@@ -10877,6 +10973,16 @@ def get_storages(db: Session = Depends(get_db)):
                 pass
         stats = get_disk_stats(s.path)
         is_writable = os.path.exists(s.path) and os.access(s.path, os.W_OK)
+        fs_type, is_shared_fs = detect_mount_fs_type(s.path)
+        eff_fs_type = fs_type or getattr(s, "ha_storage_fs_type", None)
+        verify_detail = None
+        raw_detail = getattr(s, "ha_storage_verify_detail", None)
+        if raw_detail:
+            try:
+                import json as _json
+                verify_detail = _json.loads(raw_detail)
+            except Exception:
+                verify_detail = raw_detail
         results.append({
             "id": s.id,
             "name": s.name,
@@ -10890,7 +10996,14 @@ def get_storages(db: Session = Depends(get_db)):
             "free": stats["free"],
             "percent": stats["percent"],
             "stats": stats,
-            "is_writable": is_writable
+            "is_writable": is_writable,
+            "is_ha_shared": bool(getattr(s, "is_ha_shared", False)),
+            "ha_storage_key": getattr(s, "ha_storage_key", None),
+            "ha_storage_fs_type": eff_fs_type,
+            "is_shared_fs": is_shared_fs,
+            "ha_storage_verified_at": s.ha_storage_verified_at.isoformat() + "Z" if getattr(s, "ha_storage_verified_at", None) else None,
+            "ha_storage_verify_status": getattr(s, "ha_storage_verify_status", "unverified") or "unverified",
+            "ha_storage_verify_detail": verify_detail,
         })
     return results
 
@@ -10922,12 +11035,24 @@ def create_storage(storage_in: StorageCreate, db: Session = Depends(get_db)):
             raise HTTPException(status_code=400, detail="Route path is only supported for storages of type 'hls'.")
         norm_route_path = validate_and_normalize_route_path(storage_in.route_path, db=db)
 
+    eff_ha_shared, eff_ha_key, eff_fs_type = _apply_storage_ha_fields(
+        db,
+        storage_in.type,
+        abs_path,
+        bool(storage_in.is_ha_shared),
+        storage_in.ha_storage_key,
+    )
+
     db_storage = Storage(
         name=storage_in.name,
         path=abs_path,
         type=storage_in.type,
         is_default=False,
-        route_path=norm_route_path
+        route_path=norm_route_path,
+        is_ha_shared=eff_ha_shared,
+        ha_storage_key=eff_ha_key,
+        ha_storage_fs_type=eff_fs_type,
+        ha_storage_verify_status="unverified",
     )
     db.add(db_storage)
     db.commit()
@@ -10939,6 +11064,7 @@ def create_storage(storage_in: StorageCreate, db: Session = Depends(get_db)):
         except Exception as me:
             logger.warning(f"Could not provision media folders for new storage #{db_storage.id}: {me}")
     refresh_hls_routes_cache(db)
+    db.refresh(db_storage)
     return db_storage
 
 @app.put("/settings/storages/{id}")
@@ -10947,12 +11073,16 @@ def update_storage(id: int, storage_in: StorageUpdate, db: Session = Depends(get
     db_storage = db.query(Storage).filter(Storage.id == id).first()
     if not db_storage:
         raise HTTPException(status_code=404, detail="Storage not found")
-        
-    if db_storage.is_default:
-        raise HTTPException(status_code=400, detail="Cannot edit a default storage")
-        
+
     new_abs_path = os.path.abspath(storage_in.path)
-    if db_storage.path != new_abs_path:
+    path_changed = db_storage.path != new_abs_path
+
+    # Allow toggling is_ha_shared / ha_storage_key even on default media storage, while blocking path/route edits on default storages
+    if db_storage.is_default:
+        if path_changed or (storage_in.name != db_storage.name) or (storage_in.route_path is not None and storage_in.route_path != db_storage.route_path):
+            raise HTTPException(status_code=400, detail="Cannot edit a default storage")
+
+    if path_changed:
         if not os.path.exists(new_abs_path):
             try:
                 os.makedirs(new_abs_path, exist_ok=True)
@@ -10976,7 +11106,35 @@ def update_storage(id: int, storage_in: StorageUpdate, db: Session = Depends(get
         if db_storage.type != "hls" and storage_in.route_path.strip():
             raise HTTPException(status_code=400, detail="Route path is only supported for storages of type 'hls'.")
         db_storage.route_path = validate_and_normalize_route_path(storage_in.route_path, storage_id=id, db=db)
-        
+
+    next_ha_shared = (
+        bool(storage_in.is_ha_shared)
+        if storage_in.is_ha_shared is not None
+        else bool(getattr(db_storage, "is_ha_shared", False))
+    )
+    next_ha_key = (
+        storage_in.ha_storage_key
+        if storage_in.ha_storage_key is not None
+        else getattr(db_storage, "ha_storage_key", None)
+    )
+    prev_ha_shared = bool(getattr(db_storage, "is_ha_shared", False))
+    prev_ha_key = getattr(db_storage, "ha_storage_key", None)
+    eff_ha_shared, eff_ha_key, eff_fs_type = _apply_storage_ha_fields(
+        db,
+        db_storage.type,
+        new_abs_path,
+        next_ha_shared,
+        next_ha_key,
+        existing_id=id,
+    )
+    db_storage.is_ha_shared = eff_ha_shared
+    db_storage.ha_storage_key = eff_ha_key
+    db_storage.ha_storage_fs_type = eff_fs_type
+    if path_changed or eff_ha_shared != prev_ha_shared or eff_ha_key != prev_ha_key:
+        db_storage.ha_storage_verify_status = "unverified"
+        db_storage.ha_storage_verified_at = None
+        db_storage.ha_storage_verify_detail = None
+
     db_storage.name = storage_in.name
     db.commit()
     db.refresh(db_storage)
@@ -10987,6 +11145,7 @@ def update_storage(id: int, storage_in: StorageUpdate, db: Session = Depends(get
         except Exception as me:
             logger.warning(f"Could not ensure media folders for storage #{db_storage.id}: {me}")
     refresh_hls_routes_cache(db)
+    db.refresh(db_storage)
     return db_storage
 
 @app.delete("/settings/storages/{id}")
@@ -12857,6 +13016,112 @@ async def sync_ha_ssl_now(db: Session = Depends(get_db)):
 def get_ha_trigger_health(trigger_key: str, db: Session = Depends(get_db)):
     status_code, payload = ha_manager.evaluate_trigger_health(db, trigger_key)
     return JSONResponse(status_code=int(status_code), content=payload)
+
+
+class HaBuildToggleRequest(BaseModel):
+    ha_enabled: bool
+
+
+@app.post("/api/ha/builds/sync-now")
+def sync_ha_builds_now(db: Session = Depends(get_db)):
+    return peer_manager.push_ha_builds_to_peers(db_session=db, build_id=None)
+
+
+@app.post("/api/ha/builds/{build_id}/toggle-ha")
+def toggle_ha_build(build_id: int, body: HaBuildToggleRequest, request: Request, db: Session = Depends(get_db)):
+    from core.ha_parity import compute_local_build_ha_state, resolve_service_build_id
+
+    build = db.query(FfmpegBuild).filter(FfmpegBuild.id == build_id).first()
+    if not build:
+        raise HTTPException(status_code=404, detail="Build profile not found")
+
+    want_ha = bool(body.ha_enabled)
+    if want_ha:
+        if (getattr(build, "source_type", "compiled") or "compiled") == "installed" or not bool(getattr(build, "is_managed", True)):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "HA_BUILD_UNMANAGED_FORBIDDEN",
+                    "message": "System ($PATH) installed binaries cannot be promoted to HA profiles. Use a managed Forge build.",
+                },
+            )
+        if not getattr(build, "ha_build_uuid", None):
+            build.ha_build_uuid = str(uuid.uuid4())
+        build.ha_enabled = True
+        build.ha_revision = max(1, int(getattr(build, "ha_revision", 0) or 0) + 1)
+        st, st_err = compute_local_build_ha_state(build)
+        build.ha_sync_state = st
+        build.ha_sync_error = st_err
+    else:
+        blocking_svcs = []
+        for svc in db.query(MediaProcess).filter(MediaProcess.ha_enabled == True).all():
+            eff_bid = resolve_service_build_id(svc.service_type, svc.ffmpeg_build_id, svc.config)
+            if eff_bid == build.id:
+                blocking_svcs.append({"id": svc.id, "name": svc.name})
+        if blocking_svcs:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "HA_BUILD_IN_USE",
+                    "message": f"Build profile '{build.name}' is in use by {len(blocking_svcs)} HA service(s).",
+                    "services": blocking_svcs,
+                },
+            )
+        build.ha_enabled = False
+        build.ha_sync_state = "synced"
+        build.ha_sync_error = None
+
+    db.commit()
+    db.refresh(build)
+
+    actor_info = audit_logger.extract_actor_info(request)
+    audit_logger.log(
+        action="HA_BUILD_SYNC",
+        target_type="build",
+        target_id=str(build.id),
+        target_name=f"{build.name} ({build.software_type or 'ffmpeg'})",
+        channel=actor_info["channel"],
+        username=actor_info["username"],
+        ip_address=actor_info["ip_address"],
+        details=f"Set HA profile enabled={want_ha} (rev={build.ha_revision}, uuid={build.ha_build_uuid})",
+    )
+
+    sync_summary = None
+    if want_ha:
+        try:
+            sync_summary = peer_manager.push_ha_builds_to_peers(db_session=db, build_id=build.id)
+        except Exception as sync_err:
+            logger.warning(f"Best-effort HA build push failed on toggle: {sync_err}")
+
+    out = _serialize_build(build)
+    if sync_summary is not None:
+        out["sync_summary"] = sync_summary
+    return out
+
+
+@app.post("/api/ha/storages/{storage_id}/verify-shared")
+def verify_ha_shared_storage(storage_id: int, db: Session = Depends(get_db)):
+    from core.ha_parity import run_shared_canary_probe
+
+    storage = db.query(Storage).filter(Storage.id == storage_id).first()
+    if not storage:
+        raise HTTPException(status_code=404, detail="Storage not found")
+
+    settings = db.query(SystemSettings).first()
+    origin_node_id = getattr(settings, "ha_node_id", None) if settings else None
+    report = run_shared_canary_probe(
+        db=db,
+        storage=storage,
+        peer_sender=peer_manager._send_rpc_to_node,
+        origin_node_id=origin_node_id,
+        require_write=True,
+    )
+    return report
+
+
+@app.get("/api/ha/parity")
+def get_ha_cluster_parity(refresh: bool = True, db: Session = Depends(get_db)):
+    return peer_manager.get_cluster_parity(db_session=db, refresh_live=bool(refresh))
 
 
 # Mounting static files and SPA fallback

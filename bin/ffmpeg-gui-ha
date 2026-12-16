@@ -248,6 +248,117 @@ def _cmd_health(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_builds(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
+    code, body = http_request_json(base_url, "/builds", method="GET", token=token, timeout=args.timeout)
+    if code != 200 or not isinstance(body, list):
+        if args.json:
+            print(json.dumps({"http_status": code, "error": body}, indent=2))
+        else:
+            print(f"ERROR (HTTP {code}): {body}", file=sys.stderr)
+        return 2
+
+    ha_builds = [b for b in body if isinstance(b, dict) and b.get("ha_enabled")]
+    if args.json:
+        print(json.dumps(ha_builds, indent=2))
+        return 0
+
+    print(f"HA Forge Builds ({len(ha_builds)}):")
+    if not ha_builds:
+        print("  (none configured)")
+    for b in ha_builds:
+        print(
+            f"  - #{b.get('id')} [{b.get('software_type') or 'ffmpeg'}] {b.get('name')} "
+            f"status={b.get('status')} sync={b.get('ha_sync_state')} rev={b.get('ha_revision')} "
+            f"uuid={b.get('ha_build_uuid') or '-'}"
+        )
+    return 0
+
+
+def _cmd_verify_storage(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
+    code_list, storages = http_request_json(base_url, "/api/settings/storages", method="GET", token=token, timeout=args.timeout)
+    if code_list != 200 or not isinstance(storages, list):
+        if args.json:
+            print(json.dumps({"http_status": code_list, "error": storages}, indent=2))
+        else:
+            print(f"ERROR (HTTP {code_list}): {storages}", file=sys.stderr)
+        return 2
+
+    target = next(
+        (s for s in storages if isinstance(s, dict) and s.get("ha_storage_key") == args.key),
+        None,
+    )
+    if not target:
+        msg = f"HA shared storage with key '{args.key}' not found"
+        if args.json:
+            print(json.dumps({"status": "not_found", "detail": msg}, indent=2))
+        else:
+            print(f"ERROR: {msg}", file=sys.stderr)
+        return 2
+
+    code, report = http_request_json(
+        base_url,
+        f"/api/ha/storages/{target['id']}/verify-shared",
+        method="POST",
+        token=token,
+        timeout=max(args.timeout, 15.0),
+    )
+    if args.json:
+        print(json.dumps({"http_status": code, **(report if isinstance(report, dict) else {"body": report})}, indent=2))
+
+    if code != 200 or not isinstance(report, dict):
+        if not args.json:
+            print(f"ERROR (HTTP {code}): {report}", file=sys.stderr)
+        return 2
+
+    status = report.get("status")
+    if not args.json:
+        print(
+            f"Storage '{args.key}' -> status={status} fs={report.get('fs_type') or '-'} "
+            f"verified={report.get('verified_count', 0)} failed={report.get('failed_count', 0)} "
+            f"offline={report.get('offline_count', 0)}"
+        )
+    if status == "verified":
+        return 0
+    if status == "failed":
+        return 1
+    return 2
+
+
+def _cmd_parity(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
+    code, report = http_request_json(base_url, "/api/ha/parity", method="GET", token=token, timeout=max(args.timeout, 10.0))
+    if code != 200 or not isinstance(report, dict):
+        if args.json:
+            print(json.dumps({"http_status": code, "error": report}, indent=2))
+        else:
+            print(f"ERROR (HTTP {code}): {report}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        loc = report.get("local") or {}
+        print(
+            f"Local Node : {loc.get('ha_node_id') or '-'} "
+            f"(std={loc.get('broadcast_standard')}, smtp={loc.get('smtp_enabled')}, "
+            f"ha_builds={len(loc.get('ha_builds') or [])}, ha_storages={len(loc.get('ha_storages') or [])})"
+        )
+        peers = report.get("peers") or []
+        print(f"HA Peers ({len(peers)}):")
+        for p in peers:
+            print(f"  - {p.get('peer_name')} status={p.get('status')}")
+        warnings = report.get("warnings") or []
+        print(f"Parity Warnings ({len(warnings)}):")
+        for w in warnings:
+            print(f"  - [{w.get('severity', 'warning').upper()}] {w.get('code')}: {w.get('message')}")
+    return 0 if report.get("parity_ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ffmpeg-gui-ha",
@@ -272,6 +383,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_health = sub.add_parser("health", help="Query passive /api/ha/health/<key> endpoint (exit 0=200, 1=503, 2=404/err)")
     p_health.add_argument("key", help="HA trigger key")
 
+    sub.add_parser("builds", help="List HA-enabled Forge build profiles and sync states")
+
+    p_vst = sub.add_parser("verify-storage", help="Run multi-peer Shared Canary Probe on an HA media storage key")
+    p_vst.add_argument("key", help="HA shared storage key (ha_storage_key)")
+
+    sub.add_parser("parity", help="Show HA cluster parity status (SMTP, broadcast standard, Forge builds, shared storages)")
+
     return parser
 
 
@@ -284,6 +402,12 @@ def main(argv: Optional[list] = None) -> int:
         return _cmd_trigger(args)
     if args.command == "health":
         return _cmd_health(args)
+    if args.command == "builds":
+        return _cmd_builds(args)
+    if args.command == "verify-storage":
+        return _cmd_verify_storage(args)
+    if args.command == "parity":
+        return _cmd_parity(args)
     parser.print_help()
     return 2
 

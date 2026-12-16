@@ -341,7 +341,12 @@ class SoftwareManager:
                     "is_default": b.is_default,
                     "disk_usage_mb": b.disk_usage_mb,
                     "created_at": b.created_at.isoformat() if b.created_at else None,
-                    "referencing_services_count": ref_count
+                    "referencing_services_count": ref_count,
+                    "ha_enabled": bool(getattr(b, "ha_enabled", False)),
+                    "ha_build_uuid": getattr(b, "ha_build_uuid", None),
+                    "ha_revision": int(getattr(b, "ha_revision", 0) or 0),
+                    "ha_sync_state": getattr(b, "ha_sync_state", "synced") or "synced",
+                    "ha_sync_error": getattr(b, "ha_sync_error", None),
                 })
 
             # Check if installed binary is currently registered in builds
