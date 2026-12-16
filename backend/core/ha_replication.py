@@ -13,11 +13,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 try:
     from core.audit_logger import audit_logger
     from core.dependency_manager import dependency_manager
     from core.ha_manager import normalize_ip_str
+    from core.notification_manager import notification_manager
     from core.ha_parity import (
         _find_storage_for_path,
         resolve_service_build_id,
@@ -41,6 +43,7 @@ except ImportError:
     from backend.core.audit_logger import audit_logger
     from backend.core.dependency_manager import dependency_manager
     from backend.core.ha_manager import normalize_ip_str
+    from backend.core.notification_manager import notification_manager
     from backend.core.ha_parity import (
         _find_storage_for_path,
         resolve_service_build_id,
@@ -67,7 +70,9 @@ LOCK_HEARTBEAT_SECONDS = 60
 _PROVIDER_ID_KEYS = (
     "provider_service_id",
     "target_desktop_service_id",
+    "desktop_service_id",
     "pipewire_service_id",
+    "backup_service_id",
 )
 _ALSA_NUMERIC_RE = re.compile(r"^(?:plughw|hw):[0-9]+(?:,[0-9]+)?$", re.IGNORECASE)
 _HW_CODEC_HINTS = ("nvenc", "qsv", "vaapi", "cuvid")
@@ -83,6 +88,9 @@ _BUILD_NUMERIC_KEYS = (
 )
 _RUNTIME_CFG_KEYS = (
     "manual_fallback_active",
+    "notification_mute_mode",
+    "notification_mute_until",
+    "last_error",
 )
 
 
@@ -576,6 +584,10 @@ def serialize_ha_service_payload(db: Session, svc: Service, strict: bool = True)
             pass
 
     manual_fb = bool(raw_cfg.get("manual_fallback_active", False))
+    mute_mode = str(raw_cfg.get("notification_mute_mode") or "none").strip().lower()
+    if mute_mode not in ("none", "indefinite", "until"):
+        mute_mode = "none"
+    mute_until = raw_cfg.get("notification_mute_until") if mute_mode == "until" else None
     for rk in _RUNTIME_CFG_KEYS:
         raw_cfg.pop(rk, None)
 
@@ -586,23 +598,27 @@ def serialize_ha_service_payload(db: Session, svc: Service, strict: bool = True)
     _rewrite_providers_to_portable(db, raw_cfg, strict=strict)
 
     local_node_id, _ = get_local_ha_node_info(db)
+    settings = db.query(SystemSettings).first()
+    source_bstd = (getattr(settings, "broadcast_standard", None) or "50hz") if settings else "50hz"
     payload: Dict[str, Any] = {
         "ha_uuid": svc.ha_uuid,
         "ha_revision": int(svc.ha_revision or 1),
         "ha_origin_node": svc.ha_origin_node or local_node_id,
         "name": svc.name,
+        "alias": getattr(svc, "alias", None),
         "service_type": stype,
-        "ha_mode": svc.ha_mode or "master_only",
+        "ha_policy": getattr(svc, "ha_policy", None) or "master_only",
         "ha_trigger_key": svc.ha_trigger_key,
-        "ha_health_critical": bool(getattr(svc, "ha_health_critical", False)),
-        "video_standard": getattr(svc, "video_standard", None),
+        "ha_critical_for_health": bool(getattr(svc, "ha_critical_for_health", False)),
+        "source_broadcast_standard": source_bstd,
         "ha_build_uuid": ha_build_uuid,
         "ha_build_name": ha_build_name,
         "ha_build_revision": ha_build_revision,
         "config": raw_cfg,
         "runtime": {
-            "ha_armed": bool(getattr(svc, "ha_armed", True)),
-            "notification_muted": bool(getattr(svc, "notification_muted", False)),
+            "ha_desired_running": bool(getattr(svc, "ha_desired_running", True)),
+            "notification_mute_mode": mute_mode,
+            "notification_mute_until": mute_until,
             "manual_fallback_active": manual_fb,
         },
     }
@@ -614,11 +630,11 @@ def compute_ha_service_config_hash(payload: Dict[str, Any]) -> str:
     """Compute a deterministic SHA-256 digest over portable service configuration fields."""
     canonical_subset = {
         "name": payload.get("name"),
+        "alias": payload.get("alias"),
         "service_type": payload.get("service_type") or "ffmpeg_stream",
-        "ha_mode": payload.get("ha_mode") or "master_only",
+        "ha_policy": payload.get("ha_policy") or "master_only",
         "ha_trigger_key": payload.get("ha_trigger_key"),
-        "ha_health_critical": bool(payload.get("ha_health_critical", False)),
-        "video_standard": payload.get("video_standard"),
+        "ha_critical_for_health": bool(payload.get("ha_critical_for_health", False)),
         "ha_build_uuid": payload.get("ha_build_uuid"),
         "config": payload.get("config") or {},
     }
@@ -886,13 +902,13 @@ def resolve_portable_ha_service_locally(
     # 7. Broadcast standard + HW + ALSA hints (non-blocking)
     settings = db.query(SystemSettings).first()
     local_bstd = (getattr(settings, "broadcast_standard", None) or "50hz") if settings else "50hz"
-    incoming_vstd = payload.get("video_standard")
-    if incoming_vstd and incoming_vstd != local_bstd:
+    incoming_bstd = payload.get("source_broadcast_standard")
+    if incoming_bstd and incoming_bstd != local_bstd:
         warnings.append(
             {
                 "code": "BROADCAST_STD_MISMATCH_WARNING",
                 "severity": "warning",
-                "message": f"Service video_standard '{incoming_vstd}' differs from node standard '{local_bstd}'.",
+                "message": f"Source node broadcast_standard '{incoming_bstd}' differs from local node '{local_bstd}'.",
             }
         )
     warnings.extend(_scan_hw_warnings(cfg))
@@ -1284,46 +1300,59 @@ def apply_inbound_ha_service_sync(
     runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
     if "manual_fallback_active" in runtime:
         local_cfg["manual_fallback_active"] = bool(runtime["manual_fallback_active"])
+    mute_mode = str(runtime.get("notification_mute_mode") or "none").strip().lower()
+    mute_until = runtime.get("notification_mute_until") if mute_mode == "until" else None
+    if mute_mode in ("indefinite", "until"):
+        local_cfg["notification_mute_mode"] = mute_mode
+        if mute_until:
+            local_cfg["notification_mute_until"] = mute_until
+        else:
+            local_cfg.pop("notification_mute_until", None)
+    else:
+        local_cfg.pop("notification_mute_mode", None)
+        local_cfg.pop("notification_mute_until", None)
+
+    desired_running = runtime.get("ha_desired_running", runtime.get("ha_armed"))
 
     created = svc is None
     safe_name = _dedupe_service_name(db, str(payload.get("name") or f"HA-{ha_uuid[:8]}"), ha_uuid)
     if created:
         svc = Service(
             name=safe_name,
+            alias=payload.get("alias"),
             service_type=payload.get("service_type") or "ffmpeg_stream",
-            command=None,
             status="stopped",
             config=local_cfg,
             ha_enabled=True,
-            ha_mode=payload.get("ha_mode") or "master_only",
+            ha_policy=payload.get("ha_policy") or "master_only",
             ha_uuid=ha_uuid,
             ha_trigger_key=payload.get("ha_trigger_key"),
-            ha_health_critical=bool(payload.get("ha_health_critical", False)),
-            ha_armed=bool(runtime.get("ha_armed", True)),
+            ha_critical_for_health=bool(payload.get("ha_critical_for_health", False)),
+            ha_desired_running=bool(True if desired_running is None else desired_running),
             ha_revision=incoming_rev,
             ha_origin_node=payload.get("ha_origin_node"),
             ha_sync_state="synced",
             ha_sync_error=None,
             ha_config_hash=incoming_hash,
-            notification_muted=bool(runtime.get("notification_muted", False)),
-            video_standard=payload.get("video_standard"),
         )
         db.add(svc)
         db.flush()
     else:
         svc.name = safe_name
+        if "alias" in payload:
+            svc.alias = payload.get("alias")
         svc.service_type = payload.get("service_type") or svc.service_type
         svc.config = local_cfg
+        try:
+            flag_modified(svc, "config")
+        except Exception:
+            pass
         svc.ha_enabled = True
-        svc.ha_mode = payload.get("ha_mode") or svc.ha_mode
+        svc.ha_policy = payload.get("ha_policy") or svc.ha_policy
         svc.ha_trigger_key = payload.get("ha_trigger_key")
-        svc.ha_health_critical = bool(payload.get("ha_health_critical", False))
-        if "ha_armed" in runtime:
-            svc.ha_armed = bool(runtime["ha_armed"])
-        if "notification_muted" in runtime:
-            svc.notification_muted = bool(runtime["notification_muted"])
-        if "video_standard" in payload:
-            svc.video_standard = payload["video_standard"]
+        svc.ha_critical_for_health = bool(payload.get("ha_critical_for_health", False))
+        if desired_running is not None:
+            svc.ha_desired_running = bool(desired_running)
         svc.ha_revision = incoming_rev
         svc.ha_origin_node = payload.get("ha_origin_node")
         svc.ha_sync_state = "synced"
@@ -1332,13 +1361,21 @@ def apply_inbound_ha_service_sync(
         db.flush()
 
     try:
+        notification_manager.set_service_mute(
+            svc.id,
+            mute_mode if mute_mode in ("indefinite", "until") else "none",
+            mute_until,
+        )
+    except Exception:
+        pass
+
+    try:
         dependency_manager.sync_auto_dependencies(
             "service",
             svc.id,
             local_cfg.get("input_config"),
             local_cfg.get("output_config"),
-            db_session=db,
-            config=local_cfg,
+            db,
         )
     except Exception:
         pass
@@ -1436,7 +1473,7 @@ def apply_inbound_runtime_state_sync(
     source_peer_name: str = "peer",
     source_ip: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Apply non-revision runtime toggles (ha_armed, notification_muted, manual_fallback_active)."""
+    """Apply non-revision runtime toggles (ha_desired_running, notification mute, manual_fallback_active)."""
     ha_uuid = str(payload.get("ha_uuid") or "").strip()
     svc = db.query(Service).filter(Service.ha_uuid == ha_uuid).first() if ha_uuid else None
     if not svc:
@@ -1444,31 +1481,65 @@ def apply_inbound_runtime_state_sync(
 
     changed: Dict[str, Any] = {}
     fallback_target: Optional[str] = None
+    mute_changed: Optional[Tuple[str, Optional[str]]] = None
 
-    if "ha_armed" in payload and payload["ha_armed"] is not None:
-        new_armed = bool(payload["ha_armed"])
-        if bool(svc.ha_armed) != new_armed:
-            changed["ha_armed"] = {"old": bool(svc.ha_armed), "new": new_armed}
-            svc.ha_armed = new_armed
+    raw_desired = payload.get("ha_desired_running", payload.get("ha_armed"))
+    if raw_desired is not None:
+        new_armed = bool(raw_desired)
+        if bool(svc.ha_desired_running) != new_armed:
+            changed["ha_desired_running"] = {"old": bool(svc.ha_desired_running), "new": new_armed}
+            svc.ha_desired_running = new_armed
 
-    if "notification_muted" in payload and payload["notification_muted"] is not None:
-        new_muted = bool(payload["notification_muted"])
-        if bool(svc.notification_muted) != new_muted:
-            changed["notification_muted"] = {"old": bool(svc.notification_muted), "new": new_muted}
-            svc.notification_muted = new_muted
+    cfg = copy.deepcopy(svc.config if isinstance(svc.config, dict) else {})
+    cfg_dirty = False
+
+    if "notification_mute_mode" in payload and payload["notification_mute_mode"] is not None:
+        new_mode = str(payload["notification_mute_mode"]).strip().lower()
+        if new_mode not in ("none", "indefinite", "until"):
+            new_mode = "none"
+        new_until = payload.get("notification_mute_until") if new_mode == "until" else None
+        old_mode = str(cfg.get("notification_mute_mode") or "none").strip().lower()
+        old_until = cfg.get("notification_mute_until")
+        if old_mode != new_mode or old_until != new_until:
+            if new_mode == "none":
+                cfg.pop("notification_mute_mode", None)
+                cfg.pop("notification_mute_until", None)
+            else:
+                cfg["notification_mute_mode"] = new_mode
+                if new_until:
+                    cfg["notification_mute_until"] = new_until
+                else:
+                    cfg.pop("notification_mute_until", None)
+            cfg_dirty = True
+            changed["notification_mute"] = {
+                "old": {"mode": old_mode, "until": old_until},
+                "new": {"mode": new_mode, "until": new_until},
+            }
+            mute_changed = (new_mode, new_until)
 
     if "manual_fallback_active" in payload and payload["manual_fallback_active"] is not None:
         new_fb = bool(payload["manual_fallback_active"])
-        cfg = copy.deepcopy(svc.config if isinstance(svc.config, dict) else {})
         old_fb = bool(cfg.get("manual_fallback_active", False))
         if old_fb != new_fb:
             cfg["manual_fallback_active"] = new_fb
-            svc.config = cfg
+            cfg_dirty = True
             changed["manual_fallback_active"] = {"old": old_fb, "new": new_fb}
             fallback_target = "fallback" if new_fb else "primary"
 
+    if cfg_dirty:
+        svc.config = cfg
+        try:
+            flag_modified(svc, "config")
+        except Exception:
+            pass
+
     if changed:
         db.commit()
+        if mute_changed is not None:
+            try:
+                notification_manager.set_service_mute(svc.id, mute_changed[0], mute_changed[1])
+            except Exception:
+                pass
         audit_logger.log(
             action="HA_RUNTIME_STATE_SYNCED",
             target_type="service",
@@ -1487,5 +1558,6 @@ def apply_inbound_runtime_state_sync(
         "ha_uuid": ha_uuid,
         "changed": changed,
         "fallback_target": fallback_target,
-        "ha_armed_changed": "ha_armed" in changed,
+        "mute_changed": list(mute_changed) if mute_changed is not None else None,
+        "ha_desired_running_changed": "ha_desired_running" in changed,
     }
