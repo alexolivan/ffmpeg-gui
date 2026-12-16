@@ -3121,7 +3121,8 @@
       "unmarkHaTooltip": "Remove HA cluster profile flag",
       "markHaTooltip": "Mark as HA cluster profile & replicate recipe",
       "syncNowBtn": "SYNC HA RECIPES",
-      "syncing": "SYNCING..."
+      "syncing": "SYNCING...",
+      "syncSummary": "Pushed: {{pushed}}, Unchanged: {{unchanged}}, Conflicts: {{conflicts}}, Failed: {{failed}}"
     },
     "storages": {
       "sharedToggle": "HA Shared Storage (NFS / CIFS cluster mount)",

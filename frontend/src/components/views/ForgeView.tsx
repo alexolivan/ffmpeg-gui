@@ -265,6 +265,10 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
   const [compileModalBuild, setCompileModalBuild] = React.useState<BuildProfile | null>(null);
   const [rollbackModalBuild, setRollbackModalBuild] = React.useState<BuildProfile | null>(null);
   const [isSyncingHaBuilds, setIsSyncingHaBuilds] = React.useState(false);
+  const [haSyncFeedback, setHaSyncFeedback] = React.useState<{
+    text: string;
+    tone: 'ok' | 'warn' | 'err';
+  } | null>(null);
   const [storages, setStorages] = React.useState<any[]>(initialStorages);
 
   useEffect(() => {
@@ -439,7 +443,27 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
                 onClick={async () => {
                   setIsSyncingHaBuilds(true);
                   try {
-                    await handleSyncHaBuilds();
+                    const res = await handleSyncHaBuilds();
+                    const d = res?.data;
+                    if (res?.ok && d && typeof d === 'object') {
+                      const pushed = Number(d.pushed || 0);
+                      const unchanged = Number(d.unchanged || 0);
+                      const conflicts = Number(d.conflicts || 0);
+                      const failed = Number(d.failed || 0);
+                      const firstIssue = Array.isArray(d.details)
+                        ? d.details.find((it: any) => it && (it.error || it.detail || it.status === 'failed' || it.status === 'SYNC_CONFLICT'))
+                        : null;
+                      const extra = firstIssue ? ` (${firstIssue.peer || ''}: ${firstIssue.error || firstIssue.detail || firstIssue.status})` : '';
+                      const summaryText = t(
+                        'ha.builds.syncSummary',
+                        'Pushed: {{pushed}}, Unchanged: {{unchanged}}, Conflicts: {{conflicts}}, Failed: {{failed}}',
+                        { pushed, unchanged, conflicts, failed }
+                      ) + extra;
+                      setHaSyncFeedback({
+                        text: summaryText,
+                        tone: failed > 0 ? 'err' : conflicts > 0 ? 'warn' : 'ok',
+                      });
+                    }
                   } finally {
                     setIsSyncingHaBuilds(false);
                   }
@@ -470,6 +494,27 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
           </div>
         )}
       </div>
+
+      {haSyncFeedback && (
+        <div
+          className={`mb-5 px-3.5 py-2.5 rounded-xl border text-xs font-mono flex items-center justify-between gap-3 ${
+            haSyncFeedback.tone === 'err'
+              ? 'bg-red-500/10 border-red-500/30 text-red-400'
+              : haSyncFeedback.tone === 'warn'
+                ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+          }`}
+        >
+          <span className="break-all">{haSyncFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setHaSyncFeedback(null)}
+            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-bold cursor-pointer shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {(() => {
         const isReady = Boolean(buildDeps?.all_required_met);

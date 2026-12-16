@@ -651,6 +651,7 @@ def apply_inbound_ha_build_sync(db: Session, payload: Dict[str, Any], peer_label
             is_managed=True,
             build_options=build_opts,
             sdk_paths=resolved_sdks or None,
+            install_path="",
             status="pending",
             is_default=False,
             storage_id=default_build_storage.id if default_build_storage else None,
@@ -660,6 +661,12 @@ def apply_inbound_ha_build_sync(db: Session, payload: Dict[str, Any], peer_label
         )
         db.add(existing)
         db.flush()
+        storage_root = (
+            os.path.abspath(default_build_storage.path)
+            if default_build_storage and getattr(default_build_storage, "path", None)
+            else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ffmpeg_builds")
+        )
+        existing.install_path = os.path.join(storage_root, str(existing.id), "install")
     else:
         existing.name = name
         existing.source_type = source_type

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.2] - 2026-12-16
+
+### Fixed
+- **Inbound HA Build Sync on Migrated SQLite DBs (`ha_parity.py`, `peer_manager.py`)**: Set non-null `install_path` (computed via `build_manager.get_install_path()`) when inserting incoming `HA_BUILD_SYNC` / `HA_BUILD_PULL` profiles, resolving `IntegrityError: NOT NULL constraint failed: software_builds.install_path` on migrated nodes; added safe `db_session.rollback()` around `_reconcile_ha_builds_on_peer_sync()` so transient sync errors cannot poison the Peer Federation polling session, and included legacy `source_type IS NULL` rows in `push_ha_builds_to_peers()`.
+- **Forge `SYNC HA RECIPES` Feedback Banner (`ForgeView.tsx`, `en`/`es`/`ca`)**: Displayed inline summary (`pushed`, `unchanged`, `conflicts`, `failed`, and first peer error/conflict detail) after manually triggering HA recipe sync.
+
 ## [3.3.1] - 2026-12-16
 
 ### Fixed
