@@ -631,24 +631,32 @@ export const DesktopConfigForm: React.FC<DesktopConfigFormProps> = ({
 
           <div className="space-y-3">
             {/* Auto Start Toggle */}
-            <div className="flex items-center justify-between p-3 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)]">
+            <div className={`flex items-center justify-between p-3 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] ${haEnabled && haPolicy === 'master_only' ? 'opacity-50' : ''}`}>
               <div>
-                <p className="text-xs font-bold text-[var(--text-primary)]">
-                  {t('services.autoStart', 'Auto-start on Boot')}
-                </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-xs font-bold text-[var(--text-primary)]">
+                    {t('services.autoStart', 'Auto-start on Boot')}
+                  </p>
+                  {haEnabled && haPolicy === 'master_only' && (
+                    <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
+                      {t('ha.form.managedByHaBadge', 'Managed by HA')}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-[var(--text-secondary)]">
                   {t('services.autoStartDesc', 'Automatically start this desktop server when ffmpeg-gui boots up')}
                 </p>
               </div>
               <input
                 type="checkbox"
-                checked={autoStart}
+                disabled={haEnabled && haPolicy === 'master_only'}
+                checked={!(haEnabled && haPolicy === 'master_only') && autoStart}
                 onChange={(e) => setAutoStart(e.target.checked)}
-                className="w-4 h-4 accent-brand-lime cursor-pointer"
+                className="w-4 h-4 accent-brand-lime cursor-pointer disabled:cursor-not-allowed"
               />
             </div>
 
-            {autoStart && (
+            {(autoStart || (haEnabled && haPolicy === 'master_only')) && (
               <div className="grid grid-cols-2 gap-3 pl-3">
                 <div className="p-3 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] flex items-center justify-between">
                   <div>

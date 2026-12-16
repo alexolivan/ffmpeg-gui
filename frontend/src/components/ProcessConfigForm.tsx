@@ -2356,6 +2356,7 @@ const hasNDICodecIncompatibility = isNDIOutput && (
                   logsStorages={storages.filter((s: any) => s.type === 'logs')}
                   allow_auto_start_deps={config.allow_auto_start_deps}
                   allow_auto_stop_deps={config.allow_auto_stop_deps}
+                  haManagedBoot={Boolean(config.ha_enabled) && (config.ha_policy || 'master_only') === 'master_only'}
                   onChange={handleLifecycleOrSchedulingChange}
                 />
               )}
