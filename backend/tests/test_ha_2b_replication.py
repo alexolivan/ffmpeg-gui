@@ -713,3 +713,49 @@ class TestHa2BReplication(unittest.TestCase):
             self.assertEqual(snap["ha_services"][0]["ha_uuid"], "snap-uuid-1")
             self.assertEqual(len(snap["ha_tombstones"]), 1)
             self.assertEqual(snap["ha_tombstones"][0]["ha_uuid"], "tomb-uuid-1")
+
+    def test_10_lock_rest_endpoints_acquire_renew_release(self):
+        with self.TestSession() as db:
+            ice_b = db.query(SoftwareBuild).filter(SoftwareBuild.ha_build_uuid == "build-ice-ha-uuid").first()
+            svc = Service(
+                name="REST Lock Icecast",
+                service_type="icecast_server",
+                ha_enabled=True,
+                ha_uuid="rest-lock-uuid-1",
+                ha_revision=1,
+                ha_trigger_key="vip_master",
+                config={
+                    "ffmpeg_build_id": ice_b.id,
+                    "icecast_config": {"listen_sockets": [{"bind_address": "127.0.0.1", "port": 7050}]},
+                },
+            )
+            db.add(svc)
+            db.add(
+                PeerRemoteNode(
+                    name="PeerLockTest",
+                    base_url="http://127.0.0.1:9996",
+                    token_id="tok-lock",
+                    secret_key="test-ha2b-secret-key-04",
+                    allow_ha_replication=True,
+                )
+            )
+            db.commit()
+            svc_id = svc.id
+
+        import main as main_mod
+        with patch.object(main_mod.peer_manager, "_send_rpc_to_node", return_value=(True, {"granted": True}, None)):
+            with TestClient(main_mod.app) as client:
+                r_acq = client.post(f"/api/ha/services/{svc_id}/lock/acquire", json={"allow_degraded": True})
+                self.assertEqual(r_acq.status_code, 200)
+                acq_data = r_acq.json()
+                self.assertTrue(acq_data["granted"])
+                tok = acq_data["lock"]["lock_token"]
+                self.assertTrue(tok)
+
+                r_ren = client.post(f"/api/ha/services/{svc_id}/lock/renew", json={"lock_token": tok})
+                self.assertEqual(r_ren.status_code, 200)
+                self.assertTrue(r_ren.json()["granted"])
+
+                r_rel = client.post(f"/api/ha/services/{svc_id}/lock/release", json={"lock_token": tok})
+                self.assertEqual(r_rel.status_code, 200)
+                self.assertTrue(r_rel.json()["released"])

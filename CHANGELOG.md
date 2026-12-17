@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.1] - 2026-12-17
+
+### Fixed
+- **HA Distributed Edit Lock `uuid` Import (`peer_manager.py`)**: Added missing `import uuid` in `PeerManager.acquire_ha_edit_lock` (which threw `NameError: name 'uuid' is not defined` when opening HA service edit modals) and hardened `HAEditLock` fallback import path, verified via end-to-end REST API lock acquire/renew/release tests (`test_10_lock_rest_endpoints_acquire_renew_release`).
+- **HA Replication Audit Origin (`ha_replication.py`)**: Switched `HA_SERVICE_REPLICATED`, `HA_SERVICE_SYNC_CONFLICT`, `HA_SERVICE_CLUSTER_DELETED`, and `HA_RUNTIME_STATE_SYNCED` audit log entries from `channel="peer"` to `channel="system"` so `Logs & Activity` shows the `System` origin badge instead of falling back to `CLI`.
+
 ## [3.4.0] - 2026-12-16
 
 ### Added
