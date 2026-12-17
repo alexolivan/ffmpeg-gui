@@ -118,6 +118,17 @@ def get_local_ha_node_info(db: Session) -> Tuple[str, str]:
     return node_id, node_name
 
 
+def get_local_ha_weight(db: Session) -> int:
+    """Return local numeric HA election priority weight clamped to [1, 10000]."""
+    settings = db.query(SystemSettings).first()
+    raw_weight = getattr(settings, "ha_weight", 100) if settings else 100
+    try:
+        weight = int(raw_weight if raw_weight is not None else 100)
+    except (TypeError, ValueError):
+        weight = 100
+    return max(1, min(10000, weight))
+
+
 def cleanup_expired_locks(db: Session, ha_uuid: Optional[str] = None) -> int:
     """Remove expired HAEditLock rows globally or for a specific ha_uuid."""
     now = datetime.datetime.utcnow()

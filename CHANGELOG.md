@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.2] - 2026-12-17
+
+### Fixed
+- **Numeric `ha_weight` SSOT Helper (`get_local_ha_weight`)**: Added `get_local_ha_weight(db)` in `backend/core/ha_replication.py` and updated `HAManager.poll_once()`, `PeerManager` (`PING` RPC), and `GET /api/ha/election/status` to read the clamped integer `SystemSettings.ha_weight` instead of unpacking `get_local_ha_node_info(db)` (which returns `(ha_node_id, node_name)` and caused `int(node_name)` `ValueError` failures in HA-3A election rounds).
+- **Election Quorum Metadata Initialization (`HAElectionCoordinator.evaluate_trigger_election`)**: Populated `voters_total`, `quorum_required`, and `quorum_warning` (`EVEN_QUORUM_NO_FAULT_TOLERANCE` / `SOLO_ELECTION_NODE`) inside `ElectionRuntimeState` immediately after `compute_quorum_meta`, and hardened `local_weight` parsing with fallback to `100`.
+
 ## [3.5.1] - 2026-12-17
 
 ### Fixed

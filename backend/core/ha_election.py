@@ -334,6 +334,10 @@ class HAElectionCoordinator:
         eligible_peers = self.get_eligible_voter_peers(db, trig)
         voters_total = 1 + len(eligible_peers)
         quorum_req, quorum_warning = compute_quorum_meta(voters_total)
+        try:
+            safe_local_weight = max(1, int(local_weight if local_weight is not None else 100))
+        except (TypeError, ValueError):
+            safe_local_weight = 100
 
         peer_snapshots = [
             {
@@ -354,6 +358,9 @@ class HAElectionCoordinator:
         # Check active local voter lease before contesting
         with self._lock:
             self._prune_expired_leases_locked(now_m)
+            rt.voters_total = voters_total
+            rt.quorum_required = quorum_req
+            rt.quorum_warning = quorum_warning
             existing_local_lease = self._voter_leases.get(key)
             known_leader = existing_local_lease.leader_node_id if existing_local_lease else rt.leader_node_id
             cold_yielded = rt.cold_start_yielded_once
@@ -372,9 +379,9 @@ class HAElectionCoordinator:
                 if not seen_recent:
                     continue
                 peer_rank = (ps["ha_weight"], ps["ha_node_id"])
-                local_rank = (int(local_weight), local_node_id)
-                if ps["ha_weight"] > int(local_weight) or (
-                    ps["ha_weight"] == int(local_weight) and ps["ha_node_id"] and peer_rank > local_rank
+                local_rank = (safe_local_weight, local_node_id)
+                if ps["ha_weight"] > safe_local_weight or (
+                    ps["ha_weight"] == safe_local_weight and ps["ha_node_id"] and peer_rank > local_rank
                 ):
                     superior_live = True
                     break
@@ -392,7 +399,7 @@ class HAElectionCoordinator:
         vote_req = {
             "trigger_key": key,
             "candidate_node_id": local_node_id,
-            "candidate_weight": int(local_weight),
+            "candidate_weight": safe_local_weight,
             "candidate_state": "active" if is_currently_active else "promoting",
             "epoch": next_epoch,
             "lease_ttl_seconds": lease_ttl,

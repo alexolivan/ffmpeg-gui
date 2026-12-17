@@ -564,11 +564,11 @@ class HAManager:
             return {"status": "ERROR", "detail": "HAManager not configured"}
         try:
             from database.models import HATrigger
-            from core.ha_replication import get_local_ha_node_info
+            from core.ha_replication import get_local_ha_node_info, get_local_ha_weight
             from core.peer_manager import peer_manager
         except ImportError:
             from backend.database.models import HATrigger
-            from backend.core.ha_replication import get_local_ha_node_info
+            from backend.core.ha_replication import get_local_ha_node_info, get_local_ha_weight
             from backend.core.peer_manager import peer_manager
 
         with self.db_session_factory() as db:
@@ -643,11 +643,11 @@ class HAManager:
             return []
         try:
             from database.models import HATrigger
-            from core.ha_replication import get_local_ha_node_info
+            from core.ha_replication import get_local_ha_node_info, get_local_ha_weight
             from core.peer_manager import peer_manager
         except ImportError:
             from backend.database.models import HATrigger
-            from backend.core.ha_replication import get_local_ha_node_info
+            from backend.core.ha_replication import get_local_ha_node_info, get_local_ha_weight
             from backend.core.peer_manager import peer_manager
 
         transitions: List[Tuple[str, str, str]] = []
@@ -672,7 +672,8 @@ class HAManager:
             def _eval_elections() -> Dict[str, Tuple[bool, bool]]:
                 out: Dict[str, Tuple[bool, bool]] = {}
                 with self.db_session_factory() as edb:
-                    local_nid, local_w = get_local_ha_node_info(edb)
+                    local_nid, _ = get_local_ha_node_info(edb)
+                    local_w = get_local_ha_weight(edb)
                     for e_key, comm_s in election_items:
                         etrow = edb.query(HATrigger).filter(HATrigger.key == e_key).first()
                         if etrow:
