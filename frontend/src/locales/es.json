@@ -1263,8 +1263,11 @@
       "copyToken": "Copiar Token",
       "tokenCopied": "¡Copiado!",
       "tableAlias": "Alias / Nodo Remoto",
+      "tablePeerEndpoint": "Peer / Endpoint",
       "tableTokenId": "ID de Token",
       "tableStatus": "Estado",
+      "tableServices": "Servicios",
+      "servicesCount": "{{count}} servicios",
       "tableCreatedAt": "Fecha Creación",
       "tableLastUsedAt": "Último Uso",
       "tableActions": "Acciones",
@@ -3105,7 +3108,8 @@
       "weightTitle": "Peso HA del Peer",
       "inboundHaCol": "Consentimiento HA y SSL",
       "replicationShort": "HA",
-      "sslShort": "SSL"
+      "sslShort": "SSL",
+      "advancedOptions": "Opciones HA"
     },
     "form": {
       "sectionTitle": "Alta Disponibilidad (HA)",

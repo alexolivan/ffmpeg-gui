@@ -60,9 +60,14 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
 
-  // Syncing tracking per peer id
+  // Syncing & UI row state per peer id
   const [syncingId, setSyncingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [updatingHaId, setUpdatingHaId] = useState<number | null>(null);
+  const [expandedPeerIds, setExpandedPeerIds] = useState<Record<number, boolean>>({});
+
+  const toggleExpanded = (id: number) =>
+    setExpandedPeerIds((prev) => ({ ...prev, [id]: !prev[id] }));
 
   const fetchPeers = async () => {
     setLoading(true);
@@ -170,6 +175,7 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
     peer: RemotePeerNode,
     patch: Partial<Pick<RemotePeerNode, 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight'>>
   ) => {
+    setUpdatingHaId(peer.id);
     try {
       const res = await fetch(`${API}/api/peers/remote-nodes/${peer.id}`, {
         method: 'PUT',
@@ -181,6 +187,8 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
       }
     } catch (err) {
       console.error('Error updating remote peer HA consent:', err);
+    } finally {
+      setUpdatingHaId(null);
     }
   };
 
@@ -266,21 +274,55 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
-          {peers.map((peer) => {
-            const isSyncing = syncingId === peer.id;
-            const isDeleting = deletingId === peer.id;
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-[var(--glass-border)] text-[10px] uppercase font-bold text-text-secondary tracking-wider">
+                <th className="pb-2.5 px-2">{t('settings.peers.tablePeerEndpoint', 'Peer / Endpoint')}</th>
+                <th className="pb-2.5 px-2">{t('settings.peers.tableStatus', 'Status')}</th>
+                <th className="pb-2.5 px-2">{t('ha.peers.inboundHaCol', 'HA Consent & SSL')}</th>
+                <th className="pb-2.5 px-2">{t('settings.peers.tableServices', 'Services')}</th>
+                <th className="pb-2.5 px-2">{t('settings.peers.lastSeen', 'Last Seen')}</th>
+                <th className="pb-2.5 px-2 text-right">{t('settings.peers.tableActions', 'Actions')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--glass-border)]">
+              {peers.map((peer) => {
+                const isSyncing = syncingId === peer.id;
+                const isDeleting = deletingId === peer.id;
+                const isUpdatingHa = updatingHaId === peer.id;
+                const isExpanded = Boolean(expandedPeerIds[peer.id]);
+                const svcList = Array.isArray(peer.cached_services_json) ? peer.cached_services_json : [];
+                const svcCount = svcList.length;
 
-            return (
-              <div
-                key={peer.id}
-                className="p-4 bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-xl space-y-3 hover:border-[var(--glass-border-hover)] transition-all"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--glass-border)] pb-2.5">
-                  <div className="flex items-center gap-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-xs text-[var(--text-primary)]">{peer.name}</span>
+                return (
+                  <React.Fragment key={peer.id}>
+                    <tr className="hover:bg-[var(--input-bg)]/50 transition-colors">
+                      {/* Peer / Endpoint */}
+                      <td className="py-2.5 px-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-[var(--text-primary)] truncate max-w-[220px]" title={peer.name}>
+                            {peer.name}
+                          </span>
+                          {peer.last_error && (
+                            <span
+                              className="text-amber-400 text-[11px] shrink-0 cursor-help"
+                              title={peer.last_error}
+                            >
+                              ⚠️
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className="text-[10px] text-text-secondary font-mono block truncate max-w-[240px]"
+                          title={peer.base_url}
+                        >
+                          {peer.base_url}
+                        </span>
+                      </td>
+
+                      {/* Status */}
+                      <td className="py-2.5 px-2 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
                             peer.status === 'online'
@@ -300,124 +342,154 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
                             <>🔴 {t('settings.peers.statusOffline', 'Offline')}</>
                           )}
                         </span>
-                      </div>
-                      <span className="text-[10px] text-text-secondary font-mono block mt-0.5">
-                        {peer.base_url}
-                      </span>
-                    </div>
-                  </div>
+                      </td>
 
-                  {/* Actions */}
-                  <div className="flex items-center gap-2 self-end sm:self-auto">
-                    <button
-                      type="button"
-                      disabled={isSyncing}
-                      onClick={() => handleSyncNode(peer.id)}
-                      className="px-2.5 py-1 bg-brand-blue/10 hover:bg-brand-blue/20 text-brand-blue border border-brand-blue/30 rounded text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
-                    >
-                      <RefreshIcon size={12} className={isSyncing ? 'animate-spin' : ''} />
-                      {isSyncing ? t('settings.peers.syncing', 'Syncing...') : t('settings.peers.syncBtn', 'Sincronizar')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isDeleting}
-                      onClick={() => handleDeleteNode(peer)}
-                      className="px-2.5 py-1 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
-                    >
-                      <TrashIcon size={12} />
-                      {t('settings.peers.unlinkBtn', 'Desvincular')}
-                    </button>
-                  </div>
-                </div>
+                      {/* HA Consent & SSL */}
+                      <td className="py-2.5 px-2">
+                        <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                          <label
+                            className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-primary)]"
+                            title={t('ha.peers.allowReplication', 'Allow HA Replication')}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={isUpdatingHa}
+                              checked={Boolean(peer.allow_ha_replication)}
+                              onChange={(e) =>
+                                handleUpdatePeerHa(peer, { allow_ha_replication: e.target.checked })
+                              }
+                              className="w-3.5 h-3.5 rounded accent-brand-orange cursor-pointer"
+                            />
+                            <span>{t('ha.peers.replicationShort', 'HA')}</span>
+                          </label>
+                          <label
+                            className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-primary)]"
+                            title={t('ha.peers.sslSync', 'Auto SSL Sync')}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={isUpdatingHa}
+                              checked={Boolean(peer.ha_ssl_sync_enabled)}
+                              onChange={(e) =>
+                                handleUpdatePeerHa(peer, { ha_ssl_sync_enabled: e.target.checked })
+                              }
+                              className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer"
+                            />
+                            <span>{t('ha.peers.sslShort', 'SSL')}</span>
+                          </label>
+                        </div>
+                      </td>
 
-                {/* HA-1 Replication & SSL Sync Consent */}
-                <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] text-[11px]">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--text-primary)]">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(peer.allow_ha_replication)}
-                      onChange={(e) =>
-                        handleUpdatePeerHa(peer, { allow_ha_replication: e.target.checked })
-                      }
-                      className="w-3.5 h-3.5 rounded accent-brand-orange cursor-pointer"
-                    />
-                    <span className="font-semibold">{t('ha.peers.allowReplication', 'Allow HA Replication')}</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--text-primary)]">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(peer.ha_ssl_sync_enabled)}
-                      onChange={(e) =>
-                        handleUpdatePeerHa(peer, { ha_ssl_sync_enabled: e.target.checked })
-                      }
-                      className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer"
-                    />
-                    <span className="font-semibold">{t('ha.peers.sslSync', 'Auto SSL Sync')}</span>
-                  </label>
-                  <div className="flex items-center gap-1.5 ml-auto">
-                    <input
-                      type="text"
-                      defaultValue={peer.ha_group || ''}
-                      placeholder={t('ha.peers.groupPlaceholder', 'HA group')}
-                      onBlur={(e) => {
-                        const val = e.target.value.trim();
-                        if (val !== (peer.ha_group || '')) {
-                          handleUpdatePeerHa(peer, { ha_group: val });
-                        }
-                      }}
-                      className="w-24 bg-[var(--input-bg)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)]"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={10000}
-                      defaultValue={peer.ha_weight ?? 100}
-                      onBlur={(e) => {
-                        const w = parseInt(e.target.value, 10) || 100;
-                        if (w !== (peer.ha_weight ?? 100)) {
-                          handleUpdatePeerHa(peer, { ha_weight: w });
-                        }
-                      }}
-                      title={t('ha.peers.weightTitle', 'HA Peer Weight')}
-                      className="w-16 bg-[var(--input-bg)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)]"
-                    />
-                  </div>
-                </div>
+                      {/* Services dropdown toggle */}
+                      <td className="py-2.5 px-2 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpanded(peer.id)}
+                          aria-expanded={isExpanded}
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-bold transition-all cursor-pointer ${
+                            isExpanded || svcCount > 0
+                              ? 'bg-brand-blue/10 border-brand-blue/30 text-brand-blue hover:bg-brand-blue/20'
+                              : 'bg-[var(--input-bg)] border-[var(--glass-border)] text-text-secondary hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <span>{t('settings.peers.servicesCount', '{{count}} services', { count: svcCount })}</span>
+                          <span className="font-mono text-[9px]">{isExpanded ? '▾' : '▸'}</span>
+                        </button>
+                      </td>
 
-                {/* Discovered Services list */}
-                <div className="space-y-1.5">
-                  <span className="text-[10px] uppercase font-bold text-text-secondary tracking-wider block">
-                    {t('settings.peers.servicesDiscovered', 'Servicios Descubiertos:')}
-                  </span>
-                  {peer.cached_services_json && peer.cached_services_json.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {peer.cached_services_json.map((svc) => renderServicePill(svc))}
-                    </div>
-                  ) : (
-                    <span className="text-[11px] text-text-secondary italic">
-                      {t('settings.peers.noServicesDiscovered', 'Sin servicios descubiertos')}
-                    </span>
-                  )}
-                </div>
+                      {/* Last Seen */}
+                      <td className="py-2.5 px-2 text-text-secondary text-[11px] whitespace-nowrap">
+                        {peer.last_seen
+                          ? new Date(peer.last_seen).toLocaleString()
+                          : t('settings.peers.neverSeen', 'Nunca')}
+                      </td>
 
-                {/* Status footer: last seen / last error */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[10px] text-text-secondary pt-1">
-                  <span>
-                    {t('settings.peers.lastSeen', 'Last Seen')}:{' '}
-                    <span className="text-[var(--text-primary)] font-mono">
-                      {peer.last_seen ? new Date(peer.last_seen).toLocaleString() : t('settings.peers.neverSeen', 'Nunca')}
-                    </span>
-                  </span>
+                      {/* Actions */}
+                      <td className="py-2.5 px-2 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={isSyncing}
+                          onClick={() => handleSyncNode(peer.id)}
+                          className="px-2 py-1 bg-brand-blue/10 hover:bg-brand-blue/20 text-brand-blue border border-brand-blue/30 rounded text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                        >
+                          <RefreshIcon size={12} className={isSyncing ? 'animate-spin' : ''} />
+                          {isSyncing ? t('settings.peers.syncing', 'Syncing...') : t('settings.peers.syncBtn', 'Sincronizar')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => handleDeleteNode(peer)}
+                          className="px-2 py-1 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                        >
+                          <TrashIcon size={12} />
+                          {t('settings.peers.unlinkBtn', 'Desvincular')}
+                        </button>
+                      </td>
+                    </tr>
 
-                  {peer.last_error && (
-                    <span className="text-amber-400 font-mono text-[10px]">
-                      ⚠️ {peer.last_error}
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+                    {isExpanded && (
+                      <tr className="bg-[var(--input-bg)]/40">
+                        <td colSpan={6} className="px-3 py-3 space-y-2.5">
+                          <div className="space-y-1.5">
+                            <span className="text-[10px] uppercase font-bold text-text-secondary tracking-wider block">
+                              {t('settings.peers.servicesDiscovered', 'Servicios Descubiertos:')}
+                            </span>
+                            {svcCount > 0 ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {svcList.map((svc) => renderServicePill(svc))}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-text-secondary italic">
+                                {t('settings.peers.noServicesDiscovered', 'Sin servicios descubiertos')}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[var(--glass-border)] text-[10px]">
+                            <span className="uppercase font-bold text-text-secondary tracking-wider">
+                              {t('ha.peers.advancedOptions', 'HA Options')}
+                            </span>
+                            <input
+                              type="text"
+                              defaultValue={peer.ha_group || ''}
+                              placeholder={t('ha.peers.groupPlaceholder', 'HA group')}
+                              onBlur={(e) => {
+                                const val = e.target.value.trim();
+                                if (val !== (peer.ha_group || '')) {
+                                  handleUpdatePeerHa(peer, { ha_group: val });
+                                }
+                              }}
+                              className="w-28 bg-[var(--bg-card)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)]"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={10000}
+                              defaultValue={peer.ha_weight ?? 100}
+                              onBlur={(e) => {
+                                const w = parseInt(e.target.value, 10) || 100;
+                                if (w !== (peer.ha_weight ?? 100)) {
+                                  handleUpdatePeerHa(peer, { ha_weight: w });
+                                }
+                              }}
+                              title={t('ha.peers.weightTitle', 'HA Peer Weight')}
+                              className="w-20 bg-[var(--bg-card)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)]"
+                            />
+                          </div>
+
+                          {peer.last_error && (
+                            <div className="text-amber-400 font-mono text-[10px]">
+                              ⚠️ {peer.last_error}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
 
