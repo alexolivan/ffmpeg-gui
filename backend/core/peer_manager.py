@@ -15,6 +15,30 @@ from database.models import Service, PeerInboundKey, PeerRemoteNode, SoftwareBui
 
 logger = logging.getLogger("PeerManager")
 
+_VOTER_ALLOWED_ACTIONS = frozenset(
+    {"PING", "HA_ELECTION_VOTE", "HA_ELECTION_STEPDOWN", "HA_ELECTION_STATUS"}
+)
+
+
+def is_ha_member_peer(node: Any) -> bool:
+    """Return True if peer is a full HA cluster member (not voter_only)."""
+    if not node or not bool(getattr(node, "allow_ha_replication", False)):
+        return False
+    return str(getattr(node, "node_role", "member") or "member").strip().lower() != "voter_only"
+
+
+def is_election_voter_peer(node: Any) -> bool:
+    """Return True if peer participates in cluster_election quorum voting."""
+    if not node:
+        return False
+    role = str(getattr(node, "node_role", "member") or "member").strip().lower()
+    return bool(getattr(node, "allow_ha_replication", False)) or role == "voter_only"
+
+
+def _ha_member_query_filter():
+    return (PeerRemoteNode.allow_ha_replication == True, or_(PeerRemoteNode.node_role == None, PeerRemoteNode.node_role != "voter_only"))
+
+
 class PeerManager:
     _instance = None
 
@@ -34,6 +58,10 @@ class PeerManager:
         self._cached_catalog_hash: str = ""
         self._peer_parity_cache: Dict[int, Dict[str, Any]] = {}
         self._rpc_db_lock = threading.Lock()
+        self._election_coordinator: Any = None
+
+    def set_election_coordinator(self, coordinator: Any) -> None:
+        self._election_coordinator = coordinator
 
     def get_active_remote_lease_count(self, service_id: int) -> int:
         self.purge_expired_leases()
@@ -353,8 +381,14 @@ class PeerManager:
 
         action = req.get("action")
         cat_ver, cat_hash = self.get_catalog_version_and_hash(db_session)
-        ha_replicated_consented = bool(getattr(inbound_key, "allow_ha_replication", False))
+        inbound_role = str(getattr(inbound_key, "node_role", "member") or "member").strip().lower()
+        is_voter_only = inbound_role == "voter_only"
+        if is_voter_only and action not in _VOTER_ALLOWED_ACTIONS:
+            return 403, {"detail": "Action not allowed for voter_only peer role"}
+
+        ha_replicated_consented = bool(getattr(inbound_key, "allow_ha_replication", False)) and not is_voter_only
         ha_ssl_consented = bool(ha_replicated_consented and getattr(inbound_key, "ha_ssl_sync_enabled", False))
+        ha_election_consented = bool(getattr(inbound_key, "allow_ha_replication", False)) or is_voter_only
         if process_manager is not None:
             self._process_manager_ref = process_manager
 
@@ -364,7 +398,44 @@ class PeerManager:
         req_client_ip = kwargs.get("client_ip")
         ha_mgr = kwargs.get("ha_manager")
 
-        if action == "DISCOVER_SERVICES":
+        if action == "PING":
+            try:
+                from core.ha_replication import get_local_ha_node_info
+            except ImportError:
+                from backend.core.ha_replication import get_local_ha_node_info
+            local_node_id, local_weight = get_local_ha_node_info(db_session)
+            res_payload = {
+                "status": "OK",
+                "protocol_version": 2,
+                "ha_node_id": local_node_id,
+                "ha_weight": local_weight,
+                "node_role": "member",
+            }
+
+        elif action in ("HA_ELECTION_VOTE", "HA_ELECTION_STEPDOWN", "HA_ELECTION_STATUS"):
+            if not ha_election_consented:
+                return 403, {"detail": "HA election consent not enabled for this inbound key"}
+            coord = self._election_coordinator
+            if coord is None:
+                try:
+                    from core.ha_election import ha_election_coordinator
+                    coord = ha_election_coordinator
+                except ImportError:
+                    from backend.core.ha_election import ha_election_coordinator
+                    coord = ha_election_coordinator
+            try:
+                from core.ha_replication import get_local_ha_node_info
+            except ImportError:
+                from backend.core.ha_replication import get_local_ha_node_info
+            local_node_id, _ = get_local_ha_node_info(db_session)
+            if action == "HA_ELECTION_VOTE":
+                res_payload = coord.handle_vote_request(req, local_node_id=local_node_id, local_role="member")
+            elif action == "HA_ELECTION_STEPDOWN":
+                res_payload = coord.handle_stepdown_request(req)
+            else:
+                res_payload = coord.get_voter_status(local_node_id=local_node_id, local_role="member")
+
+        elif action == "DISCOVER_SERVICES":
             known_ver = req.get("known_version", 0)
             if known_ver == cat_ver:
                 res_payload = {"status": "UNCHANGED", "version": cat_ver, "hash": cat_hash}
@@ -962,7 +1033,7 @@ class PeerManager:
 
     def _reconcile_ssl_on_peer_sync(self, db_session, node: PeerRemoteNode, dec_res: Dict[str, Any]) -> None:
         """Perform automatic ACTIVE->STANDBY catch-up SSL sync upon remote peer reconnect/discovery."""
-        if not (getattr(node, "allow_ha_replication", False) and getattr(node, "ha_ssl_sync_enabled", False)):
+        if not is_ha_member_peer(node) or not getattr(node, "ha_ssl_sync_enabled", False):
             return
         if "ssl_cert_sha256" not in dec_res and "ssl_trigger_state" not in dec_res:
             return
@@ -1032,10 +1103,12 @@ class PeerManager:
         if not node:
             return False, "Node not found"
 
-        req_payload = {
-            "action": "DISCOVER_SERVICES",
-            "known_version": node.catalog_version or 0
-        }
+        is_voter = str(getattr(node, "node_role", "member") or "member").strip().lower() == "voter_only"
+        req_payload = (
+            {"action": "PING"}
+            if is_voter
+            else {"action": "DISCOVER_SERVICES", "known_version": node.catalog_version or 0}
+        )
         try:
             enc_pkg = PeerCrypto.encrypt_payload(req_payload, node.secret_key)
             endpoint = f"{node.base_url.rstrip('/')}/api/peer-federation/v1/rpc"
@@ -1063,6 +1136,11 @@ class PeerManager:
             node.last_seen = datetime.datetime.utcnow()
             node.last_error = None
 
+            if is_voter:
+                node.cached_services_json = []
+                db_session.commit()
+                return True, None
+
             if dec_res.get("status") == "CHANGED":
                 node.cached_services_json = dec_res.get("services", [])
                 node.catalog_version = dec_res.get("version", 0)
@@ -1072,7 +1150,7 @@ class PeerManager:
                 self._reconcile_ssl_on_peer_sync(db_session, node, dec_res)
             except Exception as ssl_sync_err:
                 logger.warning(f"Peer SSL catch-up sync error for node {node.id}: {ssl_sync_err}")
-            if getattr(node, "allow_ha_replication", False) and isinstance(dec_res.get("ha_parity"), dict):
+            if is_ha_member_peer(node) and isinstance(dec_res.get("ha_parity"), dict):
                 self._peer_parity_cache[node.id] = {
                     "peer_id": node.id,
                     "peer_name": node.name,
@@ -1112,7 +1190,7 @@ class PeerManager:
             except Exception as e:
                 logger.error(f"Error syncing peer node {node.name} (ID: {node.id}): {e}")
 
-    def _send_rpc_to_node(self, db_session, node_id: int, payload: Dict[str, Any]) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    def _send_rpc_to_node(self, db_session, node_id: int, payload: Dict[str, Any], timeout: float = 5) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
         with self._rpc_db_lock:
             node = db_session.get(PeerRemoteNode, node_id) if hasattr(db_session, "get") else db_session.query(PeerRemoteNode).get(node_id)
             if not node:
@@ -1128,15 +1206,24 @@ class PeerManager:
                 "Content-Type": "application/json"
             }
             try:
-                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=5)
+                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=timeout)
             except requests.exceptions.SSLError:
-                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=5, verify=False)
+                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=timeout, verify=False)
             if resp.status_code not in (200, 409):
                 return False, None, f"HTTP {resp.status_code}: {resp.text[:100]}"
             dec_res = PeerCrypto.decrypt_payload(resp.json(), secret_key)
             return True, dec_res, None
         except Exception as e:
             return False, None, str(e)
+
+    def send_election_vote(self, db_session, peer_id: int, payload: Dict[str, Any], timeout: float = 1.5) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+        return self._send_rpc_to_node(db_session, peer_id, {"action": "HA_ELECTION_VOTE", **payload}, timeout=timeout)
+
+    def send_election_stepdown(self, db_session, peer_id: int, payload: Dict[str, Any], timeout: float = 2.0) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+        return self._send_rpc_to_node(db_session, peer_id, {"action": "HA_ELECTION_STEPDOWN", **payload}, timeout=timeout)
+
+    def get_peer_election_status(self, db_session, peer_id: int, timeout: float = 2.0) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+        return self._send_rpc_to_node(db_session, peer_id, {"action": "HA_ELECTION_STATUS"}, timeout=timeout)
 
     def _reconcile_ha_builds_on_peer_sync(
         self,
@@ -1145,7 +1232,7 @@ class PeerManager:
         remote_parity: Dict[str, Any],
     ) -> None:
         """Pull missing or newer HA Forge recipes from an online consented HA peer."""
-        if not getattr(node, "allow_ha_replication", False):
+        if not is_ha_member_peer(node):
             return
         remote_builds = remote_parity.get("ha_builds") or []
         if not isinstance(remote_builds, list) or not remote_builds:
@@ -1199,7 +1286,7 @@ class PeerManager:
 
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -1246,7 +1333,7 @@ class PeerManager:
 
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -1540,7 +1627,7 @@ class PeerManager:
         remote_parity: Dict[str, Any],
     ) -> None:
         """Catch-up reconciliation of HA services & tombstones after a peer comes online."""
-        if not getattr(node, "allow_ha_replication", False):
+        if not is_ha_member_peer(node):
             return
         try:
             from core.ha_replication import (
@@ -1725,7 +1812,7 @@ class PeerManager:
 
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -1816,7 +1903,7 @@ class PeerManager:
 
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -1854,7 +1941,7 @@ class PeerManager:
         )
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -1885,7 +1972,7 @@ class PeerManager:
         payload = serialize_ha_service_payload(db_session, svc, strict=False)
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -1944,7 +2031,7 @@ class PeerManager:
 
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -1997,7 +2084,7 @@ class PeerManager:
     ) -> Dict[str, Any]:
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -2034,7 +2121,7 @@ class PeerManager:
             return {"status": "SKIPPED", "peers": []}
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )
@@ -2217,7 +2304,7 @@ class PeerManager:
 
         ha_peers = (
             db_session.query(PeerRemoteNode)
-            .filter(PeerRemoteNode.allow_ha_replication == True)
+            .filter(*_ha_member_query_filter())
             .order_by(PeerRemoteNode.id)
             .all()
         )

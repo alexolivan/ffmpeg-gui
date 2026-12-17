@@ -33,6 +33,7 @@ interface RemotePeerNode {
   ha_ssl_sync_enabled?: boolean;
   ha_group?: string | null;
   ha_weight?: number;
+  node_role?: 'member' | 'voter_only' | string;
   status: 'online' | 'offline' | 'error';
   latency_ms: number | null;
   catalog_version: number;
@@ -173,7 +174,7 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
 
   const handleUpdatePeerHa = async (
     peer: RemotePeerNode,
-    patch: Partial<Pick<RemotePeerNode, 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight'>>
+    patch: Partial<Pick<RemotePeerNode, 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight' | 'node_role'>>
   ) => {
     setUpdatingHaId(peer.id);
     try {
@@ -291,6 +292,7 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
                 const isSyncing = syncingId === peer.id;
                 const isDeleting = deletingId === peer.id;
                 const isUpdatingHa = updatingHaId === peer.id;
+                const isVoterOnly = String(peer.node_role || 'member').toLowerCase() === 'voter_only';
                 const isExpanded = Boolean(expandedPeerIds[peer.id]);
                 const svcList = Array.isArray(peer.cached_services_json) ? peer.cached_services_json : [];
                 const svcCount = svcList.length;
@@ -304,6 +306,11 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
                           <span className="font-bold text-[var(--text-primary)] truncate max-w-[220px]" title={peer.name}>
                             {peer.name}
                           </span>
+                          {isVoterOnly && (
+                            <span className="px-1.5 py-0.5 rounded bg-brand-blue/15 border border-brand-blue/30 text-brand-blue text-[9px] font-bold uppercase shrink-0">
+                              {t('ha.peers.voterOnlyBadge', 'VOTER ONLY')}
+                            </span>
+                          )}
                           {peer.last_error && (
                             <span
                               className="text-amber-400 text-[11px] shrink-0 cursor-help"
@@ -348,32 +355,44 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
                       <td className="py-2.5 px-2">
                         <div className="flex flex-wrap items-center gap-2 text-[10px]">
                           <label
-                            className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-primary)]"
-                            title={t('ha.peers.allowReplication', 'Allow HA Replication')}
+                            className={`inline-flex items-center gap-1 text-[var(--text-primary)] ${
+                              isVoterOnly ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+                            }`}
+                            title={
+                              isVoterOnly
+                                ? t('ha.peers.voterOnlyLockedHint', 'voter_only peers participate in quorum votes only and never receive HA or SSL replication.')
+                                : t('ha.peers.allowReplication', 'Allow HA Replication')
+                            }
                           >
                             <input
                               type="checkbox"
-                              disabled={isUpdatingHa}
+                              disabled={isUpdatingHa || isVoterOnly}
                               checked={Boolean(peer.allow_ha_replication)}
                               onChange={(e) =>
                                 handleUpdatePeerHa(peer, { allow_ha_replication: e.target.checked })
                               }
-                              className="w-3.5 h-3.5 rounded accent-brand-orange cursor-pointer"
+                              className="w-3.5 h-3.5 rounded accent-brand-orange cursor-pointer disabled:cursor-not-allowed"
                             />
                             <span>{t('ha.peers.replicationShort', 'HA')}</span>
                           </label>
                           <label
-                            className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-primary)]"
-                            title={t('ha.peers.sslSync', 'Auto SSL Sync')}
+                            className={`inline-flex items-center gap-1 text-[var(--text-primary)] ${
+                              isVoterOnly ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+                            }`}
+                            title={
+                              isVoterOnly
+                                ? t('ha.peers.voterOnlyLockedHint', 'voter_only peers participate in quorum votes only and never receive HA or SSL replication.')
+                                : t('ha.peers.sslSync', 'Auto SSL Sync')
+                            }
                           >
                             <input
                               type="checkbox"
-                              disabled={isUpdatingHa}
+                              disabled={isUpdatingHa || isVoterOnly}
                               checked={Boolean(peer.ha_ssl_sync_enabled)}
                               onChange={(e) =>
                                 handleUpdatePeerHa(peer, { ha_ssl_sync_enabled: e.target.checked })
                               }
-                              className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer"
+                              className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer disabled:cursor-not-allowed"
                             />
                             <span>{t('ha.peers.sslShort', 'SSL')}</span>
                           </label>
@@ -449,6 +468,16 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
                             <span className="uppercase font-bold text-text-secondary tracking-wider">
                               {t('ha.peers.advancedOptions', 'HA Options')}
                             </span>
+                            <select
+                              disabled={isUpdatingHa}
+                              value={isVoterOnly ? 'voter_only' : 'member'}
+                              onChange={(e) => handleUpdatePeerHa(peer, { node_role: e.target.value })}
+                              title={t('ha.peers.roleLabel', 'Cluster Node Role')}
+                              className="bg-[var(--bg-card)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)] cursor-pointer"
+                            >
+                              <option value="member">{t('ha.peers.roleMember', 'member')}</option>
+                              <option value="voter_only">{t('ha.peers.roleVoterOnly', 'voter_only')}</option>
+                            </select>
                             <input
                               type="text"
                               defaultValue={peer.ha_group || ''}

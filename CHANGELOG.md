@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.0] - 2026-12-17
+
+### Added
+- **High Availability Phase HA-3A — Internal Cluster Election (`cluster_election`) & `voter_only` Role (DB Schema `2.14.0`)**:
+  - **DB Schema `2.13.0 → 2.14.0` (`models.py`, `db.py`)**: Added `election_heartbeat_interval_seconds`, `election_lease_ttl_seconds`, `election_preempt`, and `election_peer_ids` to `HATrigger`, plus `node_role` (`'member' | 'voter_only'`) to `PeerRemoteNode` and `PeerInboundKey`.
+  - **Distributed Consensus Engine (`ha_election.py`, `ha_manager.py`, `peer_manager.py`)**: Added `cluster_election` trigger type with encrypted P2P RPCs (`PING` v2, `HA_ELECTION_VOTE`, `HA_ELECTION_STEPDOWN`, `HA_ELECTION_STATUS`), monotonic-clock exclusive voter leases in RAM, strict majority quorum `⌊N / 2⌋ + 1` with `EVEN_QUORUM_NO_FAULT_TOLERANCE` / `SOLO_ELECTION_NODE` topology alerts, cold-start deterministic `(ha_weight, ha_node_id)` tie-breaker yield, sticky *non-preemptive* default leadership (`election_preempt=False`), automatic self-fencing on quorum loss (`demote_grace < lease_ttl`), and clean manual/preempt step-down ordering (`master_only` services stopped before witness leases are released).
+  - **Strict `voter_only` Witness Isolation (`peer_crypto.py`, `peer_manager.py`, `ha_parity.py`, `ha_manager.py`, `main.py`)**: Extended Join Tokens (`FGPEER-...`) with optional `"role": "voter_only"`, restricted `voter_only` inbound keys to election/ping RPCs only, and excluded witness nodes from `HA_SYNC_*`, `HA_BUILD_*`, `HA_STORAGE_CANARY_VERIFY`, `HA_SSL_SYNC`, edit locks, and cluster parity alerts.
+  - **REST API, CLI & UI (`main.py`, `authz.py`, `bin/ffmpeg-gui-ha`, `HaTriggersCard.tsx`, `RemotePeersCard.tsx`, `InboundKeysCard.tsx`, `HaStatusCard.tsx`, `haHelpers.ts`, `en`/`es`/`ca`)**: Added `POST /api/ha/triggers/{key}/step-down`, `GET /api/ha/election/status`, `./bin/ffmpeg-gui-ha election status|step-down`, `cluster_election` trigger configuration & `Step-down` button, `VOTER ONLY` role selector/badges, and quorum summaries in the dashboard.
+
 ## [3.4.4] - 2026-12-17
 
 ### Changed

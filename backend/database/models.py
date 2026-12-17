@@ -936,6 +936,7 @@ class PeerInboundKey(Base):
     ha_ssl_sync_enabled = Column(Boolean, default=False)
     ha_group = Column(String, nullable=True)
     ha_weight = Column(Integer, default=100)
+    node_role = Column(String, default='member', nullable=False)  # 'member' | 'voter_only'
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     last_used_at = Column(DateTime, nullable=True)
 
@@ -958,6 +959,7 @@ class PeerRemoteNode(Base):
     ha_ssl_sync_enabled = Column(Boolean, default=False)
     ha_group = Column(String, nullable=True)
     ha_weight = Column(Integer, default=100)
+    node_role = Column(String, default='member', nullable=False)  # 'member' | 'voter_only'
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 
@@ -968,7 +970,7 @@ class HATrigger(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     key = Column(String, unique=True, index=True, nullable=False)
     name = Column(String, nullable=False)
-    trigger_type = Column(String, default='ip_presence', nullable=False)  # 'ip_presence' | 'external_signal'
+    trigger_type = Column(String, default='ip_presence', nullable=False)  # 'ip_presence' | 'external_signal' | 'cluster_election'
     target_ip = Column(String, nullable=True)
     interface_name = Column(String, nullable=True)
     hold_off_seconds = Column(Integer, default=3, nullable=False)
@@ -976,6 +978,10 @@ class HATrigger(Base):
     flap_window_seconds = Column(Integer, default=300, nullable=False)
     flap_threshold = Column(Integer, default=4, nullable=False)
     health_enabled = Column(Boolean, default=False, nullable=False)
+    election_heartbeat_interval_seconds = Column(Integer, default=2, nullable=False)
+    election_lease_ttl_seconds = Column(Integer, default=10, nullable=False)
+    election_preempt = Column(Boolean, default=False, nullable=False)
+    election_peer_ids = Column(JSON, nullable=True)
     last_state = Column(String, default='standby', nullable=False)  # 'active' | 'standby' | 'unknown'
     last_changed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { PlusIcon, RefreshIcon, ShieldIcon, TrashIcon, PencilIcon } from '../../Icons';
 import { KeepalivedTemplateModal } from './KeepalivedTemplateModal';
 import {
+  validateHaElectionParams,
   validateHaHysteresis,
   type HaStatusResponse,
   type HaTriggerStatus,
@@ -15,10 +16,18 @@ interface HaTriggersCardProps {
   onTriggersChanged?: () => void;
 }
 
+interface ElectionPeerCandidate {
+  id: number;
+  name: string;
+  node_role?: string;
+  allow_ha_replication?: boolean;
+  status?: string;
+}
+
 const DEFAULT_FORM = {
   key: '',
   name: '',
-  trigger_type: 'ip_presence' as 'ip_presence' | 'external_signal',
+  trigger_type: 'ip_presence' as 'ip_presence' | 'external_signal' | 'cluster_election',
   target_ip: '',
   interface_name: '',
   hold_off_seconds: 3,
@@ -26,6 +35,10 @@ const DEFAULT_FORM = {
   flap_window_seconds: 300,
   flap_threshold: 4,
   health_enabled: true,
+  election_heartbeat_interval_seconds: 2,
+  election_lease_ttl_seconds: 10,
+  election_preempt: false,
+  election_peer_ids: [] as number[],
 };
 
 export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
@@ -47,18 +60,34 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
   const [savingTrigger, setSavingTrigger] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Keepalived modal
+  // Keepalived modal & election candidates
   const [templateKey, setTemplateKey] = useState<string | null>(null);
+  const [eligiblePeers, setEligiblePeers] = useState<ElectionPeerCandidate[]>([]);
+  const [steppingDownKey, setSteppingDownKey] = useState<string | null>(null);
 
   const loadHaStatus = async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API}/api/ha/status`);
+      const [res, peersRes] = await Promise.all([
+        fetch(`${API}/api/ha/status`),
+        fetch(`${API}/api/peers/remote-nodes`).catch(() => null),
+      ]);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: HaStatusResponse = await res.json();
       setStatusData(data);
       setTriggers(Array.isArray(data.triggers) ? data.triggers : []);
+      if (peersRes && peersRes.ok) {
+        const peersData = await peersRes.json().catch(() => []);
+        if (Array.isArray(peersData)) {
+          setEligiblePeers(
+            peersData.filter(
+              (p: ElectionPeerCandidate) =>
+                Boolean(p.allow_ha_replication) || String(p.node_role || 'member').toLowerCase() === 'voter_only'
+            )
+          );
+        }
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to load HA triggers');
     } finally {
@@ -79,10 +108,16 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
 
   const openEdit = (tr: HaTriggerStatus) => {
     setEditingKey(tr.key);
+    const tType =
+      tr.trigger_type === 'external_signal'
+        ? 'external_signal'
+        : tr.trigger_type === 'cluster_election'
+        ? 'cluster_election'
+        : 'ip_presence';
     setForm({
       key: tr.key,
       name: tr.name,
-      trigger_type: tr.trigger_type === 'external_signal' ? 'external_signal' : 'ip_presence',
+      trigger_type: tType,
       target_ip: tr.target_ip || '',
       interface_name: tr.interface_name || '',
       hold_off_seconds: tr.hold_off_seconds,
@@ -90,6 +125,10 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
       flap_window_seconds: tr.flap_window_seconds,
       flap_threshold: tr.flap_threshold,
       health_enabled: tr.health_enabled,
+      election_heartbeat_interval_seconds: tr.election_heartbeat_interval_seconds ?? 2,
+      election_lease_ttl_seconds: tr.election_lease_ttl_seconds ?? 10,
+      election_preempt: Boolean(tr.election_preempt),
+      election_peer_ids: Array.isArray(tr.election_peer_ids) ? tr.election_peer_ids : [],
     });
     setFormError(null);
     setShowModal(true);
@@ -108,6 +147,17 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
       setFormError(t(hyst.errorKey || '', hyst.defaultMessage || 'Invalid hysteresis settings'));
       return;
     }
+    if (form.trigger_type === 'cluster_election') {
+      const elVal = validateHaElectionParams(
+        form.election_heartbeat_interval_seconds,
+        form.election_lease_ttl_seconds,
+        form.demote_grace_seconds
+      );
+      if (!elVal.valid) {
+        setFormError(t(elVal.errorKey || '', elVal.defaultMessage || 'Invalid election settings'));
+        return;
+      }
+    }
 
     setSavingTrigger(true);
     try {
@@ -115,6 +165,10 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
         ? `${API}/api/ha/triggers/${encodeURIComponent(editingKey)}`
         : `${API}/api/ha/triggers`;
       const method = editingKey ? 'PUT' : 'POST';
+      const peerIdsPayload =
+        form.trigger_type === 'cluster_election' && form.election_peer_ids.length > 0
+          ? form.election_peer_ids
+          : null;
       const payload = editingKey
         ? {
             name: form.name,
@@ -126,8 +180,17 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
             flap_window_seconds: form.flap_window_seconds,
             flap_threshold: form.flap_threshold,
             health_enabled: form.health_enabled,
+            election_heartbeat_interval_seconds: form.election_heartbeat_interval_seconds,
+            election_lease_ttl_seconds: form.election_lease_ttl_seconds,
+            election_preempt: form.election_preempt,
+            election_peer_ids: peerIdsPayload,
           }
-        : form;
+        : {
+            ...form,
+            target_ip: form.trigger_type === 'ip_presence' ? form.target_ip : null,
+            interface_name: form.interface_name || null,
+            election_peer_ids: peerIdsPayload,
+          };
 
       const res = await fetch(url, {
         method,
@@ -184,6 +247,39 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
       onTriggersChanged?.();
     } catch (err: any) {
       setError(err?.message || 'Failed to apply trigger signal');
+    }
+  };
+
+  const handleStepDown = async (tr: HaTriggerStatus) => {
+    if (
+      !window.confirm(
+        t(
+          'ha.election.stepDownConfirm',
+          'Step down leadership for "{{key}}"? Active HA master_only services will stop locally and another quorum peer will assume ACTIVE leadership.',
+          { key: tr.key }
+        )
+      )
+    ) {
+      return;
+    }
+    setSteppingDownKey(tr.key);
+    setError(null);
+    try {
+      const res = await fetch(`${API}/api/ha/triggers/${encodeURIComponent(tr.key)}/step-down`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'ui_manual' }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body?.detail || `HTTP ${res.status}`);
+      }
+      await loadHaStatus();
+      onTriggersChanged?.();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to step down trigger');
+    } finally {
+      setSteppingDownKey(null);
     }
   };
 
@@ -263,9 +359,39 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                       {t('ha.badges.flapping', 'FLAPPING')}
                     </span>
                   )}
+                  {tr.trigger_type === 'cluster_election' && tr.election?.quorum_warning && (
+                    <span
+                      className="px-2 py-0.5 rounded border text-[10px] font-mono font-bold bg-amber-500/15 text-amber-400 border-amber-500/35"
+                      title={
+                        tr.election.quorum_warning === 'EVEN_QUORUM_NO_FAULT_TOLERANCE'
+                          ? t(
+                              'ha.election.evenQuorumHint',
+                              'Even voter count provides zero fault tolerance; add a 3rd member or ffmpeg-gui-quorator witness.'
+                            )
+                          : t(
+                              'ha.election.soloNodeHint',
+                              'Single voter node configured; add peers for distributed quorum.'
+                            )
+                      }
+                    >
+                      ⚠️ {tr.election.quorum_warning}
+                    </span>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-[10px] font-mono text-[var(--text-secondary)]">
-                  <span>{tr.trigger_type === 'ip_presence' ? `VIP: ${tr.target_ip}${tr.interface_name ? ` @ ${tr.interface_name}` : ''}` : 'EXTERNAL SIGNAL'}</span>
+                  <span>
+                    {tr.trigger_type === 'ip_presence'
+                      ? `VIP: ${tr.target_ip}${tr.interface_name ? ` @ ${tr.interface_name}` : ''}`
+                      : tr.trigger_type === 'cluster_election'
+                      ? `CLUSTER ELECTION · Quorum: ${tr.election?.votes_granted ?? 0}/${tr.election?.quorum_required ?? 1} (${tr.election?.voters_total ?? 1} voters)`
+                      : 'EXTERNAL SIGNAL'}
+                  </span>
+                  {tr.trigger_type === 'cluster_election' && (
+                    <>
+                      <span>HB: {tr.election_heartbeat_interval_seconds ?? 2}s / TTL: {tr.election_lease_ttl_seconds ?? 10}s</span>
+                      <span>{tr.election_preempt ? t('ha.election.preemptBadge', 'Preempt') : t('ha.election.stickyBadge', 'Sticky')}</span>
+                    </>
+                  )}
                   <span>Hold: {tr.effective_hold_off}s (base {tr.hold_off_seconds}s)</span>
                   <span>Demote: {tr.demote_grace_seconds}s</span>
                   <span>Services: {tr.linked_services?.length ?? 0}</span>
@@ -292,13 +418,28 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                     </button>
                   </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setTemplateKey(tr.key)}
-                  className="px-2 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] text-[var(--text-primary)] text-[10px] font-bold hover:border-brand-blue/50 cursor-pointer"
-                >
-                  {t('ha.triggers.keepalivedBtn', 'Keepalived Snippet')}
-                </button>
+                {tr.trigger_type === 'cluster_election' &&
+                  String(tr.runtime_state || tr.last_state).toLowerCase() === 'active' && (
+                    <button
+                      type="button"
+                      disabled={steppingDownKey === tr.key}
+                      onClick={() => handleStepDown(tr)}
+                      className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-400 text-[10px] font-bold hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
+                    >
+                      {steppingDownKey === tr.key
+                        ? t('ha.election.steppingDown', 'Stepping down...')
+                        : t('ha.election.stepDownBtn', 'Step-down')}
+                    </button>
+                  )}
+                {tr.trigger_type !== 'cluster_election' && (
+                  <button
+                    type="button"
+                    onClick={() => setTemplateKey(tr.key)}
+                    className="px-2 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] text-[var(--text-primary)] text-[10px] font-bold hover:border-brand-blue/50 cursor-pointer"
+                  >
+                    {t('ha.triggers.keepalivedBtn', 'Keepalived Snippet')}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => openEdit(tr)}
@@ -414,18 +555,65 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                 </label>
                 <select
                   value={form.trigger_type}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const val = e.target.value;
                     setForm({
                       ...form,
-                      trigger_type: e.target.value === 'external_signal' ? 'external_signal' : 'ip_presence',
-                    })
-                  }
+                      trigger_type:
+                        val === 'external_signal'
+                          ? 'external_signal'
+                          : val === 'cluster_election'
+                          ? 'cluster_election'
+                          : 'ip_presence',
+                    });
+                  }}
                   className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                 >
                   <option value="ip_presence">ip_presence</option>
                   <option value="external_signal">external_signal</option>
+                  <option value="cluster_election">cluster_election</option>
                 </select>
               </div>
+              {form.trigger_type === 'cluster_election' && (
+                <>
+                  <div>
+                    <label className="text-[10px] uppercase font-bold text-[var(--text-secondary)] block mb-1">
+                      {t('ha.election.heartbeatLabel', 'Heartbeat (s)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={form.election_heartbeat_interval_seconds}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          election_heartbeat_interval_seconds: parseInt(e.target.value, 10) || 2,
+                        })
+                      }
+                      className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase font-bold text-[var(--text-secondary)] block mb-1">
+                      {t('ha.election.leaseTtlLabel', 'Lease TTL (s)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={6}
+                      max={60}
+                      value={form.election_lease_ttl_seconds}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          election_lease_ttl_seconds: parseInt(e.target.value, 10) || 10,
+                        })
+                      }
+                      className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)]"
+                    />
+                  </div>
+                </>
+              )}
               {form.trigger_type === 'ip_presence' && (
                 <>
                   <div>
@@ -511,6 +699,83 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                 />
               </div>
             </div>
+
+            {form.trigger_type === 'cluster_election' && (
+              <div className="p-3 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] space-y-2">
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.election_preempt}
+                    onChange={(e) => setForm({ ...form, election_preempt: e.target.checked })}
+                    className="w-4 h-4 rounded accent-brand-orange cursor-pointer"
+                  />
+                  <span>
+                    {t(
+                      'ha.election.preemptLabel',
+                      'Preempt (automatically step down when higher-weight node returns)'
+                    )}
+                  </span>
+                </label>
+
+                {eligiblePeers.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    <span className="text-[10px] uppercase font-bold text-[var(--text-secondary)] block">
+                      {t(
+                        'ha.election.votersFilterLabel',
+                        'Voter Peers (leave all unchecked to include all HA & voter_only peers)'
+                      )}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {eligiblePeers.map((ep) => {
+                        const checked = form.election_peer_ids.includes(ep.id);
+                        return (
+                          <label
+                            key={ep.id}
+                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--glass-border)] text-[11px] text-[var(--text-primary)] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...form.election_peer_ids, ep.id]
+                                  : form.election_peer_ids.filter((id) => id !== ep.id);
+                                setForm({ ...form, election_peer_ids: next });
+                              }}
+                              className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer"
+                            />
+                            <span>{ep.name}</span>
+                            {String(ep.node_role || 'member').toLowerCase() === 'voter_only' && (
+                              <span className="px-1 py-0.5 rounded bg-brand-blue/15 text-brand-blue text-[9px] font-bold uppercase">
+                                {t('ha.peers.voterOnlyBadge', 'VOTER ONLY')}
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {(() => {
+                  const selectedCount =
+                    form.election_peer_ids.length > 0 ? form.election_peer_ids.length : eligiblePeers.length;
+                  const totalVoters = 1 + selectedCount;
+                  if (totalVoters >= 2 && totalVoters % 2 === 0) {
+                    return (
+                      <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-400">
+                        ⚠️{' '}
+                        {t(
+                          'ha.election.evenQuorumHint',
+                          'Even voter count provides zero fault tolerance; add a 3rd member or ffmpeg-gui-quorator witness.'
+                        )}
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
+              </div>
+            )}
 
             <label className="inline-flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer pt-1">
               <input

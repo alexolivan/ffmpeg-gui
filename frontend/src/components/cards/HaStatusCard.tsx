@@ -120,6 +120,8 @@ export const HaStatusCard: React.FC<HaStatusCardProps> = ({
                   <span>
                     {tr.trigger_type === 'ip_presence'
                       ? `${tr.target_ip || '—'}${tr.interface_name ? ` (${tr.interface_name})` : ''}`
+                      : tr.trigger_type === 'cluster_election'
+                      ? `${t('dashboard.haStatus.clusterElection', 'quorum')} ${tr.election?.votes_granted ?? 0}/${tr.election?.quorum_required ?? 1} (${tr.election?.voters_total ?? 1})`
                       : t('dashboard.haStatus.externalSignal', 'external_signal')}
                   </span>
                   <span>
@@ -129,6 +131,14 @@ export const HaStatusCard: React.FC<HaStatusCardProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {tr.trigger_type === 'cluster_election' && tr.election?.quorum_warning && (
+                  <span
+                    className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-400"
+                    title={tr.election.quorum_warning}
+                  >
+                    ⚠️ {t('dashboard.haStatus.quorumWarn', 'QUORUM')}
+                  </span>
+                )}
                 {tr.is_flapping && (
                   <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/35 text-red-400">
                     {t('dashboard.haStatus.flapping', 'FLAPPING')}

@@ -12,6 +12,7 @@ interface InboundKey {
   ha_ssl_sync_enabled?: boolean;
   ha_group?: string | null;
   ha_weight?: number;
+  node_role?: 'member' | 'voter_only' | string;
   status: 'active' | 'suspended' | 'revoked';
   created_at: string | null;
   last_used_at: string | null;
@@ -45,6 +46,7 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
   const [showModal, setShowModal] = useState(false);
   const [modalStep, setModalStep] = useState<1 | 2>(1);
   const [alias, setAlias] = useState('');
+  const [nodeRole, setNodeRole] = useState<'member' | 'voter_only'>('member');
   const [candidateOptions, setCandidateOptions] = useState<CandidateEndpoint[]>([]);
   const [selectedEndpointMode, setSelectedEndpointMode] = useState<string>('');
   const [customEndpoint, setCustomEndpoint] = useState('');
@@ -80,6 +82,7 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
     setShowModal(true);
     setModalStep(1);
     setAlias('');
+    setNodeRole('member');
     setCustomEndpoint('');
     setGenerateError(null);
     setGeneratedJoinToken('');
@@ -142,6 +145,7 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
         body: JSON.stringify({
           alias: alias.trim(),
           endpoint: finalEndpoint,
+          node_role: nodeRole,
         }),
       });
 
@@ -170,7 +174,7 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
 
   const handleUpdateKeyHa = async (
     keyItem: InboundKey,
-    patch: Partial<Pick<InboundKey, 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight'>>
+    patch: Partial<Pick<InboundKey, 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight' | 'node_role'>>
   ) => {
     setActionLoadingId(keyItem.id);
     try {
@@ -296,40 +300,76 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
             <tbody className="divide-y divide-[var(--glass-border)]">
               {keys.map((k) => {
                 const isItemLoading = actionLoadingId === k.id;
+                const isVoterOnly = String(k.node_role || 'member').toLowerCase() === 'voter_only';
                 return (
                   <tr key={k.id} className="hover:bg-[var(--input-bg)]/50 transition-colors">
                     <td className="py-2.5 px-2 font-bold text-[var(--text-primary)]">
-                      {k.alias}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{k.alias}</span>
+                        {isVoterOnly && (
+                          <span className="px-1.5 py-0.5 rounded bg-brand-blue/15 border border-brand-blue/30 text-brand-blue text-[9px] font-bold uppercase">
+                            {t('ha.peers.voterOnlyBadge', 'VOTER ONLY')}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 px-2 font-mono text-[11px] text-text-secondary">
                       {k.token_id}
                     </td>
                     <td className="py-2.5 px-2">
                       <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                        <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-primary)]">
+                        <label
+                          className={`inline-flex items-center gap-1 text-[var(--text-primary)] ${
+                            isVoterOnly ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
+                          title={
+                            isVoterOnly
+                              ? t('ha.peers.voterOnlyLockedHint', 'voter_only peers participate in quorum votes only and never receive HA or SSL replication.')
+                              : t('ha.peers.allowReplication', 'Allow HA Replication')
+                          }
+                        >
                           <input
                             type="checkbox"
-                            disabled={isItemLoading}
+                            disabled={isItemLoading || isVoterOnly}
                             checked={Boolean(k.allow_ha_replication)}
                             onChange={(e) =>
                               handleUpdateKeyHa(k, { allow_ha_replication: e.target.checked })
                             }
-                            className="w-3.5 h-3.5 rounded accent-brand-orange cursor-pointer"
+                            className="w-3.5 h-3.5 rounded accent-brand-orange cursor-pointer disabled:cursor-not-allowed"
                           />
                           <span>{t('ha.peers.replicationShort', 'HA')}</span>
                         </label>
-                        <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-primary)]">
+                        <label
+                          className={`inline-flex items-center gap-1 text-[var(--text-primary)] ${
+                            isVoterOnly ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
+                          title={
+                            isVoterOnly
+                              ? t('ha.peers.voterOnlyLockedHint', 'voter_only peers participate in quorum votes only and never receive HA or SSL replication.')
+                              : t('ha.peers.sslSync', 'Auto SSL Sync')
+                          }
+                        >
                           <input
                             type="checkbox"
-                            disabled={isItemLoading}
+                            disabled={isItemLoading || isVoterOnly}
                             checked={Boolean(k.ha_ssl_sync_enabled)}
                             onChange={(e) =>
                               handleUpdateKeyHa(k, { ha_ssl_sync_enabled: e.target.checked })
                             }
-                            className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer"
+                            className="w-3.5 h-3.5 rounded accent-brand-lime cursor-pointer disabled:cursor-not-allowed"
                           />
                           <span>{t('ha.peers.sslShort', 'SSL')}</span>
                         </label>
+                        <select
+                          disabled={isItemLoading}
+                          value={isVoterOnly ? 'voter_only' : 'member'}
+                          onChange={(e) => handleUpdateKeyHa(k, { node_role: e.target.value })}
+                          title={t('ha.peers.roleLabel', 'Cluster Node Role')}
+                          className="bg-[var(--input-bg)] border border-[var(--glass-border)] rounded px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <option value="member">{t('ha.peers.roleMember', 'member')}</option>
+                          <option value="voter_only">{t('ha.peers.roleVoterOnly', 'voter_only')}</option>
+                        </select>
                       </div>
                     </td>
                     <td className="py-2.5 px-2">
@@ -418,6 +458,20 @@ export const InboundKeysCard: React.FC<InboundKeysCardProps> = ({ API }) => {
                     onChange={(e) => setAlias(e.target.value)}
                     className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)]"
                   />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase font-bold text-text-secondary tracking-wider block">
+                    {t('ha.peers.roleLabel', 'Cluster Node Role')}
+                  </label>
+                  <select
+                    value={nodeRole}
+                    onChange={(e) => setNodeRole(e.target.value === 'voter_only' ? 'voter_only' : 'member')}
+                    className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)] font-mono cursor-pointer"
+                  >
+                    <option value="member">{t('ha.peers.roleMemberDesc', 'member — full cluster peer (services, builds, SSL, voting)')}</option>
+                    <option value="voter_only">{t('ha.peers.roleVoterOnlyDesc', 'voter_only — tie-breaker witness (quorum voting only)')}</option>
+                  </select>
                 </div>
 
                 <div className="space-y-1">

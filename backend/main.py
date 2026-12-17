@@ -397,7 +397,9 @@ app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 # Initialize Managers
 process_manager = ProcessManager(db_session_factory=SessionLocal)
 from core.ha_manager import ha_manager, HaStandbyBlockedError, has_file_recording_output
-ha_manager.configure(db_session_factory=SessionLocal, process_manager=process_manager)
+from core.ha_election import ha_election_coordinator
+ha_manager.configure(db_session_factory=SessionLocal, process_manager=process_manager, election_coordinator=ha_election_coordinator)
+peer_manager.set_election_coordinator(ha_election_coordinator)
 preview_manager = PreviewManager()
 build_manager = BuildManager(builds_root="./ffmpeg_builds")
 sdk_manager = SdkManager(workspace_root=".")
@@ -900,6 +902,7 @@ class PeerInboundKeyCreate(BaseModel):
     ha_ssl_sync_enabled: bool = False
     ha_group: Optional[str] = None
     ha_weight: int = 100
+    node_role: str = "member"
 
 class PeerInboundKeyUpdate(BaseModel):
     alias: Optional[str] = None
@@ -909,6 +912,7 @@ class PeerInboundKeyUpdate(BaseModel):
     ha_ssl_sync_enabled: Optional[bool] = None
     ha_group: Optional[str] = None
     ha_weight: Optional[int] = None
+    node_role: Optional[str] = None
 
 class PeerRemoteNodeCreate(BaseModel):
     join_token: str
@@ -917,6 +921,7 @@ class PeerRemoteNodeCreate(BaseModel):
     ha_ssl_sync_enabled: bool = False
     ha_group: Optional[str] = None
     ha_weight: int = 100
+    node_role: Optional[str] = None
 
 class PeerRemoteNodeUpdate(BaseModel):
     name: Optional[str] = None
@@ -924,6 +929,7 @@ class PeerRemoteNodeUpdate(BaseModel):
     ha_ssl_sync_enabled: Optional[bool] = None
     ha_group: Optional[str] = None
     ha_weight: Optional[int] = None
+    node_role: Optional[str] = None
 
 def verify_token(request: Request = None, db: Session = Depends(get_db)) -> str:
     import secrets
@@ -2291,6 +2297,7 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
                     "ha_ssl_sync_enabled": bool(getattr(k, "ha_ssl_sync_enabled", False)),
                     "ha_group": getattr(k, "ha_group", None),
                     "ha_weight": getattr(k, "ha_weight", 100),
+                    "node_role": getattr(k, "node_role", "member") or "member",
                 }
                 for k in inbound_keys
             ],
@@ -2304,12 +2311,13 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
                     "ha_ssl_sync_enabled": bool(getattr(n, "ha_ssl_sync_enabled", False)),
                     "ha_group": getattr(n, "ha_group", None),
                     "ha_weight": getattr(n, "ha_weight", 100),
+                    "node_role": getattr(n, "node_role", "member") or "member",
                 }
                 for n in remote_nodes
             ]
         }
 
-    # 12. High Availability (HA-1) Triggers
+    # 12. High Availability (HA-1 / HA-3A) Triggers
     triggers = db.query(HATrigger).all()
     if triggers:
         sections["ha_triggers"] = [
@@ -2324,6 +2332,10 @@ def export_backup_json(req: BackupExportRequest, db: Session = Depends(get_db)):
                 "flap_window_seconds": t.flap_window_seconds,
                 "flap_threshold": t.flap_threshold,
                 "health_enabled": bool(t.health_enabled),
+                "election_heartbeat_interval_seconds": int(getattr(t, "election_heartbeat_interval_seconds", 2) or 2),
+                "election_lease_ttl_seconds": int(getattr(t, "election_lease_ttl_seconds", 10) or 10),
+                "election_preempt": bool(getattr(t, "election_preempt", False)),
+                "election_peer_ids": getattr(t, "election_peer_ids", None),
             }
             for t in triggers
         ]
@@ -2840,6 +2852,7 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
                     ha_ssl_sync_enabled=bool(k_data.get("ha_ssl_sync_enabled", False)),
                     ha_group=k_data.get("ha_group"),
                     ha_weight=int(k_data.get("ha_weight", 100) or 100),
+                    node_role=k_data.get("node_role") or "member",
                 )
                 db.add(new_key)
                 imported_summary["peer_federation"]["inbound_keys"] += 1
@@ -2857,6 +2870,7 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
                     ha_ssl_sync_enabled=bool(n_data.get("ha_ssl_sync_enabled", False)),
                     ha_group=n_data.get("ha_group"),
                     ha_weight=int(n_data.get("ha_weight", 100) or 100),
+                    node_role=n_data.get("node_role") or "member",
                 )
                 db.add(new_node)
                 imported_summary["peer_federation"]["remote_nodes"] += 1
@@ -2877,6 +2891,10 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
                     flap_window_seconds=int(t_data.get("flap_window_seconds", 300) or 300),
                     flap_threshold=int(t_data.get("flap_threshold", 4) or 4),
                     health_enabled=bool(t_data.get("health_enabled", False)),
+                    election_heartbeat_interval_seconds=int(t_data.get("election_heartbeat_interval_seconds", 2) or 2),
+                    election_lease_ttl_seconds=int(t_data.get("election_lease_ttl_seconds", 10) or 10),
+                    election_preempt=bool(t_data.get("election_preempt", False)),
+                    election_peer_ids=t_data.get("election_peer_ids"),
                 ))
                 imported_summary["ha_triggers"] += 1
 
@@ -4996,7 +5014,15 @@ def _enforce_ha_edit_lock_before_update(
     """Enforce active distributed HAEditLock before updating an HA-enabled service when HA peers exist."""
     if not bool(getattr(svc, "ha_enabled", False)) or not bool(next_ha_enabled):
         return None
-    has_ha_peers = db.query(PeerRemoteNode).filter(PeerRemoteNode.allow_ha_replication == True).count() > 0
+    has_ha_peers = (
+        db.query(PeerRemoteNode)
+        .filter(
+            PeerRemoteNode.allow_ha_replication == True,
+            or_(PeerRemoteNode.node_role == None, PeerRemoteNode.node_role != "voter_only"),
+        )
+        .count()
+        > 0
+    )
     if not has_ha_peers or not getattr(svc, "ha_uuid", None):
         return None
 
@@ -12450,6 +12476,13 @@ def delete_software_icon(software_type: str, db: Session = Depends(get_db)):
 # PEER FEDERATION & AUXILIARY SERVICES (v2.0)
 # ══════════════════════════════════════════════════════════════════
 
+def _normalize_peer_node_role(raw_role: Optional[str]) -> str:
+    role = str(raw_role or "member").strip().lower()
+    if role not in ("member", "voter_only"):
+        raise HTTPException(status_code=400, detail="node_role must be 'member' or 'voter_only'")
+    return role
+
+
 def serialize_peer_inbound_key(k: PeerInboundKey) -> dict:
     return {
         "id": k.id,
@@ -12460,6 +12493,7 @@ def serialize_peer_inbound_key(k: PeerInboundKey) -> dict:
         "ha_ssl_sync_enabled": bool(getattr(k, "ha_ssl_sync_enabled", False)),
         "ha_group": getattr(k, "ha_group", None),
         "ha_weight": int(getattr(k, "ha_weight", 100) or 100),
+        "node_role": str(getattr(k, "node_role", "member") or "member").lower(),
         "status": k.status,
         "created_at": k.created_at.isoformat() + "Z" if k.created_at else None,
         "last_used_at": k.last_used_at.isoformat() + "Z" if k.last_used_at else None,
@@ -12475,6 +12509,7 @@ def serialize_peer_remote_node(node: PeerRemoteNode) -> dict:
         "ha_ssl_sync_enabled": bool(getattr(node, "ha_ssl_sync_enabled", False)),
         "ha_group": getattr(node, "ha_group", None),
         "ha_weight": int(getattr(node, "ha_weight", 100) or 100),
+        "node_role": str(getattr(node, "node_role", "member") or "member").lower(),
         "status": node.status,
         "latency_ms": node.latency_ms,
         "catalog_version": node.catalog_version,
@@ -12585,6 +12620,8 @@ def create_peer_inbound_key(req: PeerInboundKeyCreate, db: Session = Depends(get
 
     settings = db.query(SystemSettings).first()
     node_name = settings.node_name if settings and settings.node_name else socket.gethostname()
+    node_role = _normalize_peer_node_role(req.node_role)
+    is_voter = node_role == "voter_only"
 
     token_id, secret_key = PeerCrypto.generate_keypair()
     join_token = PeerCrypto.create_join_token(
@@ -12592,18 +12629,20 @@ def create_peer_inbound_key(req: PeerInboundKeyCreate, db: Session = Depends(get
         endpoint=req.endpoint.strip(),
         token_id=token_id,
         secret_key_b64=secret_key,
-        allowed_services=req.allowed_services
+        allowed_services=None if is_voter else req.allowed_services,
+        role=node_role if is_voter else None,
     )
 
     inbound_key = PeerInboundKey(
         alias=req.alias.strip(),
         token_id=token_id,
         secret_key=secret_key,
-        allowed_services=req.allowed_services,
-        allow_ha_replication=bool(req.allow_ha_replication),
-        ha_ssl_sync_enabled=bool(req.ha_ssl_sync_enabled),
+        allowed_services=None if is_voter else req.allowed_services,
+        allow_ha_replication=False if is_voter else bool(req.allow_ha_replication),
+        ha_ssl_sync_enabled=False if is_voter else bool(req.ha_ssl_sync_enabled),
         ha_group=req.ha_group.strip() if req.ha_group and req.ha_group.strip() else None,
         ha_weight=max(1, min(10000, int(req.ha_weight or 100))),
+        node_role=node_role,
         status="active"
     )
     db.add(inbound_key)
@@ -12619,6 +12658,7 @@ def create_peer_inbound_key(req: PeerInboundKeyCreate, db: Session = Depends(get
         "ha_ssl_sync_enabled": bool(inbound_key.ha_ssl_sync_enabled),
         "ha_group": inbound_key.ha_group,
         "ha_weight": inbound_key.ha_weight,
+        "node_role": inbound_key.node_role,
         "status": inbound_key.status,
         "created_at": inbound_key.created_at.isoformat() + "Z" if inbound_key.created_at else None
     }
@@ -12636,12 +12676,19 @@ def update_peer_inbound_key(key_id: int, req: PeerInboundKeyUpdate, db: Session 
         if req.status not in ["active", "suspended", "revoked"]:
             raise HTTPException(status_code=400, detail="Invalid status")
         key.status = req.status
-    if req.allowed_services is not None:
-        key.allowed_services = req.allowed_services
-    if req.allow_ha_replication is not None:
-        key.allow_ha_replication = bool(req.allow_ha_replication)
-    if req.ha_ssl_sync_enabled is not None:
-        key.ha_ssl_sync_enabled = bool(req.ha_ssl_sync_enabled)
+    if req.node_role is not None:
+        key.node_role = _normalize_peer_node_role(req.node_role)
+    eff_role = str(getattr(key, "node_role", "member") or "member").lower()
+    if eff_role == "voter_only":
+        key.allow_ha_replication = False
+        key.ha_ssl_sync_enabled = False
+    else:
+        if req.allowed_services is not None:
+            key.allowed_services = req.allowed_services
+        if req.allow_ha_replication is not None:
+            key.allow_ha_replication = bool(req.allow_ha_replication)
+        if req.ha_ssl_sync_enabled is not None:
+            key.ha_ssl_sync_enabled = bool(req.ha_ssl_sync_enabled)
     if req.ha_group is not None:
         key.ha_group = req.ha_group.strip() if req.ha_group.strip() else None
     if req.ha_weight is not None:
@@ -12678,15 +12725,18 @@ def create_peer_remote_node(req: PeerRemoteNodeCreate, db: Session = Depends(get
         raise HTTPException(status_code=400, detail=f"Remote peer node with token ID {token_data['token_id']} already exists")
 
     node_name = req.name.strip() if req.name and req.name.strip() else token_data["name"]
+    resolved_role = _normalize_peer_node_role(req.node_role if req.node_role is not None else token_data.get("role"))
+    is_voter = resolved_role == "voter_only"
     node = PeerRemoteNode(
         name=node_name,
         base_url=token_data["endpoint"],
         token_id=token_data["token_id"],
         secret_key=token_data["secret_key"],
-        allow_ha_replication=bool(req.allow_ha_replication),
-        ha_ssl_sync_enabled=bool(req.ha_ssl_sync_enabled),
+        allow_ha_replication=False if is_voter else bool(req.allow_ha_replication),
+        ha_ssl_sync_enabled=False if is_voter else bool(req.ha_ssl_sync_enabled),
         ha_group=req.ha_group.strip() if req.ha_group and req.ha_group.strip() else None,
         ha_weight=max(1, min(10000, int(req.ha_weight or 100))),
+        node_role=resolved_role,
         status="offline"
     )
     db.add(node)
@@ -12710,10 +12760,18 @@ def update_peer_remote_node(node_id: int, req: PeerRemoteNodeUpdate, db: Session
         if not req.name.strip():
             raise HTTPException(status_code=400, detail="Node name cannot be empty")
         node.name = req.name.strip()
-    if req.allow_ha_replication is not None:
-        node.allow_ha_replication = bool(req.allow_ha_replication)
-    if req.ha_ssl_sync_enabled is not None:
-        node.ha_ssl_sync_enabled = bool(req.ha_ssl_sync_enabled)
+    if req.node_role is not None:
+        node.node_role = _normalize_peer_node_role(req.node_role)
+    eff_role = str(getattr(node, "node_role", "member") or "member").lower()
+    if eff_role == "voter_only":
+        node.allow_ha_replication = False
+        node.ha_ssl_sync_enabled = False
+        node.cached_services_json = []
+    else:
+        if req.allow_ha_replication is not None:
+            node.allow_ha_replication = bool(req.allow_ha_replication)
+        if req.ha_ssl_sync_enabled is not None:
+            node.ha_ssl_sync_enabled = bool(req.ha_ssl_sync_enabled)
     if req.ha_group is not None:
         node.ha_group = req.ha_group.strip() if req.ha_group.strip() else None
     if req.ha_weight is not None:
@@ -12954,6 +13012,10 @@ class HATriggerCreate(BaseModel):
     flap_window_seconds: int = 300
     flap_threshold: int = 4
     health_enabled: bool = True
+    election_heartbeat_interval_seconds: int = 2
+    election_lease_ttl_seconds: int = 10
+    election_preempt: bool = False
+    election_peer_ids: Optional[List[int]] = None
 
 
 class HATriggerUpdate(BaseModel):
@@ -12966,11 +13028,19 @@ class HATriggerUpdate(BaseModel):
     flap_window_seconds: Optional[int] = None
     flap_threshold: Optional[int] = None
     health_enabled: Optional[bool] = None
+    election_heartbeat_interval_seconds: Optional[int] = None
+    election_lease_ttl_seconds: Optional[int] = None
+    election_preempt: Optional[bool] = None
+    election_peer_ids: Optional[List[int]] = None
 
 
 class HATriggerSignalRequest(BaseModel):
     state: str
     force: bool = False
+
+
+class HATriggerStepDownRequest(BaseModel):
+    reason: str = "manual"
 
 
 def _validate_ha_trigger_payload(
@@ -12983,6 +13053,10 @@ def _validate_ha_trigger_payload(
     demote_grace_seconds: int,
     flap_window_seconds: int,
     flap_threshold: int,
+    election_heartbeat_interval_seconds: int = 2,
+    election_lease_ttl_seconds: int = 10,
+    election_preempt: bool = False,
+    election_peer_ids: Optional[List[int]] = None,
 ) -> dict:
     import ipaddress as _ipaddr
     import re as _re
@@ -12998,8 +13072,11 @@ def _validate_ha_trigger_payload(
         raise HTTPException(status_code=400, detail="Trigger name cannot be empty.")
 
     t_type = str(trigger_type or "").strip().lower()
-    if t_type not in ("ip_presence", "external_signal"):
-        raise HTTPException(status_code=400, detail="trigger_type must be 'ip_presence' or 'external_signal'.")
+    if t_type not in ("ip_presence", "external_signal", "cluster_election"):
+        raise HTTPException(
+            status_code=400,
+            detail="trigger_type must be 'ip_presence', 'external_signal', or 'cluster_election'.",
+        )
 
     norm_ip: Optional[str] = None
     if t_type == "ip_presence":
@@ -13024,6 +13101,40 @@ def _validate_ha_trigger_payload(
     if flap_thr < 2 or flap_thr > 50:
         raise HTTPException(status_code=400, detail="flap_threshold must be between 2 and 50.")
 
+    hb = int(election_heartbeat_interval_seconds)
+    ttl = int(election_lease_ttl_seconds)
+    if t_type == "cluster_election":
+        if hb < 1 or hb > 10:
+            raise HTTPException(status_code=400, detail="election_heartbeat_interval_seconds must be between 1 and 10.")
+        if ttl < 6 or ttl > 60:
+            raise HTTPException(status_code=400, detail="election_lease_ttl_seconds must be between 6 and 60.")
+        if ttl < 3 * hb:
+            raise HTTPException(
+                status_code=400,
+                detail="election_lease_ttl_seconds must be >= 3 * election_heartbeat_interval_seconds.",
+            )
+        if ttl <= demote:
+            raise HTTPException(
+                status_code=400,
+                detail="election_lease_ttl_seconds must be strictly greater than demote_grace_seconds to guarantee zero overlap.",
+            )
+
+    clean_peer_ids: Optional[List[int]] = None
+    if election_peer_ids is not None:
+        if not isinstance(election_peer_ids, list):
+            raise HTTPException(status_code=400, detail="election_peer_ids must be a list of peer IDs or null.")
+        parsed_ids: List[int] = []
+        for pid in election_peer_ids:
+            try:
+                ival = int(pid)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail=f"Invalid peer ID in election_peer_ids: {pid}")
+            if ival <= 0:
+                raise HTTPException(status_code=400, detail=f"Peer ID must be positive: {pid}")
+            if ival not in parsed_ids:
+                parsed_ids.append(ival)
+        clean_peer_ids = parsed_ids if parsed_ids else None
+
     clean_iface = str(interface_name or "").strip() or None
     return {
         "key": clean_key,
@@ -13035,6 +13146,10 @@ def _validate_ha_trigger_payload(
         "demote_grace_seconds": demote,
         "flap_window_seconds": flap_win,
         "flap_threshold": flap_thr,
+        "election_heartbeat_interval_seconds": hb,
+        "election_lease_ttl_seconds": ttl,
+        "election_preempt": bool(election_preempt),
+        "election_peer_ids": clean_peer_ids,
     }
 
 
@@ -13064,6 +13179,10 @@ def create_ha_trigger(req: HATriggerCreate, request: Request, db: Session = Depe
         demote_grace_seconds=req.demote_grace_seconds,
         flap_window_seconds=req.flap_window_seconds,
         flap_threshold=req.flap_threshold,
+        election_heartbeat_interval_seconds=req.election_heartbeat_interval_seconds,
+        election_lease_ttl_seconds=req.election_lease_ttl_seconds,
+        election_preempt=req.election_preempt,
+        election_peer_ids=req.election_peer_ids,
     )
     if db.query(HATrigger).filter(HATrigger.key == cleaned["key"]).first():
         raise HTTPException(status_code=409, detail=f"HA trigger '{cleaned['key']}' already exists.")
@@ -13109,6 +13228,26 @@ def update_ha_trigger(key: str, req: HATriggerUpdate, request: Request, db: Sess
         demote_grace_seconds=req.demote_grace_seconds if req.demote_grace_seconds is not None else trig.demote_grace_seconds,
         flap_window_seconds=req.flap_window_seconds if req.flap_window_seconds is not None else trig.flap_window_seconds,
         flap_threshold=req.flap_threshold if req.flap_threshold is not None else trig.flap_threshold,
+        election_heartbeat_interval_seconds=(
+            req.election_heartbeat_interval_seconds
+            if req.election_heartbeat_interval_seconds is not None
+            else getattr(trig, "election_heartbeat_interval_seconds", 2)
+        ),
+        election_lease_ttl_seconds=(
+            req.election_lease_ttl_seconds
+            if req.election_lease_ttl_seconds is not None
+            else getattr(trig, "election_lease_ttl_seconds", 10)
+        ),
+        election_preempt=(
+            req.election_preempt
+            if req.election_preempt is not None
+            else getattr(trig, "election_preempt", False)
+        ),
+        election_peer_ids=(
+            req.election_peer_ids
+            if "election_peer_ids" in req.model_fields_set
+            else getattr(trig, "election_peer_ids", None)
+        ),
     )
     trig.name = cleaned["name"]
     trig.trigger_type = cleaned["trigger_type"]
@@ -13118,6 +13257,10 @@ def update_ha_trigger(key: str, req: HATriggerUpdate, request: Request, db: Sess
     trig.demote_grace_seconds = cleaned["demote_grace_seconds"]
     trig.flap_window_seconds = cleaned["flap_window_seconds"]
     trig.flap_threshold = cleaned["flap_threshold"]
+    trig.election_heartbeat_interval_seconds = cleaned["election_heartbeat_interval_seconds"]
+    trig.election_lease_ttl_seconds = cleaned["election_lease_ttl_seconds"]
+    trig.election_preempt = cleaned["election_preempt"]
+    trig.election_peer_ids = cleaned["election_peer_ids"]
     if req.health_enabled is not None:
         trig.health_enabled = bool(req.health_enabled)
 
@@ -13221,6 +13364,60 @@ async def signal_ha_trigger(key: str, req: HATriggerSignalRequest, db: Session =
     }
 
 
+@app.post("/api/ha/triggers/{key}/step-down")
+async def step_down_ha_trigger(
+    key: str,
+    request: Request,
+    req: Optional[HATriggerStepDownRequest] = None,
+    db: Session = Depends(get_db),
+):
+    from database.models import HATrigger
+
+    trig = db.query(HATrigger).filter(HATrigger.key == key).first()
+    if not trig:
+        raise HTTPException(status_code=404, detail=f"HA trigger '{key}' not found")
+    if trig.trigger_type != "cluster_election":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Trigger '{key}' is of type '{trig.trigger_type}'; only 'cluster_election' triggers support step-down.",
+        )
+
+    actor_info = audit_logger.extract_actor_info(request)
+    reason = str(req.reason if req else "manual").strip() or "manual"
+    res = await ha_manager.step_down_trigger(
+        key,
+        actor=actor_info.get("username") or "admin",
+        reason=reason,
+    )
+    if res.get("status") == "NOT_FOUND":
+        raise HTTPException(status_code=404, detail=res.get("detail") or "Trigger not found")
+    return {
+        **res,
+        "trigger": _find_serialized_trigger(db, key),
+    }
+
+
+@app.get("/api/ha/election/status")
+def get_ha_election_status(db: Session = Depends(get_db)):
+    try:
+        from core.ha_replication import get_local_ha_node_info
+    except ImportError:
+        from backend.core.ha_replication import get_local_ha_node_info
+
+    local_nid, local_w = get_local_ha_node_info(db)
+    all_triggers = [
+        t for t in ha_manager.get_all_trigger_statuses(db)
+        if t.get("trigger_type") == "cluster_election"
+    ]
+    voter_state = ha_election_coordinator.get_voter_status(local_node_id=local_nid, local_role="member")
+    return {
+        "ha_node_id": local_nid,
+        "ha_weight": local_w,
+        "triggers": all_triggers,
+        "voter": voter_state,
+    }
+
+
 @app.get("/api/ha/triggers/{key}/keepalived-template")
 def get_keepalived_template_endpoint(
     key: str,
@@ -13265,7 +13462,8 @@ def get_ha_status(db: Session = Depends(get_db)):
             "last_seen": n.last_seen.isoformat() + "Z" if n.last_seen else None,
         }
         for n in db.query(PeerRemoteNode).order_by(PeerRemoteNode.id).all()
-        if bool(getattr(n, "allow_ha_replication", False)) or bool(getattr(n, "ha_ssl_sync_enabled", False))
+        if str(getattr(n, "node_role", "member") or "member").lower() != "voter_only"
+        and (bool(getattr(n, "allow_ha_replication", False)) or bool(getattr(n, "ha_ssl_sync_enabled", False)))
     ]
     return {
         "ha_node_id": getattr(settings, "ha_node_id", None) if settings else None,
