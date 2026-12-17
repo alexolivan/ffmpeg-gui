@@ -400,10 +400,11 @@ class PeerManager:
 
         if action == "PING":
             try:
-                from core.ha_replication import get_local_ha_node_info
+                from core.ha_replication import get_local_ha_node_info, get_local_ha_weight
             except ImportError:
-                from backend.core.ha_replication import get_local_ha_node_info
-            local_node_id, local_weight = get_local_ha_node_info(db_session)
+                from backend.core.ha_replication import get_local_ha_node_info, get_local_ha_weight
+            local_node_id, _ = get_local_ha_node_info(db_session)
+            local_weight = get_local_ha_weight(db_session)
             res_payload = {
                 "status": "OK",
                 "protocol_version": 2,

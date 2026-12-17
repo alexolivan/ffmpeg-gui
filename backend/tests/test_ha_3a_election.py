@@ -719,6 +719,110 @@ class Ha3aElectionSuite(unittest.TestCase):
         self.assertEqual(calls[0][1], "/api/ha/election/status")
         self.assertEqual(calls[1][:2], ("POST", "/api/ha/triggers/studio_el/step-down"))
 
+    def test_10_poll_once_uses_numeric_ha_weight_and_populates_quorum_meta(self):
+        import main as app_main
+
+        _, tok_sec_1 = PeerCrypto.generate_keypair()
+        _, tok_sec_2 = PeerCrypto.generate_keypair()
+
+        with self.TestSession() as db:
+            settings = db.query(SystemSettings).first()
+            settings.node_name = "Test1 (Nvidia-Decklnk)"
+            settings.ha_weight = 150
+            db.add(
+                PeerRemoteNode(
+                    id=20,
+                    name="Test3 (DeckLnk ASI)",
+                    base_url="http://10.0.0.2:8000",
+                    token_id="tok_test3",
+                    secret_key=tok_sec_1,
+                    allow_ha_replication=True,
+                    node_role="member",
+                    ha_weight=100,
+                    status="online",
+                    last_seen=datetime.datetime.utcnow(),
+                )
+            )
+            db.add(
+                PeerInboundKey(
+                    alias="test3_in",
+                    token_id="tok_ping_in",
+                    secret_key=tok_sec_2,
+                    status="active",
+                    node_role="member",
+                    allow_ha_replication=True,
+                )
+            )
+            db.add(
+                HATrigger(
+                    key="lab_election",
+                    name="Lab Election",
+                    trigger_type="cluster_election",
+                    hold_off_seconds=0,
+                    demote_grace_seconds=0,
+                    election_heartbeat_interval_seconds=2,
+                    election_lease_ttl_seconds=10,
+                    election_preempt=False,
+                    last_state="standby",
+                )
+            )
+            db.commit()
+            in_key = db.query(PeerInboundKey).filter(PeerInboundKey.token_id == "tok_ping_in").first()
+            in_secret = in_key.secret_key
+
+        ha_manager.initialize_triggers_sync()
+        sent_vote_payloads = []
+
+        def _fake_rpc(base_url, token_id, secret_key, payload, timeout=2.0):
+            sent_vote_payloads.append((payload.get("action"), dict(payload)))
+            return (
+                True,
+                {
+                    "status": "OK",
+                    "vote_granted": True,
+                    "reason": "LEASE_ACQUIRED",
+                    "leader_node_id": "node-uuid-100",
+                    "epoch": payload.get("epoch", 1),
+                    "lease_remaining_seconds": 10.0,
+                },
+                None,
+            )
+
+        with patch.object(peer_manager, "_send_encrypted_rpc_direct", side_effect=_fake_rpc):
+            transitions = asyncio.run(ha_manager.poll_once())
+
+        self.assertEqual(len(sent_vote_payloads), 1)
+        self.assertEqual(sent_vote_payloads[0][0], "HA_ELECTION_VOTE")
+        self.assertEqual(sent_vote_payloads[0][1]["candidate_weight"], 150)
+        self.assertIsInstance(sent_vote_payloads[0][1]["candidate_weight"], int)
+        self.assertEqual(transitions, [("lab_election", "standby", "active")])
+
+        with patch("core.ha_manager.ha_manager.start_monitor_loop", return_value=None), patch(
+            "core.ha_manager.ha_manager.stop_monitor_loop", return_value=None
+        ):
+            client = TestClient(app_main.app)
+            s_res = client.get("/api/ha/election/status")
+            self.assertEqual(s_res.status_code, 200, s_res.text)
+            body = s_res.json()
+            self.assertEqual(body["ha_weight"], 150)
+            self.assertIsInstance(body["ha_weight"], int)
+            self.assertEqual(len(body["triggers"]), 1)
+            el = body["triggers"][0]["election"]
+            self.assertEqual(el["votes_granted"], 2)
+            self.assertEqual(el["voters_total"], 2)
+            self.assertEqual(el["quorum_required"], 2)
+            self.assertEqual(el["quorum_warning"], "EVEN_QUORUM_NO_FAULT_TOLERANCE")
+            self.assertEqual(el["leader_node_id"], "node-uuid-100")
+
+        # Verify PING RPC also returns numeric ha_weight instead of node_name
+        with self.TestSession() as db:
+            enc_ping = PeerCrypto.encrypt_payload({"action": "PING"}, in_secret)
+            code, resp_enc = peer_manager.handle_inbound_rpc("tok_ping_in", enc_ping, db)
+            self.assertEqual(code, 200)
+            ping_data = PeerCrypto.decrypt_payload(resp_enc, in_secret)
+            self.assertEqual(ping_data["ha_weight"], 150)
+            self.assertIsInstance(ping_data["ha_weight"], int)
+
 
 if __name__ == "__main__":
     unittest.main()

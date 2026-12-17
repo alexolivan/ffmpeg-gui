@@ -13400,11 +13400,12 @@ async def step_down_ha_trigger(
 @app.get("/api/ha/election/status")
 def get_ha_election_status(db: Session = Depends(get_db)):
     try:
-        from core.ha_replication import get_local_ha_node_info
+        from core.ha_replication import get_local_ha_node_info, get_local_ha_weight
     except ImportError:
-        from backend.core.ha_replication import get_local_ha_node_info
+        from backend.core.ha_replication import get_local_ha_node_info, get_local_ha_weight
 
-    local_nid, local_w = get_local_ha_node_info(db)
+    local_nid, _ = get_local_ha_node_info(db)
+    local_w = get_local_ha_weight(db)
     all_triggers = [
         t for t in ha_manager.get_all_trigger_statuses(db)
         if t.get("trigger_type") == "cluster_election"
