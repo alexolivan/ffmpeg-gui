@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PlusIcon, RefreshIcon, ShieldIcon, TrashIcon, PencilIcon } from '../../Icons';
 import { KeepalivedTemplateModal } from './KeepalivedTemplateModal';
@@ -64,10 +64,13 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
   const [templateKey, setTemplateKey] = useState<string | null>(null);
   const [eligiblePeers, setEligiblePeers] = useState<ElectionPeerCandidate[]>([]);
   const [steppingDownKey, setSteppingDownKey] = useState<string | null>(null);
+  const followUpTimersRef = useRef<number[]>([]);
 
-  const loadHaStatus = async () => {
-    setLoading(true);
-    setError(null);
+  const loadHaStatus = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const [res, peersRes] = await Promise.all([
         fetch(`${API}/api/ha/status`),
@@ -89,15 +92,38 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
         }
       }
     } catch (err: any) {
-      setError(err?.message || 'Failed to load HA triggers');
+      if (!silent) {
+        setError(err?.message || 'Failed to load HA triggers');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
-  };
+  }, [API]);
+
+  const scheduleFollowUpRefreshes = useCallback((delaysMs: number[]) => {
+    followUpTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+    followUpTimersRef.current = delaysMs.map((ms) =>
+      window.setTimeout(() => {
+        void loadHaStatus(true);
+      }, ms)
+    );
+  }, [loadHaStatus]);
 
   useEffect(() => {
-    loadHaStatus();
-  }, [API]);
+    void loadHaStatus(false);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        void loadHaStatus(true);
+      }
+    }, 5000);
+    return () => {
+      window.clearInterval(intervalId);
+      followUpTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+      followUpTimersRef.current = [];
+    };
+  }, [loadHaStatus]);
 
   const openCreate = () => {
     setEditingKey(null);
@@ -243,8 +269,9 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
       if (!res.ok) {
         throw new Error(body?.detail || `HTTP ${res.status}`);
       }
-      await loadHaStatus();
+      await loadHaStatus(true);
       onTriggersChanged?.();
+      scheduleFollowUpRefreshes([2500, 6000]);
     } catch (err: any) {
       setError(err?.message || 'Failed to apply trigger signal');
     }
@@ -274,8 +301,9 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
       if (!res.ok) {
         throw new Error(body?.detail || `HTTP ${res.status}`);
       }
-      await loadHaStatus();
+      await loadHaStatus(true);
       onTriggersChanged?.();
+      scheduleFollowUpRefreshes([2500, 6000]);
     } catch (err: any) {
       setError(err?.message || 'Failed to step down trigger');
     } finally {
@@ -311,7 +339,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={loadHaStatus}
+            onClick={() => void loadHaStatus(false)}
             disabled={loading}
             className="px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--glass-border)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             title={t('common.refresh', 'Refresh')}
