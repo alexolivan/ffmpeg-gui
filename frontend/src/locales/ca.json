@@ -689,6 +689,7 @@
       "lcd": "Pantalla LCD",
       "storage": "Emmagatzematge",
       "network": "Xarxa",
+      "cluster": "Clúster i Peers",
       "security": "Seguretat",
       "alsa": "Àudio ALSA",
       "decklink": "DeckLink",
@@ -3023,11 +3024,14 @@
       "disarm": "Desarmar",
       "armedLabel": "HA Armat",
       "disarmedLabel": "HA Desarmat",
+      "armBtnLabel": "Armar HA",
+      "disarmBtnLabel": "Desarmar HA",
       "armTooltip": "Armar failover HA (arrenca automàticament en passar a ACTIVE)",
       "disarmTooltip": "Desarmar failover HA (roman aturat encara que passi a ACTIVE)",
       "haArmedTooltip": "HA Armat al clúster — clic per desarmar i aturar a tots els nodes",
       "haDisarmedTooltip": "HA Desarmat al clúster — clic per armar i habilitar execució activa",
       "disarmLiveConfirm": "Desarmar el servei HA \"{{name}}\"? Aturarà el procés en viu al node ACTIVE i mantindrà aturats tots els peers del clúster fins a rearmar.",
+      "disarmClusterConfirm": "Desarmar el servei HA \"{{name}}\"? Tot i que aquest node estigui aturat/STANDBY, desarmar s'aplica a tot el clúster i ATURARÀ immediatament el servei en viu al node ACTIVE fins a tornar-lo a armar.",
       "haReloadTooltip": "HA Rolling Reload (valida standby primer i recarrega en viu a ACTIVE sense tall)",
       "haRestartTooltip": "HA Rolling Restart (valida standby primer i reinicia a ACTIVE després)"
     },
@@ -3055,7 +3059,7 @@
       "copyBtn": "Copiar Fragment"
     },
     "triggers": {
-      "cardTitle": "Triggers d'Alta Disponibilitat i Clúster (HA-1)",
+      "cardTitle": "Triggers d'Alta Disponibilitat i Clúster",
       "cardSubtitle": "Defineix triggers per presència de VIP o senyal extern de Keepalived amb histèresi asimètrica anti-flapping.",
       "newButton": "Nou Trigger HA",
       "empty": "Encara no hi ha triggers HA configurats.",
@@ -3082,6 +3086,7 @@
       "saveOwnership": "Desar Node HA"
     },
     "ssl": {
+      "clusterCardTitle": "Propietari de Renovació SSL al Clúster",
       "ownerTriggerLabel": "Trigger Propietari de Renovació SSL",
       "standaloneOption": "Cap — seguir ajustos SSL locals",
       "ownerTriggerHint": "Opcional. Només aplica si Let's Encrypt (ACME) està actiu; els nodes STANDBY ometen la renovació.",

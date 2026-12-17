@@ -689,6 +689,7 @@
       "lcd": "Pantalla LCD",
       "storage": "Almacenamiento",
       "network": "Red",
+      "cluster": "Clúster y Peers",
       "security": "Seguridad",
       "alsa": "Audio ALSA",
       "decklink": "DeckLink",
@@ -3023,11 +3024,14 @@
       "disarm": "Desarmar",
       "armedLabel": "HA Armado",
       "disarmedLabel": "HA Desarmado",
+      "armBtnLabel": "Armar HA",
+      "disarmBtnLabel": "Desarmar HA",
       "armTooltip": "Armar failover HA (arranca automáticamente al pasar a ACTIVE)",
       "disarmTooltip": "Desarmar failover HA (permanece detenido aunque pase a ACTIVE)",
       "haArmedTooltip": "HA Armado en el clúster — clic para desarmar y detener en todos los nodos",
       "haDisarmedTooltip": "HA Desarmado en el clúster — clic para armar y habilitar ejecución activa",
       "disarmLiveConfirm": "¿Desarmar el servicio HA \"{{name}}\"? Detendrá el proceso en vivo en el nodo ACTIVE y mantendrá detenidos todos los peers del clúster hasta rearmar.",
+      "disarmClusterConfirm": "¿Desarmar el servicio HA \"{{name}}\"? Aunque este nodo esté detenido/STANDBY, desarmar aplica a todo el clúster y DETENDRÁ inmediatamente el servicio en vivo en el nodo ACTIVE hasta volver a armarlo.",
       "haReloadTooltip": "HA Rolling Reload (valida standby primero y recarga en vivo en ACTIVE sin cortar)",
       "haRestartTooltip": "HA Rolling Restart (valida standby primero y reinicia en ACTIVE después)"
     },
@@ -3055,7 +3059,7 @@
       "copyBtn": "Copiar Fragmento"
     },
     "triggers": {
-      "cardTitle": "Triggers de Alta Disponibilidad y Clúster (HA-1)",
+      "cardTitle": "Triggers de Alta Disponibilidad y Clúster",
       "cardSubtitle": "Define triggers por presencia de VIP o señal externa de Keepalived con histéresis asimétrica anti-flapping.",
       "newButton": "Nuevo Trigger HA",
       "empty": "Aún no hay triggers HA configurados.",
@@ -3082,6 +3086,7 @@
       "saveOwnership": "Guardar Nodo HA"
     },
     "ssl": {
+      "clusterCardTitle": "Propietario de Renovación SSL en Clúster",
       "ownerTriggerLabel": "Trigger Propietario de Renovación SSL",
       "standaloneOption": "Ninguno — seguir ajustes SSL locales",
       "ownerTriggerHint": "Opcional. Solo aplica si Let's Encrypt (ACME) está activo; los nodos STANDBY omiten la renovación.",

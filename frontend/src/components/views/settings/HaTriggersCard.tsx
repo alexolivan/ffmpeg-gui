@@ -201,7 +201,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
           <ShieldIcon size={16} className="text-brand-orange" />
           <div>
             <h4 className="text-brand-orange font-bold text-xs uppercase tracking-wider">
-              {t('ha.triggers.cardTitle', 'High Availability Triggers & Cluster Ownership (HA-1)')}
+              {t('ha.triggers.cardTitle', 'High Availability Triggers & Cluster Ownership')}
             </h4>
             <p className="text-[11px] text-[var(--text-secondary)]">
               {t(
