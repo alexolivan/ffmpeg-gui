@@ -823,6 +823,154 @@ class Ha3aElectionSuite(unittest.TestCase):
             self.assertEqual(ping_data["ha_weight"], 150)
             self.assertIsInstance(ping_data["ha_weight"], int)
 
+    def test_11_two_node_simultaneous_split_vote_converges_cleanly(self):
+        coord_high = HAElectionCoordinator()
+        coord_low = HAElectionCoordinator()
+        id_high = "e7860556-5b25-4baa-9f3d-86dd2f997ac0"
+        id_low = "cbe15fa0-a3f2-471e-a22c-0b1a3ede9dc5"
+        _, sec_a = PeerCrypto.generate_keypair()
+        _, sec_b = PeerCrypto.generate_keypair()
+
+        with self.TestSession() as db:
+            db.add_all(
+                [
+                    PeerRemoteNode(
+                        id=31,
+                        name="test1",
+                        base_url="http://10.0.0.1:8000",
+                        token_id="tok_high_31",
+                        secret_key=sec_a,
+                        allow_ha_replication=True,
+                        node_role="member",
+                        ha_weight=100,
+                        status="online",
+                        last_seen=datetime.datetime.utcnow(),
+                    ),
+                    PeerRemoteNode(
+                        id=32,
+                        name="test3",
+                        base_url="http://10.0.0.2:8000",
+                        token_id="tok_low_32",
+                        secret_key=sec_b,
+                        allow_ha_replication=True,
+                        node_role="member",
+                        ha_weight=100,
+                        status="online",
+                        last_seen=datetime.datetime.utcnow(),
+                    ),
+                ]
+            )
+            trig_high = HATrigger(
+                key="lab_election",
+                name="Lab Election",
+                trigger_type="cluster_election",
+                hold_off_seconds=0,
+                demote_grace_seconds=0,
+                election_heartbeat_interval_seconds=2,
+                election_lease_ttl_seconds=10,
+                election_preempt=False,
+                election_peer_ids=[32],
+                last_state="standby",
+            )
+            db.add(trig_high)
+            db.commit()
+
+            trig_low = SimpleNamespace(
+                key="lab_election",
+                name="Lab Election",
+                trigger_type="cluster_election",
+                election_heartbeat_interval_seconds=2,
+                election_lease_ttl_seconds=10,
+                election_preempt=False,
+                election_peer_ids=[31],
+            )
+
+            # Round 1 (t=100.0): simultaneous start -> both nodes lock themselves first and reject each other
+            coord_high.handle_vote_request(
+                {"trigger_key": "lab_election", "candidate_node_id": id_high, "candidate_weight": 100, "epoch": 1, "lease_ttl_seconds": 10},
+                local_node_id=id_high,
+                now_mono=100.0,
+            )
+            coord_low.handle_vote_request(
+                {"trigger_key": "lab_election", "candidate_node_id": id_low, "candidate_weight": 100, "epoch": 1, "lease_ttl_seconds": 10},
+                local_node_id=id_low,
+                now_mono=100.0,
+            )
+            denial_from_low = coord_low.handle_vote_request(
+                {"trigger_key": "lab_election", "candidate_node_id": id_high, "candidate_weight": 100, "epoch": 1, "lease_ttl_seconds": 10},
+                local_node_id=id_low,
+                now_mono=100.0,
+            )
+            denial_from_high = coord_high.handle_vote_request(
+                {"trigger_key": "lab_election", "candidate_node_id": id_low, "candidate_weight": 100, "epoch": 1, "lease_ttl_seconds": 10},
+                local_node_id=id_high,
+                now_mono=100.0,
+            )
+
+            raw_h1, _ = coord_high.evaluate_trigger_election(
+                db, trig_high, id_high, 100, "standby", peer_manager,
+                rpc_sender=lambda *_a: (True, denial_from_low, None), now_mono=100.0,
+            )
+            raw_l1, _ = coord_low.evaluate_trigger_election(
+                db, trig_low, id_low, 100, "standby", peer_manager,
+                rpc_sender=lambda *_a: (True, denial_from_high, None), now_mono=100.0,
+            )
+            self.assertFalse(raw_h1)
+            self.assertFalse(raw_l1)
+            self.assertEqual(coord_high.get_voter_status(local_node_id=id_high, now_mono=100.0)["leases"], {})
+            self.assertEqual(coord_low.get_voter_status(local_node_id=id_low, now_mono=100.0)["leases"], {})
+            self.assertNotEqual(coord_high.get_election_snapshot("lab_election")["leader_node_id"], id_high)
+            self.assertNotEqual(coord_low.get_election_snapshot("lab_election")["leader_node_id"], id_low)
+
+            # Round 2 (t=102.5): lower-ranked node backs off cleanly; higher-ranked node wins 2/2 quorum
+            raw_l2, _ = coord_low.evaluate_trigger_election(
+                db, trig_low, id_low, 100, "standby", peer_manager,
+                rpc_sender=lambda _ps, p, _t: (True, coord_high.handle_vote_request(p, local_node_id=id_high, now_mono=102.5), None),
+                now_mono=102.5,
+            )
+            self.assertFalse(raw_l2)
+            self.assertEqual(coord_low.get_voter_status(local_node_id=id_low, now_mono=102.5)["leases"], {})
+
+            raw_h2, _ = coord_high.evaluate_trigger_election(
+                db, trig_high, id_high, 100, "standby", peer_manager,
+                rpc_sender=lambda _ps, p, _t: (True, coord_low.handle_vote_request(p, local_node_id=id_low, now_mono=102.5), None),
+                now_mono=102.5,
+            )
+            self.assertTrue(raw_h2)
+            snap_h2 = coord_high.get_election_snapshot("lab_election")
+            self.assertEqual(snap_h2["votes_granted"], 2)
+            self.assertEqual(snap_h2["leader_node_id"], id_high)
+            self.assertEqual(
+                coord_low.get_voter_status(local_node_id=id_low, now_mono=102.5)["leases"]["lab_election"]["leader_node_id"],
+                id_high,
+            )
+
+            # Round 3 (t=106.5): after backoff expires, lower node stays STANDBY observing high leader
+            raw_l3, _ = coord_low.evaluate_trigger_election(
+                db, trig_low, id_low, 100, "standby", peer_manager,
+                rpc_sender=lambda _ps, p, _t: (True, coord_high.handle_vote_request(p, local_node_id=id_high, now_mono=106.5), None),
+                now_mono=106.5,
+            )
+            self.assertFalse(raw_l3)
+            self.assertEqual(coord_low.get_election_snapshot("lab_election")["leader_node_id"], id_high)
+
+            # Step-down from high node (t=107.0) -> low node cleanly wins quorum at t=109.0
+            sd_res = coord_high.initiate_step_down(
+                db, trig_high, id_high, peer_manager,
+                rpc_sender=lambda _ps, p, _t: (True, coord_low.handle_stepdown_request(p, now_mono=107.0), None),
+                now_mono=107.0,
+            )
+            self.assertEqual(sd_res["status"], "OK")
+
+            raw_l4, _ = coord_low.evaluate_trigger_election(
+                db, trig_low, id_low, 100, "standby", peer_manager,
+                rpc_sender=lambda _ps, p, _t: (True, coord_high.handle_vote_request(p, local_node_id=id_high, now_mono=109.0), None),
+                now_mono=109.0,
+            )
+            self.assertTrue(raw_l4)
+            self.assertEqual(coord_low.get_election_snapshot("lab_election")["votes_granted"], 2)
+            self.assertEqual(coord_low.get_election_snapshot("lab_election")["leader_node_id"], id_low)
+
 
 if __name__ == "__main__":
     unittest.main()

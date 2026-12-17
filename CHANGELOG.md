@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.3] - 2026-12-17
+
+### Fixed
+- **Cluster Election Split-Vote Livelock & Self-Lease Cleanup (`HAElectionCoordinator`)**: Released speculative local self-leases (and remote peer leases) immediately whenever a `cluster_election` round fails to reach strict majority quorum, preventing mutual `1/2` stalls on 2-node clusters. Added deterministic rank-aware split-vote backoff (`split_backoff_until_mono`) for lower-ranked standby contenders and prevented failed candidate rounds from reporting `self` as `leader_node_id`.
+
 ## [3.5.2] - 2026-12-17
 
 ### Fixed
