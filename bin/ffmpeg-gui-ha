@@ -449,25 +449,40 @@ def _cmd_rolling_restart(args: argparse.Namespace) -> int:
 
 
 def _cmd_election(args: argparse.Namespace) -> int:
+    base_url = resolve_base_url(args.url, args.config)
+    token = resolve_gui_token(args.token, args.db)
     subcmd = getattr(args, "election_action", "status")
     if subcmd == "step-down":
         key = str(getattr(args, "key", "") or "").strip()
         if not key:
             print("ERROR: Trigger key is required for election step-down.", file=sys.stderr)
             return 2
-        code, body = _api_request(args, "POST", f"/api/ha/triggers/{key}/step-down", {"reason": "cli_manual"})
+        code, body = http_request_json(
+            base_url,
+            f"/api/ha/triggers/{key}/step-down",
+            method="POST",
+            payload={"reason": "cli_manual"},
+            token=token,
+            timeout=max(args.timeout, 10.0),
+        )
         if args.json:
             print(json.dumps(body, indent=2))
             return 0 if 200 <= code < 300 else 1
         if not (200 <= code < 300):
-            print(f"ERROR (HTTP {code}): {body.get('detail', body)}", file=sys.stderr)
+            print(f"ERROR (HTTP {code}): {body.get('detail', body) if isinstance(body, dict) else body}", file=sys.stderr)
             return 1
         print(f"OK: stepped down cluster_election trigger '{key}' -> state={body.get('committed_state', 'standby')}")
         for peer in body.get("peers") or []:
             print(f"  - {peer.get('peer_name')}: released={peer.get('released')} ok={peer.get('ok')}")
         return 0
 
-    code, body = _api_request(args, "GET", "/api/ha/election/status")
+    code, body = http_request_json(
+        base_url,
+        "/api/ha/election/status",
+        method="GET",
+        token=token,
+        timeout=args.timeout,
+    )
     if code != 200:
         if args.json:
             print(json.dumps(body, indent=2))
