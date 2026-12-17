@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.4] - 2026-12-17
+
+### Changed
+- **Compact `RemotePeersCard` Table (`RemotePeersCard.tsx`, `en`/`es`/`ca`)**:
+  - Refactored Linked Remote Peers from tall stacked per-node blocks into a compact 6-column table (`Peer / Endpoint`, `Status`, `HA Consent & SSL`, `Services`, `Last Seen`, `Actions`) mirroring `InboundKeysCard` inside `Settings → Cluster & Peers`.
+  - Moved the dynamic discovered-services catalog pills, advanced `ha_group`/`ha_weight` inputs, and full `last_error` details into a collapsible per-peer sub-row toggled cleanly from the `Services` pill.
+
 ## [3.4.3] - 2026-12-17
 
 ### Changed

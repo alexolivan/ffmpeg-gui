@@ -1263,8 +1263,11 @@
       "copyToken": "Copy Token",
       "tokenCopied": "Copied!",
       "tableAlias": "Alias / Remote Node",
+      "tablePeerEndpoint": "Peer / Endpoint",
       "tableTokenId": "Token ID",
       "tableStatus": "Status",
+      "tableServices": "Services",
+      "servicesCount": "{{count}} services",
       "tableCreatedAt": "Created At",
       "tableLastUsedAt": "Last Used",
       "tableActions": "Actions",
@@ -3105,7 +3108,8 @@
       "weightTitle": "HA Peer Weight",
       "inboundHaCol": "HA Consent & SSL",
       "replicationShort": "HA",
-      "sslShort": "SSL"
+      "sslShort": "SSL",
+      "advancedOptions": "HA Options"
     },
     "form": {
       "sectionTitle": "High Availability (HA)",
