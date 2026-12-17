@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOptionalTelemetry } from '../../context/TelemetryContext';
-import { RefreshIcon, ShieldIcon } from '../Icons';
+import { RefreshIcon, ShieldIcon, ShieldOffIcon } from '../Icons';
 import {
   formatApiErrorDetail,
   getHaBadgeMeta,
@@ -24,6 +24,7 @@ interface ServiceHaBadgeProps {
     ha_sync_error?: string | null;
     ha_active_lock?: HaActiveLockInfo | null;
     ha_cluster_pending_restarts?: number | null;
+    pending_change_mode?: string | null;
   } | null | undefined;
   triggerStatus?: HaTriggerStatus | null;
   compact?: boolean;
@@ -38,7 +39,6 @@ export const ServiceHaBadge: React.FC<ServiceHaBadgeProps> = ({
 }) => {
   const { t } = useTranslation();
   const telemetryCtx = useOptionalTelemetry();
-  const [rollingBusy, setRollingBusy] = useState(false);
   const [resolvingBusy, setResolvingBusy] = useState(false);
 
   if (!service?.ha_enabled) return null;
@@ -58,40 +58,13 @@ export const ServiceHaBadge: React.FC<ServiceHaBadgeProps> = ({
   );
   const pendingRestarts = Number(service.ha_cluster_pending_restarts || 0);
   const activeLock = service.ha_active_lock || null;
-
-  const handleRollingRestart = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!service.id || rollingBusy) return;
-    setRollingBusy(true);
-    try {
-      const res = await fetch(`${API}/api/ha/services/${service.id}/rolling-restart`, {
-        method: 'POST',
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        alert(formatApiErrorDetail(body?.detail, t('ha.rollingRestart.error', 'HA Rolling Restart failed')));
-      } else if (body?.status === 'ABORTED_CANARY_FAILED') {
-        alert(
-          t('ha.rollingRestart.aborted', 'Rolling Restart aborted at standby canary ({{node}}): {{detail}}', {
-            node: body.aborted_at_node || 'standby',
-            detail: body.detail || 'canary check failed',
-          })
-        );
-      } else if (body?.status === 'COMPLETED') {
-        alert(
-          t('ha.rollingRestart.completed', 'HA Rolling Restart completed across {{count}} node(s).', {
-            count: (body.steps || []).length,
-          })
-        );
-      } else {
-        alert(body?.detail || String(body?.status || 'OK'));
-      }
-    } catch (err: any) {
-      alert(err?.message || t('common.networkError', 'Network error'));
-    } finally {
-      setRollingBusy(false);
-    }
-  };
+  const pendingMode = service.pending_change_mode;
+  const pendingLabel =
+    pendingMode === 'reload'
+      ? t('ha.sync.pendingReloadBadge', 'PENDING RELOAD ({{count}})', { count: pendingRestarts })
+      : pendingMode === 'restart'
+      ? t('ha.sync.pendingRestartBadge', 'PENDING RESTART ({{count}})', { count: pendingRestarts })
+      : t('ha.sync.pendingGenericBadge', 'PENDING APPLY ({{count}})', { count: pendingRestarts });
 
   const handleResolveConflict = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -179,24 +152,16 @@ export const ServiceHaBadge: React.FC<ServiceHaBadgeProps> = ({
       )}
 
       {!compact && pendingRestarts > 0 && service.id && (
-        <button
-          type="button"
-          disabled={rollingBusy}
-          onClick={handleRollingRestart}
-          className="inline-flex items-center gap-1 rounded border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+        <span
+          className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 text-amber-400 px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase tracking-wider"
           title={t(
             'ha.rollingRestart.tooltip',
-            '{{count}} node(s) have pending configuration changes — click for zero-blindness HA Rolling Restart',
+            '{{count}} node(s) have pending configuration changes — use the Reload or Restart button to apply across the cluster',
             { count: pendingRestarts }
           )}
         >
-          <RefreshIcon size={10} className={rollingBusy ? 'animate-spin' : ''} />
-          <span>
-            {rollingBusy
-              ? t('ha.rollingRestart.running', 'Rolling...')
-              : t('ha.rollingRestart.btn', 'Rolling Restart ({{count}})', { count: pendingRestarts })}
-          </span>
-        </button>
+          {pendingLabel}
+        </span>
       )}
     </span>
   );
@@ -219,6 +184,8 @@ export function useIsHaStandbyBlocked(
 interface ServiceHaArmButtonProps {
   service?: {
     id: number;
+    name?: string | null;
+    status?: string | null;
     ha_enabled?: boolean;
     ha_trigger_key?: string | null;
     ha_policy?: string | null;
@@ -238,18 +205,23 @@ export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
   variant = 'icon',
 }) => {
   const { t } = useTranslation();
-  const telemetryCtx = useOptionalTelemetry();
   const [busy, setBusy] = useState(false);
 
   if (!canOperate || !service?.ha_enabled) return null;
 
-  const triggerKey = String(service.ha_trigger_key || '');
-  const trigger = triggerKey ? telemetryCtx?.haTriggers?.[triggerKey] || null : null;
-  if (!shouldShowStandbyArmAction(service, trigger)) return null;
-
   const armed = service.ha_desired_running !== false;
 
   const handleToggle = async () => {
+    if (armed && service.status === 'running') {
+      const ok = window.confirm(
+        t(
+          'ha.actions.disarmLiveConfirm',
+          'Disarm HA service "{{name}}"? It will stop the live process on the ACTIVE node and keep all cluster peers stopped until re-armed.',
+          { name: service.name || `#${service.id}` }
+        )
+      );
+      if (!ok) return;
+    }
     setBusy(true);
     try {
       if (onHaArmService) {
@@ -267,12 +239,12 @@ export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
   };
 
   const toneClass = armed
-    ? 'bg-amber-500/15 border-amber-500/35 text-amber-400 hover:bg-amber-500/25'
-    : 'bg-brand-lime/15 border-brand-lime/35 text-brand-lime hover:bg-brand-lime/25';
+    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25'
+    : 'bg-red-500/15 border-red-500/40 text-red-400 hover:bg-red-500/25';
 
   const tooltip = armed
-    ? t('ha.actions.disarmTooltip', 'Disarm HA failover (keep stopped even if promoted to ACTIVE)')
-    : t('ha.actions.armTooltip', 'Arm HA failover (start automatically when promoted to ACTIVE)');
+    ? t('ha.actions.haArmedTooltip', 'HA Armed in cluster — click to disarm and stop across nodes')
+    : t('ha.actions.haDisarmedTooltip', 'HA Disarmed in cluster — click to arm and allow active execution');
 
   return (
     <button
@@ -288,11 +260,13 @@ export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
     >
       {busy ? (
         <RefreshIcon size={variant === 'pill' ? 13 : 16} className="animate-spin" />
-      ) : (
+      ) : armed ? (
         <ShieldIcon size={variant === 'pill' ? 13 : 16} />
+      ) : (
+        <ShieldOffIcon size={variant === 'pill' ? 13 : 16} />
       )}
       {variant === 'pill' && (
-        <span>{armed ? t('ha.actions.disarm', 'Disarm') : t('ha.actions.arm', 'Arm')}</span>
+        <span>{armed ? t('ha.actions.armedLabel', 'HA Armed') : t('ha.actions.disarmedLabel', 'HA Disarmed')}</span>
       )}
     </button>
   );

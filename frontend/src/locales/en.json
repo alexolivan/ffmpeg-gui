@@ -3021,8 +3021,15 @@
     "actions": {
       "arm": "Arm",
       "disarm": "Disarm",
+      "armedLabel": "HA Armed",
+      "disarmedLabel": "HA Disarmed",
       "armTooltip": "Arm HA failover (start automatically when promoted to ACTIVE)",
-      "disarmTooltip": "Disarm HA failover (keep stopped even if promoted to ACTIVE)"
+      "disarmTooltip": "Disarm HA failover (keep stopped even if promoted to ACTIVE)",
+      "haArmedTooltip": "HA Armed in cluster — click to disarm and stop across nodes",
+      "haDisarmedTooltip": "HA Disarmed in cluster — click to arm and allow active execution",
+      "disarmLiveConfirm": "Disarm HA service \"{{name}}\"? It will stop the live process on the ACTIVE node and keep all cluster peers stopped until re-armed.",
+      "haReloadTooltip": "HA Rolling Reload (standby verified first, then active node live reload)",
+      "haRestartTooltip": "HA Rolling Restart (standby verified first, then ACTIVE node restarted)"
     },
     "errors": {
       "standbyBlocked": "Cannot start this HA master_only service manually while this node is STANDBY. Use Arm/Disarm so it launches automatically on failover.",
@@ -3147,6 +3154,9 @@
       "conflictBadge": "SYNC CONFLICT",
       "errorBadge": "SYNC ERROR",
       "pendingBadge": "PENDING PULL",
+      "pendingReloadBadge": "PENDING RELOAD ({{count}})",
+      "pendingRestartBadge": "PENDING RESTART ({{count}})",
+      "pendingGenericBadge": "PENDING APPLY ({{count}})",
       "resolveBtn": "Resolve",
       "resolveTooltip": "Resolve split-brain conflict using local version as winner",
       "resolveConfirm": "Resolve HA split-brain conflict by promoting this local node configuration as authoritative winner and pushing to peers?",
@@ -3155,7 +3165,8 @@
     "rollingRestart": {
       "btn": "Rolling Restart ({{count}})",
       "running": "Rolling...",
-      "tooltip": "{{count}} node(s) have pending configuration changes — click for zero-blindness HA Rolling Restart",
+      "confirm": "⚠️ HA CLUSTER ROLLING RESTART:\n\nRestart \"{{name}}\" across cluster peers (standby nodes verified first, ACTIVE node restarted last)?",
+      "tooltip": "{{count}} node(s) have pending configuration changes — use the Reload or Restart button to apply across the cluster",
       "error": "HA Rolling Restart failed",
       "aborted": "Rolling Restart aborted at standby canary ({{node}}): {{detail}}",
       "completed": "HA Rolling Restart completed across {{count}} node(s)."

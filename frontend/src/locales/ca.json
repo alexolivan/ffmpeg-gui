@@ -3021,8 +3021,15 @@
     "actions": {
       "arm": "Armar",
       "disarm": "Desarmar",
+      "armedLabel": "HA Armat",
+      "disarmedLabel": "HA Desarmat",
       "armTooltip": "Armar failover HA (arrenca automàticament en passar a ACTIVE)",
-      "disarmTooltip": "Desarmar failover HA (roman aturat encara que passi a ACTIVE)"
+      "disarmTooltip": "Desarmar failover HA (roman aturat encara que passi a ACTIVE)",
+      "haArmedTooltip": "HA Armat al clúster — clic per desarmar i aturar a tots els nodes",
+      "haDisarmedTooltip": "HA Desarmat al clúster — clic per armar i habilitar execució activa",
+      "disarmLiveConfirm": "Desarmar el servei HA \"{{name}}\"? Aturarà el procés en viu al node ACTIVE i mantindrà aturats tots els peers del clúster fins a rearmar.",
+      "haReloadTooltip": "HA Rolling Reload (valida standby primer i recarrega en viu a ACTIVE sense tall)",
+      "haRestartTooltip": "HA Rolling Restart (valida standby primer i reinicia a ACTIVE després)"
     },
     "errors": {
       "standbyBlocked": "No es pot iniciar manualment aquest servei HA master_only mentre el node és en STANDBY. Usa Armar/Desarmar per controlar l'arrencada en failover.",
@@ -3147,6 +3154,9 @@
       "conflictBadge": "CONFLICTE SYNC",
       "errorBadge": "ERROR SYNC",
       "pendingBadge": "PULL PENDENT",
+      "pendingReloadBadge": "RELOAD PENDENT ({{count}})",
+      "pendingRestartBadge": "RESTART PENDENT ({{count}})",
+      "pendingGenericBadge": "CANVI PENDENT ({{count}})",
       "resolveBtn": "Resoldre",
       "resolveTooltip": "Resoldre el conflicte split-brain fent servir la versió local com a guanyadora",
       "resolveConfirm": "Resoldre el conflicte split-brain d'HA promovent la configuració d'aquest node local com a guanyadora i propagant-la als peers?",
@@ -3155,7 +3165,8 @@
     "rollingRestart": {
       "btn": "Rolling Restart ({{count}})",
       "running": "Reiniciant...",
-      "tooltip": "{{count}} node(s) tenen canvis pendents — clic per executar Rolling Restart HA sense talls cecs",
+      "confirm": "⚠️ ROLLING RESTART CLÚSTER HA:\n\nReiniciar \"{{name}}\" a tot el clúster (validant nodes standby primer i reiniciant el node ACTIVE al final)?",
+      "tooltip": "{{count}} node(s) tenen canvis pendents — fes servir el botó de Recarregar o Reiniciar per aplicar-los a tot el clúster",
       "error": "Error en HA Rolling Restart",
       "aborted": "Rolling Restart avortat al node canari standby ({{node}}): {{detail}}",
       "completed": "HA Rolling Restart completat a {{count}} node(s)."

@@ -3021,8 +3021,15 @@
     "actions": {
       "arm": "Armar",
       "disarm": "Desarmar",
+      "armedLabel": "HA Armado",
+      "disarmedLabel": "HA Desarmado",
       "armTooltip": "Armar failover HA (arranca automáticamente al pasar a ACTIVE)",
-      "disarmTooltip": "Desarmar failover HA (permanece detenido aunque pase a ACTIVE)"
+      "disarmTooltip": "Desarmar failover HA (permanece detenido aunque pase a ACTIVE)",
+      "haArmedTooltip": "HA Armado en el clúster — clic para desarmar y detener en todos los nodos",
+      "haDisarmedTooltip": "HA Desarmado en el clúster — clic para armar y habilitar ejecución activa",
+      "disarmLiveConfirm": "¿Desarmar el servicio HA \"{{name}}\"? Detendrá el proceso en vivo en el nodo ACTIVE y mantendrá detenidos todos los peers del clúster hasta rearmar.",
+      "haReloadTooltip": "HA Rolling Reload (valida standby primero y recarga en vivo en ACTIVE sin cortar)",
+      "haRestartTooltip": "HA Rolling Restart (valida standby primero y reinicia en ACTIVE después)"
     },
     "errors": {
       "standbyBlocked": "No se puede iniciar manualmente este servicio HA master_only mientras el nodo está en STANDBY. Usa Armar/Desarmar para controlar el arranque en failover.",
@@ -3147,6 +3154,9 @@
       "conflictBadge": "CONFLICTO SYNC",
       "errorBadge": "ERROR SYNC",
       "pendingBadge": "PULL PENDIENTE",
+      "pendingReloadBadge": "RELOAD PENDIENTE ({{count}})",
+      "pendingRestartBadge": "RESTART PENDIENTE ({{count}})",
+      "pendingGenericBadge": "CAMBIO PENDIENTE ({{count}})",
       "resolveBtn": "Resolver",
       "resolveTooltip": "Resolver conflicto split-brain usando la versión local como ganadora",
       "resolveConfirm": "¿Resolver el conflicto split-brain de HA promoviendo la configuración de este nodo local como ganadora y propagándola a los peers?",
@@ -3155,7 +3165,8 @@
     "rollingRestart": {
       "btn": "Rolling Restart ({{count}})",
       "running": "Reiniciando...",
-      "tooltip": "{{count}} nodo(s) tienen cambios pendientes — clic para ejecutar Rolling Restart HA sin cortes ciegos",
+      "confirm": "⚠️ ROLLING RESTART CLÚSTER HA:\n\n¿Reiniciar \"{{name}}\" en todo el clúster (validando nodos standby primero y reiniciando el nodo ACTIVE al final)?",
+      "tooltip": "{{count}} nodo(s) tienen cambios pendientes — usa el botón de Recargar o Reiniciar para aplicarlos en todo el clúster",
       "error": "Error en HA Rolling Restart",
       "aborted": "Rolling Restart abortado en el nodo canario standby ({{node}}): {{detail}}",
       "completed": "HA Rolling Restart completado en {{count}} nodo(s)."

@@ -13,7 +13,7 @@ import {
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
-import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 
 interface KioskPreviewModalProps {
@@ -66,7 +66,7 @@ export const KioskPreviewModal: React.FC<KioskPreviewModalProps> = ({
 
   const currentProcess = telemetry.find((p) => p.id === selectedProcess.id) || selectedProcess;
   const isRunning = currentProcess.status === 'running';
-  const isHaStandbyBlocked = useIsHaStandbyBlocked(currentProcess);
+  const isHaControlled = Boolean(currentProcess?.ha_enabled);
   const svcLevel = getServiceLevel(permissions, currentProcess);
   const canOperate = hasMinLevel(svcLevel, 'operate');
   const canManage = hasMinLevel(svcLevel, 'manage');
@@ -204,17 +204,26 @@ export const KioskPreviewModal: React.FC<KioskPreviewModalProps> = ({
                   <RefreshIcon size={12} className={actionPending[selectedProcess.id] === 'restarting' ? 'animate-spin' : ''} />
                   {t('common.restart', 'Restart')}
                 </button>
-                <button
-                  onClick={() => onStopService(selectedProcess.id, selectedProcess.name)}
-                  disabled={!!actionPending[selectedProcess.id]}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-brand-orange/20 text-brand-orange hover:bg-brand-orange/30 border border-brand-orange/30 flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
-                  title="Stop Service"
-                >
-                  <StopIcon size={12} />
-                  {t('common.stop', 'Stop')}
-                </button>
+                {isHaControlled ? (
+                  <ServiceHaArmButton
+                    service={currentProcess}
+                    canOperate={canOperate}
+                    API={API}
+                    variant="pill"
+                  />
+                ) : (
+                  <button
+                    onClick={() => onStopService(selectedProcess.id, selectedProcess.name)}
+                    disabled={!!actionPending[selectedProcess.id]}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-brand-orange/20 text-brand-orange hover:bg-brand-orange/30 border border-brand-orange/30 flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                    title="Stop Service"
+                  >
+                    <StopIcon size={12} />
+                    {t('common.stop', 'Stop')}
+                  </button>
+                )}
               </>
-            ) : isHaStandbyBlocked ? (
+            ) : isHaControlled ? (
               <ServiceHaArmButton
                 service={currentProcess}
                 canOperate={canOperate}

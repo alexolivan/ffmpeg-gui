@@ -14,7 +14,7 @@ import {
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
-import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 import { getReloadButtonState, getRestartButtonState } from '../../utils/serviceActionStyles';
 import { extractIcecastSourceMountName } from '../../utils/icecastHelpers';
@@ -86,7 +86,7 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
   const canOperate = hasMinLevel(svcLevel, 'operate');
   const canManage = hasMinLevel(svcLevel, 'manage');
   const isRunning = currentProcess.status === 'running';
-  const isHaStandbyBlocked = useIsHaStandbyBlocked(currentProcess);
+  const isHaControlled = Boolean(currentProcess?.ha_enabled);
   const isPending = !!actionPending[currentProcess.id] || isReloading;
 
   const [daemonLogs, setDaemonLogs] = useState<any[]>([]);
@@ -449,22 +449,32 @@ export const IcecastPreviewModal: React.FC<IcecastPreviewModalProps> = ({
                         : t('common.restart', 'Reiniciar')}
                     </span>
                   </button>
-                  <button
-                    disabled={isPending}
-                    onClick={() => onStopService(currentProcess.id, currentProcess.name)}
-                    className="px-2.5 py-1.5 rounded-lg border border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 text-xs font-semibold flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                    title={t('services.stopService', 'Detener')}
-                  >
-                    {actionPending[currentProcess.id] === 'stopping' ? (
-                      <RefreshIcon size={13} className="animate-spin text-brand-orange" />
-                    ) : (
-                      <StopIcon size={13} />
-                    )}
-                    <span className="hidden sm:inline">{t('common.stop', 'Detener')}</span>
-                  </button>
+                  {isHaControlled ? (
+                    <ServiceHaArmButton
+                      service={currentProcess}
+                      canOperate={canOperate}
+                      API={API}
+                      onHaArmService={onHaArmService}
+                      variant="pill"
+                    />
+                  ) : (
+                    <button
+                      disabled={isPending}
+                      onClick={() => onStopService(currentProcess.id, currentProcess.name)}
+                      className="px-2.5 py-1.5 rounded-lg border border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 text-xs font-semibold flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+                      title={t('services.stopService', 'Detener')}
+                    >
+                      {actionPending[currentProcess.id] === 'stopping' ? (
+                        <RefreshIcon size={13} className="animate-spin text-brand-orange" />
+                      ) : (
+                        <StopIcon size={13} />
+                      )}
+                      <span className="hidden sm:inline">{t('common.stop', 'Detener')}</span>
+                    </button>
+                  )}
                 </>
               );
-            })() : isHaStandbyBlocked ? (
+            })() : isHaControlled ? (
               <ServiceHaArmButton
                 service={currentProcess}
                 canOperate={canOperate}

@@ -227,6 +227,26 @@ export const ShieldIcon: React.FC<IconProps> = ({ size = 18, className = '', ...
   </svg>
 );
 
+export const ShieldOffIcon: React.FC<IconProps> = ({ size = 18, className = '', ...props }) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={`inline-block align-middle ${className}`}
+    {...props}
+  >
+    <path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18" />
+    <path d="M4.73 4.73L4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38" />
+    <line x1="2" y1="2" x2="22" y2="22" />
+  </svg>
+);
+
 export const ImportIcon: React.FC<IconProps> = ({ size = 18, className = '', ...props }) => (
   <svg
     xmlns="http://www.w3.org/2000/svg"
