@@ -8,11 +8,32 @@ export interface HaLinkedServiceSummary {
   status: string;
 }
 
+export interface HaElectionVotePeerSummary {
+  peer_id?: number | null;
+  name: string;
+  node_role?: string;
+  vote_granted: boolean;
+  reason?: string | null;
+  leader_node_id?: string | null;
+}
+
+export interface HaElectionRuntimeSummary {
+  trigger_key: string;
+  epoch: number;
+  votes_granted: number;
+  quorum_required: number;
+  voters_total: number;
+  leader_node_id?: string | null;
+  lease_remaining_seconds: number;
+  quorum_warning?: 'EVEN_QUORUM_NO_FAULT_TOLERANCE' | 'SOLO_ELECTION_NODE' | string | null;
+  peer_votes?: HaElectionVotePeerSummary[];
+}
+
 export interface HaTriggerStatus {
   id: number;
   key: string;
   name: string;
-  trigger_type: 'ip_presence' | 'external_signal' | string;
+  trigger_type: 'ip_presence' | 'external_signal' | 'cluster_election' | string;
   target_ip?: string | null;
   interface_name?: string | null;
   hold_off_seconds: number;
@@ -20,6 +41,11 @@ export interface HaTriggerStatus {
   flap_window_seconds: number;
   flap_threshold: number;
   health_enabled: boolean;
+  election_heartbeat_interval_seconds?: number;
+  election_lease_ttl_seconds?: number;
+  election_preempt?: boolean;
+  election_peer_ids?: number[] | null;
+  election?: HaElectionRuntimeSummary | null;
   last_state: 'active' | 'standby' | string;
   runtime_state: 'active' | 'standby' | 'promoting' | 'demoting' | string;
   is_flapping: boolean;
@@ -486,6 +512,42 @@ export function getHaServiceSyncBadgeMeta(
     toneClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35',
     errorDetail: null,
   };
+}
+
+export function validateHaElectionParams(
+  heartbeatSeconds: number,
+  leaseTtlSeconds: number,
+  demoteGraceSeconds: number
+): { valid: boolean; errorKey?: string; defaultMessage?: string } {
+  if (!Number.isFinite(heartbeatSeconds) || heartbeatSeconds < 1 || heartbeatSeconds > 10) {
+    return {
+      valid: false,
+      errorKey: 'ha.validation.electionHeartbeatRange',
+      defaultMessage: 'Election heartbeat interval must be between 1 and 10 seconds.',
+    };
+  }
+  if (!Number.isFinite(leaseTtlSeconds) || leaseTtlSeconds < 6 || leaseTtlSeconds > 60) {
+    return {
+      valid: false,
+      errorKey: 'ha.validation.electionLeaseRange',
+      defaultMessage: 'Election lease TTL must be between 6 and 60 seconds.',
+    };
+  }
+  if (leaseTtlSeconds < heartbeatSeconds * 3) {
+    return {
+      valid: false,
+      errorKey: 'ha.validation.electionLeaseRatio',
+      defaultMessage: 'Election lease TTL must be at least 3x heartbeat interval.',
+    };
+  }
+  if (leaseTtlSeconds <= demoteGraceSeconds) {
+    return {
+      valid: false,
+      errorKey: 'ha.validation.electionLeaseExceedsDemote',
+      defaultMessage: 'Election lease TTL must be strictly greater than demote grace seconds.',
+    };
+  }
+  return { valid: true };
 }
 
 export function formatLockRemainingSeconds(seconds?: number | null): string {

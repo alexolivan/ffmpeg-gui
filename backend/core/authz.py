@@ -566,7 +566,7 @@ def authorize_http_request(request: Request, ctx: AuthzContext, db: Session) -> 
     # 3b. High Availability (HA-1 / HA-2A / HA-2B)
     if path.startswith("/api/ha/health/"):
         return None
-    if path in ("/api/ha/status", "/api/ha/triggers", "/api/ha/kernel-advisor", "/api/ha/parity", "/api/ha/services/status") and method == "GET":
+    if path in ("/api/ha/status", "/api/ha/triggers", "/api/ha/kernel-advisor", "/api/ha/parity", "/api/ha/services/status", "/api/ha/election/status") and method == "GET":
         if (
             ctx.has_domain("settings", "monitor")
             or ctx.has_domain("dashboard", "monitor")

@@ -161,14 +161,20 @@ class HAManager:
     def __init__(self):
         self.db_session_factory: Optional[Callable] = None
         self.process_manager: Any = None
+        self.election_coordinator: Any = None
         self._runtime: Dict[str, TriggerRuntimeState] = {}
         self._monitor_task: Optional[asyncio.Task] = None
         self._stop_event: Optional[asyncio.Event] = None
         self._transition_lock = asyncio.Lock()
 
-    def configure(self, db_session_factory: Callable, process_manager: Any = None) -> None:
+    def configure(self, db_session_factory: Callable, process_manager: Any = None, election_coordinator: Any = None) -> None:
         self.db_session_factory = db_session_factory
         self.process_manager = process_manager
+        if election_coordinator is not None:
+            self.election_coordinator = election_coordinator
+
+    def set_election_coordinator(self, election_coordinator: Any) -> None:
+        self.election_coordinator = election_coordinator
 
     def reset_runtime_state(self) -> None:
         self._runtime.clear()
@@ -202,6 +208,8 @@ class HAManager:
                 if trig.trigger_type == "ip_presence":
                     is_active = probe_ip_presence(trig.target_ip, trig.interface_name)
                     init_state = "active" if is_active else "standby"
+                elif trig.trigger_type == "cluster_election":
+                    init_state = "standby"
                 else:
                     raw = str(trig.last_state or "standby").lower()
                     init_state = "active" if raw == "active" else "standby"
@@ -250,9 +258,12 @@ class HAManager:
                 seen.add(trig.key)
                 rt = self._runtime.get(trig.key)
                 if rt is None:
-                    init_state = "active" if (
-                        trig.trigger_type == "ip_presence" and probe_ip_presence(trig.target_ip, trig.interface_name)
-                    ) else ("active" if str(trig.last_state).lower() == "active" else "standby")
+                    if trig.trigger_type == "ip_presence":
+                        init_state = "active" if probe_ip_presence(trig.target_ip, trig.interface_name) else "standby"
+                    elif trig.trigger_type == "cluster_election":
+                        init_state = "standby"
+                    else:
+                        init_state = "active" if str(trig.last_state).lower() == "active" else "standby"
                     if trig.last_state != init_state:
                         trig.last_state = init_state
                         trig.last_changed_at = datetime.datetime.utcnow()
@@ -531,17 +542,152 @@ class HAManager:
             except asyncio.TimeoutError:
                 pass
 
+    def _get_election_coordinator(self) -> Any:
+        if self.election_coordinator is not None:
+            return self.election_coordinator
+        try:
+            from core.ha_election import ha_election_coordinator
+            self.election_coordinator = ha_election_coordinator
+        except ImportError:
+            from backend.core.ha_election import ha_election_coordinator
+            self.election_coordinator = ha_election_coordinator
+        return self.election_coordinator
+
+    async def step_down_trigger(
+        self,
+        key: str,
+        actor: str = "ha-monitor",
+        reason: str = "manual",
+    ) -> Dict[str, Any]:
+        """Step down gracefully from cluster_election leadership without split-brain overlap."""
+        if not self.db_session_factory:
+            return {"status": "ERROR", "detail": "HAManager not configured"}
+        try:
+            from database.models import HATrigger
+            from core.ha_replication import get_local_ha_node_info
+            from core.peer_manager import peer_manager
+        except ImportError:
+            from backend.database.models import HATrigger
+            from backend.core.ha_replication import get_local_ha_node_info
+            from backend.core.peer_manager import peer_manager
+
+        with self.db_session_factory() as db:
+            trig = db.query(HATrigger).filter(HATrigger.key == key).first()
+            if not trig:
+                return {"status": "NOT_FOUND", "detail": f"HA trigger '{key}' not found"}
+            if trig.trigger_type != "cluster_election":
+                return {"status": "INVALID_TYPE", "detail": f"Trigger '{key}' is not a cluster_election trigger"}
+
+            now_m = time.monotonic()
+            rt = self._runtime.get(key)
+            if rt is None:
+                init = "active" if str(trig.last_state or "standby").lower() == "active" else "standby"
+                rt = TriggerRuntimeState(
+                    key=key,
+                    committed_state=init,
+                    runtime_state=init,
+                    effective_hold_off=self._effective_hold_off(trig, False),
+                )
+                self._runtime[key] = rt
+
+            old_state = rt.committed_state
+            did_transition = False
+            if old_state != "standby":
+                flap_w = max(1, int(trig.flap_window_seconds or 300))
+                flap_t = max(2, int(trig.flap_threshold or 4))
+                self._commit_transition(trig, rt, old_state, "standby", now_m, flap_w, flap_t)
+                trig.last_state = "standby"
+                trig.last_changed_at = rt.last_changed_at
+                db.commit()
+                did_transition = True
+            else:
+                rt.runtime_state = "standby"
+                rt.pending_target = None
+                rt.pending_since_mono = None
+            rt.last_probe_raw = False
+
+        # Stop master_only services FIRST before releasing voter leases
+        if did_transition:
+            await self._on_trigger_transition(key, old_state, "standby")
+
+        coord = self._get_election_coordinator()
+
+        def _release_remote() -> Dict[str, Any]:
+            with self.db_session_factory() as tdb:
+                trow = tdb.query(HATrigger).filter(HATrigger.key == key).first()
+                if not trow:
+                    return {"status": "NOT_FOUND"}
+                local_nid, _ = get_local_ha_node_info(tdb)
+                return coord.initiate_step_down(
+                    tdb,
+                    trow,
+                    local_node_id=local_nid,
+                    peer_manager=peer_manager,
+                    reason=reason,
+                    actor=actor,
+                    audit_fn=self._audit_event,
+                )
+
+        release_res = await asyncio.to_thread(_release_remote)
+        return {
+            "status": "OK",
+            "key": key,
+            "committed_state": "standby",
+            "transitioned": did_transition,
+            **release_res,
+        }
+
     async def poll_once(self) -> List[Tuple[str, str, str]]:
         """Evaluate one poll cycle across all triggers; returns committed (key, old_state, new_state) transitions."""
         if not self.db_session_factory:
             return []
         try:
             from database.models import HATrigger
+            from core.ha_replication import get_local_ha_node_info
+            from core.peer_manager import peer_manager
         except ImportError:
             from backend.database.models import HATrigger
+            from backend.core.ha_replication import get_local_ha_node_info
+            from backend.core.peer_manager import peer_manager
 
         transitions: List[Tuple[str, str, str]] = []
+        preempt_keys: List[str] = []
         now_m = time.monotonic()
+
+        with self.db_session_factory() as db:
+            election_items = [
+                (
+                    t.key,
+                    self._runtime[t.key].committed_state
+                    if t.key in self._runtime
+                    else str(t.last_state or "standby").lower(),
+                )
+                for t in db.query(HATrigger).filter(HATrigger.trigger_type == "cluster_election").order_by(HATrigger.id).all()
+            ]
+
+        election_results: Dict[str, Tuple[bool, bool]] = {}
+        if election_items:
+            coord = self._get_election_coordinator()
+
+            def _eval_elections() -> Dict[str, Tuple[bool, bool]]:
+                out: Dict[str, Tuple[bool, bool]] = {}
+                with self.db_session_factory() as edb:
+                    local_nid, local_w = get_local_ha_node_info(edb)
+                    for e_key, comm_s in election_items:
+                        etrow = edb.query(HATrigger).filter(HATrigger.key == e_key).first()
+                        if etrow:
+                            out[e_key] = coord.evaluate_trigger_election(
+                                edb,
+                                etrow,
+                                local_node_id=local_nid,
+                                local_weight=local_w,
+                                committed_state=comm_s,
+                                peer_manager=peer_manager,
+                                audit_fn=self._audit_event,
+                            )
+                return out
+
+            election_results = await asyncio.to_thread(_eval_elections)
 
         with self.db_session_factory() as db:
             triggers = db.query(HATrigger).order_by(HATrigger.id).all()
@@ -549,6 +695,13 @@ class HAManager:
             for trig in triggers:
                 if trig.trigger_type == "ip_presence":
                     raw_active = probe_ip_presence(trig.target_ip, trig.interface_name)
+                elif trig.trigger_type == "cluster_election":
+                    raw_active, want_preempt = election_results.get(
+                        trig.key,
+                        (str(trig.last_state or "standby").lower() == "active", False),
+                    )
+                    if want_preempt:
+                        preempt_keys.append(trig.key)
                 else:
                     rt = self._runtime.get(trig.key)
                     if rt and rt.last_probe_raw is not None:
@@ -569,6 +722,9 @@ class HAManager:
 
         for key, old_s, new_s in transitions:
             await self._on_trigger_transition(key, old_s, new_s)
+
+        for pkey in preempt_keys:
+            await self.step_down_trigger(pkey, actor="ha-monitor", reason="preempt")
 
         return transitions
 
@@ -899,6 +1055,7 @@ class HAManager:
                     "status": s.status,
                 })
 
+        coord = self._get_election_coordinator() if any(t.trigger_type == "cluster_election" for t in triggers) else None
         result: List[Dict[str, Any]] = []
         now_m = time.monotonic()
         for t in triggers:
@@ -910,6 +1067,28 @@ class HAManager:
             flap_cnt = len([ts for ts in rt.transition_times if (now_m - ts) <= flap_win]) if rt else 0
             eff_hold = self._effective_hold_off(t, is_flapping)
             last_changed = (rt.last_changed_at if rt and rt.last_changed_at else t.last_changed_at)
+            election_snap = None
+            if t.trigger_type == "cluster_election" and coord is not None:
+                election_snap = coord.get_election_snapshot(t.key)
+                if election_snap is None:
+                    eligible = coord.get_eligible_voter_peers(db, t)
+                    n_v = 1 + len(eligible)
+                    try:
+                        from core.ha_election import compute_quorum_meta
+                    except ImportError:
+                        from backend.core.ha_election import compute_quorum_meta
+                    q_req, q_warn = compute_quorum_meta(n_v)
+                    election_snap = {
+                        "trigger_key": t.key,
+                        "epoch": 1,
+                        "votes_granted": 0,
+                        "quorum_required": q_req,
+                        "voters_total": n_v,
+                        "leader_node_id": None,
+                        "lease_remaining_seconds": 0.0,
+                        "quorum_warning": q_warn,
+                        "peer_votes": [],
+                    }
             result.append({
                 "id": t.id,
                 "key": t.key,
@@ -922,6 +1101,11 @@ class HAManager:
                 "flap_window_seconds": int(t.flap_window_seconds or 300),
                 "flap_threshold": int(t.flap_threshold or 4),
                 "health_enabled": bool(t.health_enabled),
+                "election_heartbeat_interval_seconds": int(getattr(t, "election_heartbeat_interval_seconds", 2) or 2),
+                "election_lease_ttl_seconds": int(getattr(t, "election_lease_ttl_seconds", 10) or 10),
+                "election_preempt": bool(getattr(t, "election_preempt", False)),
+                "election_peer_ids": getattr(t, "election_peer_ids", None),
+                "election": election_snap,
                 "last_state": committed,
                 "runtime_state": runtime_state,
                 "is_flapping": is_flapping,
@@ -975,9 +1159,11 @@ class HAManager:
 
         def _push_with_db(db_obj: Any) -> Tuple[List[Dict[str, Any]], int, int, int, List[str]]:
             try:
+                from sqlalchemy import or_
                 from database.models import PeerRemoteNode
                 from core.peer_manager import peer_manager
             except ImportError:
+                from sqlalchemy import or_
                 from backend.database.models import PeerRemoteNode
                 from backend.core.peer_manager import peer_manager
 
@@ -986,6 +1172,7 @@ class HAManager:
                 .filter(
                     PeerRemoteNode.allow_ha_replication == True,
                     PeerRemoteNode.ha_ssl_sync_enabled == True,
+                    or_(PeerRemoteNode.node_role == None, PeerRemoteNode.node_role != "voter_only"),
                 )
                 .order_by(PeerRemoteNode.id)
                 .all()

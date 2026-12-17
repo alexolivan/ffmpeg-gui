@@ -408,6 +408,8 @@ def init_db():
                 conn.execute(text("ALTER TABLE peer_inbound_keys ADD COLUMN ha_group TEXT DEFAULT NULL"))
             if "ha_weight" not in inbound_columns:
                 conn.execute(text("ALTER TABLE peer_inbound_keys ADD COLUMN ha_weight INTEGER DEFAULT 100"))
+            if "node_role" not in inbound_columns:
+                conn.execute(text("ALTER TABLE peer_inbound_keys ADD COLUMN node_role TEXT DEFAULT 'member'"))
 
             # Peer Remote Nodes HA migrations
             res_remote = conn.execute(text("PRAGMA table_info(peer_remote_nodes)"))
@@ -420,6 +422,21 @@ def init_db():
                 conn.execute(text("ALTER TABLE peer_remote_nodes ADD COLUMN ha_group TEXT DEFAULT NULL"))
             if "ha_weight" not in remote_columns:
                 conn.execute(text("ALTER TABLE peer_remote_nodes ADD COLUMN ha_weight INTEGER DEFAULT 100"))
+            if "node_role" not in remote_columns:
+                conn.execute(text("ALTER TABLE peer_remote_nodes ADD COLUMN node_role TEXT DEFAULT 'member'"))
+
+            # HA Triggers HA-3A election migrations
+            res_triggers = conn.execute(text("PRAGMA table_info(ha_triggers)"))
+            trigger_columns = [row[1] for row in res_triggers.fetchall()]
+            if trigger_columns:
+                if "election_heartbeat_interval_seconds" not in trigger_columns:
+                    conn.execute(text("ALTER TABLE ha_triggers ADD COLUMN election_heartbeat_interval_seconds INTEGER DEFAULT 2"))
+                if "election_lease_ttl_seconds" not in trigger_columns:
+                    conn.execute(text("ALTER TABLE ha_triggers ADD COLUMN election_lease_ttl_seconds INTEGER DEFAULT 10"))
+                if "election_preempt" not in trigger_columns:
+                    conn.execute(text("ALTER TABLE ha_triggers ADD COLUMN election_preempt BOOLEAN DEFAULT 0"))
+                if "election_peer_ids" not in trigger_columns:
+                    conn.execute(text("ALTER TABLE ha_triggers ADD COLUMN election_peer_ids JSON DEFAULT NULL"))
 
             # Verify/insert schema version
             result = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_info'"))

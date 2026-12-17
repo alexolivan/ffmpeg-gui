@@ -28,7 +28,8 @@ class PeerCrypto:
         endpoint: str,
         token_id: str,
         secret_key_b64: str,
-        allowed_services: Optional[list] = None
+        allowed_services: Optional[list] = None,
+        role: Optional[str] = None,
     ) -> str:
         """
         Packages node connection details and secret key into a portable base64 string.
@@ -43,6 +44,8 @@ class PeerCrypto:
         }
         if allowed_services:
             payload["allowed_services"] = allowed_services
+        if role:
+            payload["role"] = str(role).strip().lower()
         json_bytes = json.dumps(payload, separators=(',', ':')).encode("utf-8")
         b64_str = base64.urlsafe_b64encode(json_bytes).decode("utf-8").rstrip("=")
         return f"{TOKEN_PREFIX}{b64_str}"

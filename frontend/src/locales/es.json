@@ -1381,6 +1381,8 @@
       "weight": "Peso {{weight}}",
       "servicesBound": "servicios",
       "externalSignal": "external_signal",
+      "clusterElection": "quórum",
+      "quorumWarn": "QUÓRUM",
       "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 con enlaces VIP always_on",
       "parityWarningsTitle": "Alertas de Paridad de Clúster",
       "moreWarnings": "alertas de paridad más"
@@ -3046,7 +3048,24 @@
       "holdOffRange": "Hold-off debe estar entre 0 y 300 segundos.",
       "demoteExceedsHoldOff": "Demote grace debe estar entre 0 y el tiempo de hold-off.",
       "flapWindowRange": "La ventana de flapping debe estar entre 10 y 3600 segundos.",
-      "flapThresholdRange": "El umbral de flapping debe estar entre 2 y 50 transiciones."
+      "flapThresholdRange": "El umbral de flapping debe estar entre 2 y 50 transiciones.",
+      "electionHeartbeatRange": "El intervalo de heartbeat de elección debe estar entre 1 y 10 segundos.",
+      "electionLeaseRange": "El TTL de lease de elección debe estar entre 6 y 60 segundos.",
+      "electionLeaseRatio": "El TTL de lease debe ser al menos 3x el intervalo de heartbeat.",
+      "electionLeaseExceedsDemote": "El TTL de lease debe ser estrictamente mayor que demote grace."
+    },
+    "election": {
+      "heartbeatLabel": "Heartbeat (s)",
+      "leaseTtlLabel": "Lease TTL (s)",
+      "preemptLabel": "Preempt (ceder automáticamente cuando vuelve un nodo de mayor peso)",
+      "votersFilterLabel": "Peers votantes (sin marcar ninguno incluye todos los peers HA y voter_only)",
+      "evenQuorumHint": "Un número par de votantes no ofrece tolerancia a fallos; añade un 3.er miembro o un testigo ffmpeg-gui-quorator.",
+      "soloNodeHint": "Solo un nodo votante configurado; añade peers para formar quórum distribuido.",
+      "preemptBadge": "Preempt",
+      "stickyBadge": "Sticky",
+      "stepDownBtn": "Step-down",
+      "steppingDown": "Cediendo...",
+      "stepDownConfirm": "¿Ceder el liderazgo de \"{{key}}\"? Los servicios HA master_only activos se detendrán aquí y otro peer con quórum asumirá ACTIVE."
     },
     "kernelAdvisor": {
       "warningTitle": "Asesor de Kernel: net.ipv4.ip_nonlocal_bind = 0",
@@ -3109,7 +3128,14 @@
       "inboundHaCol": "Consentimiento HA y SSL",
       "replicationShort": "HA",
       "sslShort": "SSL",
-      "advancedOptions": "Opciones HA"
+      "advancedOptions": "Opciones HA",
+      "voterOnlyBadge": "SOLO VOTANTE",
+      "voterOnlyLockedHint": "Los peers voter_only participan únicamente en votos de quórum y nunca reciben replicación HA ni SSL.",
+      "roleLabel": "Rol del Nodo en Clúster",
+      "roleMember": "member",
+      "roleVoterOnly": "voter_only",
+      "roleMemberDesc": "member — nodo completo del clúster (servicios, builds, SSL, votación)",
+      "roleVoterOnlyDesc": "voter_only — testigo de desempate (solo votación de quórum)"
     },
     "form": {
       "sectionTitle": "Alta Disponibilidad (HA)",

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -266,7 +267,10 @@ def run_shared_canary_probe(
 
     ha_peers = (
         db.query(PeerRemoteNode)
-        .filter(PeerRemoteNode.allow_ha_replication == True)
+        .filter(
+            PeerRemoteNode.allow_ha_replication == True,
+            or_(PeerRemoteNode.node_role == None, PeerRemoteNode.node_role != "voter_only"),
+        )
         .order_by(PeerRemoteNode.id)
         .all()
     )

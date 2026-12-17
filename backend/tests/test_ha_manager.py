@@ -43,8 +43,8 @@ class TestHaSchemaMigration(unittest.TestCase):
         self.test_engine.dispose()
         self.tmp_dir.cleanup()
 
-    def test_schema_version_2_13_0_and_idempotent_migration_from_2_10_0(self):
-        self.assertEqual(__schema_version__, "2.13.0")
+    def test_schema_version_2_14_0_and_idempotent_migration_from_2_10_0(self):
+        self.assertEqual(__schema_version__, "2.14.0")
 
         # Build an exact 2.10.0 schema by cloning all ORM tables except HA tables & HA-1/HA-2 columns
         from sqlalchemy import MetaData, Table, Column as SAColumn
@@ -54,7 +54,7 @@ class TestHaSchemaMigration(unittest.TestCase):
             "ha_revision", "ha_origin_node", "ha_sync_state", "ha_sync_error", "ha_config_hash",
         }
         ha_settings_cols = {"ha_node_id", "ha_weight", "ha_ssl_trigger_key"}
-        ha_peer_cols = {"allow_ha_replication", "ha_ssl_sync_enabled", "ha_group", "ha_weight"}
+        ha_peer_cols = {"allow_ha_replication", "ha_ssl_sync_enabled", "ha_group", "ha_weight", "node_role"}
         ha_build_cols = {"ha_enabled", "ha_build_uuid", "ha_revision", "ha_sync_state", "ha_sync_error"}
         ha_storage_cols = {"is_ha_shared", "ha_storage_key", "ha_storage_fs_type", "ha_storage_verified_at", "ha_storage_verify_status", "ha_storage_verify_detail"}
 
@@ -97,7 +97,7 @@ class TestHaSchemaMigration(unittest.TestCase):
         with self.TestSession() as db:
             latest_ver = db.query(SchemaInfo).order_by(SchemaInfo.id.desc()).first()
             self.assertIsNotNone(latest_ver)
-            self.assertEqual(latest_ver.version, "2.13.0")
+            self.assertEqual(latest_ver.version, "2.14.0")
 
             bld = db.query(SoftwareBuild).filter(SoftwareBuild.id == 1).first()
             self.assertIsNotNone(bld)

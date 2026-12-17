@@ -10,6 +10,7 @@ import {
   shouldBlockAlwaysOnForOutput,
   shouldShowStandbyArmAction,
   slugifyHaStorageKey,
+  validateHaElectionParams,
   validateHaHysteresis,
 } from '../haHelpers';
 
@@ -146,5 +147,14 @@ describe('haHelpers', () => {
     expect(formatLockRemainingSeconds(300)).toBe('05:00');
     expect(formatLockRemainingSeconds(65)).toBe('01:05');
     expect(formatLockRemainingSeconds(-4)).toBe('00:00');
+  });
+
+  it('validates HA-3A cluster_election heartbeat, lease TTL, and demote invariants', () => {
+    expect(validateHaElectionParams(2, 10, 1).valid).toBe(true);
+    expect(validateHaElectionParams(0, 10, 1).valid).toBe(false);
+    expect(validateHaElectionParams(11, 40, 1).valid).toBe(false);
+    expect(validateHaElectionParams(2, 5, 1).valid).toBe(false);
+    expect(validateHaElectionParams(3, 8, 1).valid).toBe(false); // 8 < 3*3
+    expect(validateHaElectionParams(2, 6, 6).valid).toBe(false); // ttl must exceed demote grace
   });
 });

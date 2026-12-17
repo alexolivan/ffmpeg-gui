@@ -448,6 +448,63 @@ def _cmd_rolling_restart(args: argparse.Namespace) -> int:
     return 0 if st == "COMPLETED" else 1
 
 
+def _cmd_election(args: argparse.Namespace) -> int:
+    subcmd = getattr(args, "election_action", "status")
+    if subcmd == "step-down":
+        key = str(getattr(args, "key", "") or "").strip()
+        if not key:
+            print("ERROR: Trigger key is required for election step-down.", file=sys.stderr)
+            return 2
+        code, body = _api_request(args, "POST", f"/api/ha/triggers/{key}/step-down", {"reason": "cli_manual"})
+        if args.json:
+            print(json.dumps(body, indent=2))
+            return 0 if 200 <= code < 300 else 1
+        if not (200 <= code < 300):
+            print(f"ERROR (HTTP {code}): {body.get('detail', body)}", file=sys.stderr)
+            return 1
+        print(f"OK: stepped down cluster_election trigger '{key}' -> state={body.get('committed_state', 'standby')}")
+        for peer in body.get("peers") or []:
+            print(f"  - {peer.get('peer_name')}: released={peer.get('released')} ok={peer.get('ok')}")
+        return 0
+
+    code, body = _api_request(args, "GET", "/api/ha/election/status")
+    if code != 200:
+        if args.json:
+            print(json.dumps(body, indent=2))
+        else:
+            print(f"ERROR (HTTP {code}): {body.get('detail', body)}", file=sys.stderr)
+        return 1
+    filter_key = getattr(args, "key", None)
+    triggers = body.get("triggers") or []
+    if filter_key:
+        triggers = [t for t in triggers if t.get("key") == filter_key]
+    if args.json:
+        print(json.dumps({**body, "triggers": triggers}, indent=2))
+        return 0
+    print(f"HA Election Node : {body.get('ha_node_id') or '(unset)'} (weight={body.get('ha_weight', 100)})")
+    if not triggers:
+        print("Cluster Election Triggers (0): none configured")
+    else:
+        print(f"Cluster Election Triggers ({len(triggers)}):")
+        for t in triggers:
+            el = t.get("election") or {}
+            warn = f" warn={el.get('quorum_warning')}" if el.get("quorum_warning") else ""
+            print(
+                f"  - {t.get('key'):16s} state={str(t.get('last_state', 'standby')).upper():7s} "
+                f"votes={el.get('votes_granted', 0)}/{el.get('voters_total', 1)} "
+                f"(quorum={el.get('quorum_required', 1)}) leader={el.get('leader_node_id') or '-'}"
+                f" preempt={'yes' if t.get('election_preempt') else 'no'}{warn}"
+            )
+    leases = (body.get("voter") or {}).get("leases") or {}
+    print(f"Local Voter Leases Held ({len(leases)}):")
+    for k, linfo in leases.items():
+        print(
+            f"  - {k:16s} leader={linfo.get('leader_node_id')} weight={linfo.get('leader_weight')} "
+            f"ttl_rem={linfo.get('lease_remaining_seconds')}s"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ffmpeg-gui-ha",
@@ -488,6 +545,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rr = sub.add_parser("rolling-restart", help="Execute zero-blindness HA Rolling Restart (standbys first, active last)")
     p_rr.add_argument("service_id", type=int, help="Local HA service ID")
 
+    p_el = sub.add_parser("election", help="Inspect cluster_election quorum or step down leadership")
+    el_sub = p_el.add_subparsers(dest="election_action", required=True)
+    p_el_status = el_sub.add_parser("status", help="Show cluster_election trigger states, quorum votes, and local voter leases")
+    p_el_status.add_argument("key", nargs="?", help="Optional trigger key filter")
+    p_el_sd = el_sub.add_parser("step-down", help="Gracefully step down leadership on an active cluster_election trigger")
+    p_el_sd.add_argument("key", help="Cluster election trigger key")
+
     return parser
 
 
@@ -512,6 +576,8 @@ def main(argv: Optional[list] = None) -> int:
         return _cmd_sync_services(args)
     if args.command == "rolling-restart":
         return _cmd_rolling_restart(args)
+    if args.command == "election":
+        return _cmd_election(args)
     parser.print_help()
     return 2
 

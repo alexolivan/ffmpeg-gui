@@ -1381,6 +1381,8 @@
       "weight": "Weight {{weight}}",
       "servicesBound": "services",
       "externalSignal": "external_signal",
+      "clusterElection": "quorum",
+      "quorumWarn": "QUORUM",
       "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 with always_on VIP bind(s)",
       "parityWarningsTitle": "Cluster Parity Alerts",
       "moreWarnings": "more parity alerts"
@@ -3046,7 +3048,24 @@
       "holdOffRange": "Hold-off must be between 0 and 300 seconds.",
       "demoteExceedsHoldOff": "Demote grace must be between 0 and hold-off seconds.",
       "flapWindowRange": "Flap window must be between 10 and 3600 seconds.",
-      "flapThresholdRange": "Flap threshold must be between 2 and 50 transitions."
+      "flapThresholdRange": "Flap threshold must be between 2 and 50 transitions.",
+      "electionHeartbeatRange": "Election heartbeat interval must be between 1 and 10 seconds.",
+      "electionLeaseRange": "Election lease TTL must be between 6 and 60 seconds.",
+      "electionLeaseRatio": "Election lease TTL must be at least 3x heartbeat interval.",
+      "electionLeaseExceedsDemote": "Election lease TTL must be strictly greater than demote grace seconds."
+    },
+    "election": {
+      "heartbeatLabel": "Heartbeat (s)",
+      "leaseTtlLabel": "Lease TTL (s)",
+      "preemptLabel": "Preempt (automatically step down when higher-weight node returns)",
+      "votersFilterLabel": "Voter Peers (leave all unchecked to include all HA & voter_only peers)",
+      "evenQuorumHint": "Even voter count provides zero fault tolerance; add a 3rd member or ffmpeg-gui-quorator witness.",
+      "soloNodeHint": "Single voter node configured; add peers for distributed quorum.",
+      "preemptBadge": "Preempt",
+      "stickyBadge": "Sticky",
+      "stepDownBtn": "Step-down",
+      "steppingDown": "Stepping down...",
+      "stepDownConfirm": "Step down leadership for \"{{key}}\"? Active HA master_only services will stop locally and another quorum peer will assume ACTIVE leadership."
     },
     "kernelAdvisor": {
       "warningTitle": "Kernel Advisor: net.ipv4.ip_nonlocal_bind = 0",
@@ -3109,7 +3128,14 @@
       "inboundHaCol": "HA Consent & SSL",
       "replicationShort": "HA",
       "sslShort": "SSL",
-      "advancedOptions": "HA Options"
+      "advancedOptions": "HA Options",
+      "voterOnlyBadge": "VOTER ONLY",
+      "voterOnlyLockedHint": "voter_only peers participate in quorum votes only and never receive HA or SSL replication.",
+      "roleLabel": "Cluster Node Role",
+      "roleMember": "member",
+      "roleVoterOnly": "voter_only",
+      "roleMemberDesc": "member — full cluster peer (services, builds, SSL, voting)",
+      "roleVoterOnlyDesc": "voter_only — tie-breaker witness (quorum voting only)"
     },
     "form": {
       "sectionTitle": "High Availability (HA)",
