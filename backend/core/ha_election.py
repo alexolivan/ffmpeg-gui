@@ -49,6 +49,7 @@ class ElectionRuntimeState:
     lease_remaining_seconds: float = 0.0
     quorum_warning: Optional[str] = None
     step_down_until_mono: float = 0.0
+    split_backoff_until_mono: float = 0.0
     cold_start_yielded_once: bool = False
     preempt_requested_streak: int = 0
     was_active_leader: bool = False
@@ -218,6 +219,9 @@ class HAElectionCoordinator:
             if lease and lease.leader_node_id == node_id:
                 self._voter_leases.pop(trigger_key, None)
                 self._record_voter_event_locked("LEASE_STEPDOWN", trigger_key, node_id, lease.epoch)
+                rt = self._elections.get(trigger_key)
+                if rt is not None:
+                    rt.split_backoff_until_mono = 0.0
                 return {"status": "OK", "trigger_key": trigger_key, "released": True}
             return {"status": "OK", "trigger_key": trigger_key, "released": False}
 
@@ -328,6 +332,16 @@ class HAElectionCoordinator:
                 rt.was_active_leader = False
                 return False, False
 
+            if now_m < rt.split_backoff_until_mono:
+                self._prune_expired_leases_locked(now_m)
+                lease_now = self._voter_leases.get(key)
+                rt.last_raw_active = False
+                rt.votes_granted = 0
+                rt.was_active_leader = False
+                if lease_now and lease_now.leader_node_id != local_node_id:
+                    rt.leader_node_id = lease_now.leader_node_id
+                return False, False
+
             if rt.last_round_mono > 0.0 and (now_m - rt.last_round_mono) < hb_interval:
                 return rt.last_raw_active, False
 
@@ -408,9 +422,12 @@ class HAElectionCoordinator:
 
         local_vote = self.handle_vote_request(vote_req, local_node_id=local_node_id, local_role="member", now_mono=now_m)
         votes_granted = 1 if local_vote.get("vote_granted") else 0
-        observed_leader = local_vote.get("leader_node_id")
+        local_leader = local_vote.get("leader_node_id")
+        observed_leader = local_leader if (local_leader and local_leader != local_node_id) else None
         min_remaining = float(local_vote.get("lease_remaining_seconds") or 0.0) if local_vote.get("vote_granted") else 0.0
         preempt_votes = 1 if (local_vote.get("vote_granted") and local_vote.get("step_down_recommended")) else 0
+        granted_remote_peers: List[Dict[str, Any]] = []
+        superior_rival_denied = False
 
         peer_vote_records: List[Dict[str, Any]] = [
             {
@@ -450,12 +467,20 @@ class HAElectionCoordinator:
                             self._known_peer_node_ids[ps["id"]] = str(voter_nid)
                         if granted:
                             votes_granted += 1
+                            granted_remote_peers.append(ps)
                             rem_p = float(res.get("lease_remaining_seconds") or 0.0)
                             min_remaining = min(min_remaining, rem_p) if min_remaining > 0 else rem_p
                             if res.get("step_down_recommended"):
                                 preempt_votes += 1
-                        elif res.get("leader_node_id") and not observed_leader:
-                            observed_leader = res.get("leader_node_id")
+                        else:
+                            res_leader = res.get("leader_node_id")
+                            if res_leader and res_leader != local_node_id and not observed_leader:
+                                observed_leader = res_leader
+                            if res.get("reason") == "LEASE_HELD_BY_OTHER":
+                                rival_weight = int(res.get("leader_weight") or ps["ha_weight"] or 100)
+                                rival_id = str(res_leader or voter_nid or "")
+                                if (rival_weight, rival_id) > (safe_local_weight, local_node_id):
+                                    superior_rival_denied = True
                         peer_vote_records.append(
                             {
                                 "peer_id": ps["id"],
@@ -483,7 +508,36 @@ class HAElectionCoordinator:
             preempt and is_currently_active and has_quorum and preempt_votes >= quorum_req
         )
 
+        if not has_quorum and granted_remote_peers and rpc_sender is None:
+            for g_ps in granted_remote_peers:
+                try:
+                    peer_manager._send_encrypted_rpc_direct(
+                        g_ps["base_url"],
+                        g_ps["token_id"],
+                        g_ps["secret_key"],
+                        {
+                            "action": "HA_ELECTION_STEPDOWN",
+                            "trigger_key": key,
+                            "node_id": local_node_id,
+                            "epoch": next_epoch,
+                            "reason": "no_quorum",
+                        },
+                        timeout=1.0,
+                    )
+                except Exception:
+                    pass
+
         with self._lock:
+            if has_quorum:
+                rt.split_backoff_until_mono = 0.0
+            else:
+                cur_local_lease = self._voter_leases.get(key)
+                if cur_local_lease and cur_local_lease.leader_node_id == local_node_id:
+                    self._voter_leases.pop(key, None)
+                    self._record_voter_event_locked("SELF_LEASE_RELEASED_NO_QUORUM", key, local_node_id, next_epoch)
+                if superior_rival_denied and not is_currently_active and bool(local_vote.get("vote_granted")):
+                    rt.split_backoff_until_mono = now_m + max(2.0, float(hb_interval) * 2.0)
+
             rt.last_round_mono = now_m
             rt.voters_total = voters_total
             rt.quorum_required = quorum_req
@@ -552,6 +606,7 @@ class HAElectionCoordinator:
         with self._lock:
             rt = self._elections.setdefault(key, ElectionRuntimeState(trigger_key=key))
             rt.step_down_until_mono = now_m + float(lease_ttl) + 2.0
+            rt.split_backoff_until_mono = 0.0
             rt.last_raw_active = False
             rt.was_active_leader = False
             epoch = rt.epoch
