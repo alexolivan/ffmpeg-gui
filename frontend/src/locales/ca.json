@@ -3061,6 +3061,8 @@
       "votersFilterLabel": "Peers votants (sense marcar-ne cap inclou tots els peers HA i voter_only)",
       "evenQuorumHint": "Un nombre parell de votants no ofereix tolerància a fallades; afegeix un 3r membre o un testimoni ffmpeg-gui-quorator.",
       "soloNodeHint": "Només hi ha un node votant configurat; afegeix peers per formar quòrum distribuït.",
+      "evenQuorumBadge": "Quòrum parell — sense tolerància a fallades",
+      "soloNodeBadge": "Node únic — sense quòrum",
       "preemptBadge": "Preempt",
       "stickyBadge": "Sticky",
       "stepDownBtn": "Step-down",

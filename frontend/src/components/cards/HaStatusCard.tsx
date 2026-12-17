@@ -134,7 +134,17 @@ export const HaStatusCard: React.FC<HaStatusCardProps> = ({
                 {tr.trigger_type === 'cluster_election' && tr.election?.quorum_warning && (
                   <span
                     className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-400"
-                    title={tr.election.quorum_warning}
+                    title={
+                      tr.election.quorum_warning === 'EVEN_QUORUM_NO_FAULT_TOLERANCE'
+                        ? t(
+                            'ha.election.evenQuorumHint',
+                            'Even voter count provides zero fault tolerance; add a 3rd member or ffmpeg-gui-quorator witness.'
+                          )
+                        : t(
+                            'ha.election.soloNodeHint',
+                            'Single voter node configured; add peers for distributed quorum.'
+                          )
+                    }
                   >
                     ⚠️ {t('dashboard.haStatus.quorumWarn', 'QUORUM')}
                   </span>

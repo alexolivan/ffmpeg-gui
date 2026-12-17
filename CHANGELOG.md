@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.1] - 2026-12-17
+
+### Fixed
+- **HA CLI `election` Subcommand (`bin/ffmpeg-gui-ha`)**: Replaced leftover `_api_request` references inside `_cmd_election` with `resolve_base_url` + `resolve_gui_token` + `http_request_json` (resolving `NameError` on `./bin/ffmpeg-gui-ha election status` and `step-down`).
+- **Localized Quorum Warning Badges (`HaTriggersCard.tsx`, `HaStatusCard.tsx`, `en`/`es`/`ca`)**: Rendered human-friendly translated warning badges/tooltips (`Quórum par — sin tolerancia a fallos` / `Nodo único — sin quórum`) instead of raw `EVEN_QUORUM_NO_FAULT_TOLERANCE` / `SOLO_ELECTION_NODE` enum identifiers.
+
 ## [3.5.0] - 2026-12-17
 
 ### Added

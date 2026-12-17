@@ -657,6 +657,68 @@ class Ha3aElectionSuite(unittest.TestCase):
                 self.assertIsNone(authorize_http_request(req_get, mon_ctx, rdb))
                 self.assertIsNotNone(authorize_http_request(req_post, mon_ctx, rdb))
 
+    def test_09_cli_election_status_and_step_down(self):
+        import contextlib
+        import importlib.machinery
+        import importlib.util
+        import io
+
+        cli_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "bin", "ffmpeg-gui-ha"))
+        loader = importlib.machinery.SourceFileLoader("ffmpeg_gui_ha_cli_3a", cli_path)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        cli = importlib.util.module_from_spec(spec)
+        loader.exec_module(cli)
+
+        calls = []
+
+        def _fake_http(base_url, path, method="GET", payload=None, token=None, timeout=5.0):
+            calls.append((method, path, payload))
+            if path == "/api/ha/election/status":
+                return 200, {
+                    "ha_node_id": "node-uuid-100",
+                    "ha_weight": 100,
+                    "triggers": [
+                        {
+                            "key": "studio_el",
+                            "last_state": "active",
+                            "election_preempt": False,
+                            "election": {
+                                "votes_granted": 2,
+                                "voters_total": 3,
+                                "quorum_required": 2,
+                                "leader_node_id": "node-uuid-100",
+                            },
+                        }
+                    ],
+                    "voter": {"leases": {}},
+                }
+            if path == "/api/ha/triggers/studio_el/step-down":
+                return 200, {
+                    "status": "OK",
+                    "committed_state": "standby",
+                    "peers": [{"peer_name": "test3", "released": True, "ok": True}],
+                }
+            return 404, {"detail": "unexpected"}
+
+        with patch.object(cli, "http_request_json", side_effect=_fake_http), patch.object(
+            cli, "resolve_gui_token", return_value="tok_test"
+        ):
+            out_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf):
+                rc1 = cli.main(["--url", "http://127.0.0.1:8000", "election", "status"])
+            self.assertEqual(rc1, 0)
+            self.assertIn("studio_el", out_buf.getvalue())
+            self.assertIn("votes=2/3", out_buf.getvalue())
+
+            sd_buf = io.StringIO()
+            with contextlib.redirect_stdout(sd_buf):
+                rc2 = cli.main(["--url", "http://127.0.0.1:8000", "election", "step-down", "studio_el"])
+            self.assertEqual(rc2, 0)
+            self.assertIn("stepped down", sd_buf.getvalue())
+
+        self.assertEqual(calls[0][1], "/api/ha/election/status")
+        self.assertEqual(calls[1][:2], ("POST", "/api/ha/triggers/studio_el/step-down"))
+
 
 if __name__ == "__main__":
     unittest.main()

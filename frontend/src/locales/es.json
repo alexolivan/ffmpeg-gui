@@ -3061,6 +3061,8 @@
       "votersFilterLabel": "Peers votantes (sin marcar ninguno incluye todos los peers HA y voter_only)",
       "evenQuorumHint": "Un número par de votantes no ofrece tolerancia a fallos; añade un 3.er miembro o un testigo ffmpeg-gui-quorator.",
       "soloNodeHint": "Solo un nodo votante configurado; añade peers para formar quórum distribuido.",
+      "evenQuorumBadge": "Quórum par — sin tolerancia a fallos",
+      "soloNodeBadge": "Nodo único — sin quórum",
       "preemptBadge": "Preempt",
       "stickyBadge": "Sticky",
       "stepDownBtn": "Step-down",

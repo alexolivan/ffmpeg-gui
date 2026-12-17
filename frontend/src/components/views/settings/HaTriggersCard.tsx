@@ -361,7 +361,7 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                   )}
                   {tr.trigger_type === 'cluster_election' && tr.election?.quorum_warning && (
                     <span
-                      className="px-2 py-0.5 rounded border text-[10px] font-mono font-bold bg-amber-500/15 text-amber-400 border-amber-500/35"
+                      className="px-2 py-0.5 rounded border text-[10px] font-bold bg-amber-500/15 text-amber-400 border-amber-500/35"
                       title={
                         tr.election.quorum_warning === 'EVEN_QUORUM_NO_FAULT_TOLERANCE'
                           ? t(
@@ -374,7 +374,12 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                             )
                       }
                     >
-                      ⚠️ {tr.election.quorum_warning}
+                      ⚠️{' '}
+                      {tr.election.quorum_warning === 'EVEN_QUORUM_NO_FAULT_TOLERANCE'
+                        ? t('ha.election.evenQuorumBadge', 'Even quorum — no fault tolerance')
+                        : tr.election.quorum_warning === 'SOLO_ELECTION_NODE'
+                        ? t('ha.election.soloNodeBadge', 'Single node — no quorum')
+                        : tr.election.quorum_warning}
                     </span>
                   )}
                 </div>

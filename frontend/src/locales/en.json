@@ -3061,6 +3061,8 @@
       "votersFilterLabel": "Voter Peers (leave all unchecked to include all HA & voter_only peers)",
       "evenQuorumHint": "Even voter count provides zero fault tolerance; add a 3rd member or ffmpeg-gui-quorator witness.",
       "soloNodeHint": "Single voter node configured; add peers for distributed quorum.",
+      "evenQuorumBadge": "Even quorum — no fault tolerance",
+      "soloNodeBadge": "Single node — no quorum",
       "preemptBadge": "Preempt",
       "stickyBadge": "Sticky",
       "stepDownBtn": "Step-down",
