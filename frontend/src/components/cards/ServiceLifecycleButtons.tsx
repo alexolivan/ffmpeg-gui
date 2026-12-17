@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckIcon, LightningIcon, PlayIcon, RefreshIcon, StopIcon } from '../Icons';
 import { getReloadButtonState, getRestartButtonState } from '../../utils/serviceActionStyles';
-import { ServiceHaArmButton, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton } from '../common/ServiceHaBadge';
 import type { ServiceItem } from './UnifiedServiceCard';
 
 interface ServiceLifecycleButtonsProps {
@@ -49,7 +49,7 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
   onHaArmService,
 }) => {
   const { t } = useTranslation();
-  const isHaStandbyBlocked = useIsHaStandbyBlocked(service);
+  const isHaControlled = Boolean(service?.ha_enabled);
 
   if (!canOperate) return null;
 
@@ -78,6 +78,8 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
           title={
             isReloadAck
               ? t('services.reloadAckTooltip', 'Live configuration reloaded')
+              : isHaControlled
+              ? t('ha.actions.haReloadTooltip', 'HA Rolling Reload (standby verified first, then active node live reload)')
               : isPendingReload
               ? t('services.reloadPendingTooltip', 'Live-reloadable changes pending — apply without dropping active listeners/streams')
               : t('services.reloadService', 'Reload Config (Live)')
@@ -99,7 +101,9 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
           onClick={() => onRestartService(serviceId, serviceName)}
           className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all hover:scale-105 disabled:opacity-50 cursor-pointer ${restartVisual.className}`}
           title={
-            isPendingRestart
+            isHaControlled
+              ? t('ha.actions.haRestartTooltip', 'HA Rolling Restart (standby verified first, then ACTIVE node restarted)')
+              : isPendingRestart
               ? t('services.restartPendingTooltip', 'Structural changes pending (ports, bind, TLS or relays) — full restart required')
               : t('common.restart', 'Restart Service')
           }
@@ -108,7 +112,15 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
         </button>
       )}
 
-      {isRunning || isRetrying ? (
+      {isHaControlled ? (
+        <ServiceHaArmButton
+          service={service}
+          canOperate={canOperate}
+          API={API}
+          onHaArmService={onHaArmService}
+          variant="icon"
+        />
+      ) : isRunning || isRetrying ? (
         <button
           disabled={actionPending === 'stopping'}
           onClick={() => onStopService(serviceId, serviceName)}
@@ -121,14 +133,6 @@ export const ServiceLifecycleButtons: React.FC<ServiceLifecycleButtonsProps> = (
             <StopIcon size={16} />
           )}
         </button>
-      ) : isHaStandbyBlocked ? (
-        <ServiceHaArmButton
-          service={service}
-          canOperate={canOperate}
-          API={API}
-          onHaArmService={onHaArmService}
-          variant="icon"
-        />
       ) : (
         <button
           disabled={actionPending === 'starting' || actionPending === 'stopping'}

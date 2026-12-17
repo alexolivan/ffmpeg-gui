@@ -157,16 +157,39 @@ export function useProcesses() {
 
   const handleRestartService = async (procId: number, procName?: string) => {
     if (actionPending[procId]) return;
-    const name = procName || telemetry.find(p => p.id === procId)?.name || 'Service';
+    const proc = telemetry.find(p => p.id === procId);
+    const name = procName || proc?.name || 'Service';
+    const isHa = Boolean(proc?.ha_enabled);
     const isConfirmed = window.confirm(
-      t('services.restartConfirm', `⚠️ LIVE BROADCAST WARNING:\n\nAre you sure you want to restart "${name}"? Any active live stream connections (SRT/UDP/RTP/Icecast) will drop and experience a temporary signal loss during restart.`, { name })
+      isHa
+        ? t(
+            'ha.rollingRestart.confirm',
+            `⚠️ HA CLUSTER ROLLING RESTART:\n\nRestart "${name}" across cluster peers (standby nodes verified first, ACTIVE node restarted last)?`,
+            { name }
+          )
+        : t('services.restartConfirm', `⚠️ LIVE BROADCAST WARNING:\n\nAre you sure you want to restart "${name}"? Any active live stream connections (SRT/UDP/RTP/Icecast) will drop and experience a temporary signal loss during restart.`, { name })
     );
     if (!isConfirmed) return;
 
     setActionPending(prev => ({ ...prev, [procId]: 'restarting' }));
     try {
       setLogs([]);
-      await fetch(`${API}/processes/${procId}/restart`, { method: 'POST' });
+      if (isHa) {
+        const res = await fetch(`${API}/api/ha/services/${procId}/rolling-restart?mode=restart`, { method: 'POST' });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(formatApiErrorDetail(body?.detail, t('ha.rollingRestart.error', 'HA Rolling Restart failed')));
+        } else if (body?.status === 'ABORTED_CANARY_FAILED') {
+          alert(
+            t('ha.rollingRestart.aborted', 'Rolling Restart aborted at standby canary ({{node}}): {{detail}}', {
+              node: body.aborted_at_node || 'standby',
+              detail: body.detail || 'canary check failed',
+            })
+          );
+        }
+      } else {
+        await fetch(`${API}/processes/${procId}/restart`, { method: 'POST' });
+      }
     } catch (err) {
       console.error("Error restarting process:", err);
     } finally {
@@ -192,18 +215,30 @@ export function useProcesses() {
       delete next[procId];
       return next;
     });
+    const proc = telemetry.find(p => p.id === procId);
+    const isHa = Boolean(proc?.ha_enabled);
     setReloadingIds(prev => ({ ...prev, [procId]: true }));
     const startedAt = Date.now();
     try {
-      const res = await fetch(`${API}/processes/${procId}/reload`, { method: 'POST' });
+      const endpoint = isHa
+        ? `${API}/api/ha/services/${procId}/rolling-restart?mode=reload`
+        : `${API}/processes/${procId}/reload`;
+      const res = await fetch(endpoint, { method: 'POST' });
       const minSpinRemaining = 450 - (Date.now() - startedAt);
       if (minSpinRemaining > 0) {
         await new Promise((resolve) => setTimeout(resolve, minSpinRemaining));
       }
+      const resBody = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const label = procName || telemetry.find(p => p.id === procId)?.name || `#${procId}`;
-        alert(`${t('services.reloadFailed', 'Live reload failed')} (${label}): ${formatApiErrorDetail(errData.detail, res.statusText)}`);
+        const label = procName || proc?.name || `#${procId}`;
+        alert(`${t('services.reloadFailed', 'Live reload failed')} (${label}): ${formatApiErrorDetail(resBody?.detail, res.statusText)}`);
+      } else if (isHa && resBody?.status === 'ABORTED_CANARY_FAILED') {
+        alert(
+          t('ha.rollingRestart.aborted', 'Rolling Restart aborted at standby canary ({{node}}): {{detail}}', {
+            node: resBody.aborted_at_node || 'standby',
+            detail: resBody.detail || 'canary check failed',
+          })
+        );
       } else {
         setReloadedAckIds(prev => ({ ...prev, [procId]: true }));
         reloadAckTimersRef.current[procId] = setTimeout(() => {

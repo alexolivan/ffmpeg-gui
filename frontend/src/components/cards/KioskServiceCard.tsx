@@ -20,7 +20,7 @@ import { MicroSparkline } from '../common/MicroSparkline';
 import { ServiceRRDDrawer } from './ServiceRRDDrawer';
 import type { ServiceItem } from './UnifiedServiceCard';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
-import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { hasMinLevel, type CapabilityLevel } from '../../utils/permissions';
 
 interface KioskServiceCardProps {
@@ -75,7 +75,7 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
   const { t } = useTranslation();
   const [isRrdExpanded, setIsRrdExpanded] = useState(false);
   const canOperate = hasMinLevel(serviceLevel, 'operate');
-  const isHaStandbyBlocked = useIsHaStandbyBlocked(service);
+  const isHaControlled = Boolean(service?.ha_enabled);
   const canManage = hasMinLevel(serviceLevel, 'manage');
   const canAdmin = hasMinLevel(serviceLevel, 'admin');
 
@@ -314,14 +314,26 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
                 ? 'bg-blue-500/20 border border-blue-500 text-blue-400'
                 : 'bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/20 text-blue-400'
             }`}
-            title={t('common.restart', 'Restart Service')}
+            title={
+              isHaControlled
+                ? t('ha.actions.haRestartTooltip', 'HA Rolling Restart (standby verified first, then ACTIVE node restarted)')
+                : t('common.restart', 'Restart Service')
+            }
           >
             <RefreshIcon size={16} className={actionPending === 'restarting' ? 'animate-spin' : ''} />
           </button>
         )}
 
         {/* Start / Stop Button */}
-        {canOperate && (isRunning || isRetrying ? (
+        {canOperate && (isHaControlled ? (
+          <ServiceHaArmButton
+            service={service}
+            canOperate={canOperate}
+            API={API}
+            onHaArmService={onHaArmService}
+            variant="icon"
+          />
+        ) : isRunning || isRetrying ? (
           <button
             disabled={actionPending === 'stopping'}
             onClick={() => onStopService(service.id, service.name)}
@@ -334,14 +346,6 @@ export const KioskServiceCard: React.FC<KioskServiceCardProps> = ({
               <StopIcon size={16} />
             )}
           </button>
-        ) : isHaStandbyBlocked ? (
-          <ServiceHaArmButton
-            service={service}
-            canOperate={canOperate}
-            API={API}
-            onHaArmService={onHaArmService}
-            variant="icon"
-          />
         ) : (
           <button
             disabled={actionPending === 'starting' || actionPending === 'stopping'}

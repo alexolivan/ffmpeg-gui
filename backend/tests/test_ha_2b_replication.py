@@ -759,3 +759,69 @@ class TestHa2BReplication(unittest.TestCase):
                 r_rel = client.post(f"/api/ha/services/{svc_id}/lock/release", json={"lock_token": tok})
                 self.assertEqual(r_rel.status_code, 200)
                 self.assertTrue(r_rel.json()["released"])
+
+    def test_11_start_stop_sync_and_rolling_restart_modes(self):
+        with self.TestSession() as db:
+            ice_b = db.query(SoftwareBuild).filter(SoftwareBuild.ha_build_uuid == "build-ice-ha-uuid").first()
+            svc = Service(
+                name="Mode Sync Icecast",
+                service_type="icecast_server",
+                status="running",
+                ha_enabled=True,
+                ha_uuid="mode-sync-uuid-1",
+                ha_revision=1,
+                ha_desired_running=True,
+                ha_trigger_key="vip_master",
+                config={
+                    "ffmpeg_build_id": ice_b.id,
+                    "icecast_config": {"listen_sockets": [{"bind_address": "127.0.0.1", "port": 7060}]},
+                },
+            )
+            db.add(svc)
+            db.add(
+                PeerRemoteNode(
+                    name="PeerMode",
+                    base_url="http://127.0.0.1:9995",
+                    token_id="tok-mode",
+                    secret_key="test-ha2b-secret-key-05",
+                    allow_ha_replication=True,
+                )
+            )
+            db.commit()
+            svc_id = svc.id
+
+        import main as main_mod
+        pushed_runtime = []
+
+        def _capture_rpc(_db, _nid, req_p):
+            if req_p.get("action") == "HA_RUNTIME_STATE_SYNC":
+                pushed_runtime.append(req_p)
+            return True, {"status": "UPDATED"}, None
+
+        with patch.object(main_mod.peer_manager, "_send_rpc_to_node", side_effect=_capture_rpc):
+            with patch.object(main_mod.process_manager, "stop_process", new=AsyncMock()), \
+                 patch.object(main_mod.process_manager, "start_process", new=AsyncMock()), \
+                 patch.object(main_mod.process_manager, "reload_process", new=AsyncMock()) as mock_rel, \
+                 patch.object(main_mod.process_manager, "restart_process", new=AsyncMock()) as mock_rst, \
+                 patch.object(main_mod.peer_manager, "_send_encrypted_rpc_direct", return_value=(True, {"status": "SKIPPED_STANDBY", "ok": True}, None)):
+                with TestClient(main_mod.app) as client:
+                    # Manual stop propagates ha_desired_running=False
+                    self.assertEqual(client.post(f"/processes/{svc_id}/stop").status_code, 200)
+                    self.assertTrue(any(p.get("ha_desired_running") is False for p in pushed_runtime))
+
+                    # Manual start propagates ha_desired_running=True
+                    pushed_runtime.clear()
+                    self.assertEqual(client.post(f"/processes/{svc_id}/start").status_code, 200)
+                    self.assertTrue(any(p.get("ha_desired_running") is True for p in pushed_runtime))
+
+                    # Rolling restart mode=reload calls reload_process, mode=restart forces restart_process
+                    r_rel = client.post(f"/api/ha/services/{svc_id}/rolling-restart?mode=reload")
+                    self.assertEqual(r_rel.status_code, 200)
+                    self.assertEqual(r_rel.json()["status"], "COMPLETED")
+                    mock_rel.assert_awaited_once_with(svc_id)
+                    mock_rst.assert_not_awaited()
+
+                    r_rst = client.post(f"/api/ha/services/{svc_id}/rolling-restart?mode=restart")
+                    self.assertEqual(r_rst.status_code, 200)
+                    self.assertEqual(r_rst.json()["status"], "COMPLETED")
+                    mock_rst.assert_awaited_once_with(svc_id)

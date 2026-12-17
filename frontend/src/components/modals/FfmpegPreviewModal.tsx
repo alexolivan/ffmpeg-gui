@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { hasVideo as hasVideoHelper } from '../cards/UnifiedServiceCard';
 import { ServiceNotificationMuteBadge } from '../cards/ServiceNotificationMuteControl';
-import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { EngineLogo } from '../common/EngineLogo';
 import { HlsPlayer } from '../common/HlsPlayer';
 import { copyToClipboard } from '../../utils/clipboard';
@@ -65,7 +65,7 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
   const canCloneAsTask = canAdmin && canCreateTask(permissions);
   const isVideoProcess = hasVideoHelper(currentProcess);
   const isRunning = currentProcess.status === 'running';
-  const isHaStandbyBlocked = useIsHaStandbyBlocked(currentProcess);
+  const isHaControlled = Boolean(currentProcess?.ha_enabled);
 
   const outputConfig = currentProcess.config?.output_config || currentProcess.output_config || {};
   const isHls = outputConfig.type === 'hls';
@@ -1035,18 +1035,27 @@ export const FfmpegPreviewModal: React.FC<FfmpegPreviewModalProps> = ({
                   )}
                   {actionPending[currentProcess.id] === 'restarting' ? 'RESTARTING...' : 'RESTART SERVICE'}
                 </button>
-                <button
-                  disabled={!!actionPending[currentProcess.id]}
-                  onClick={() => onStopService(currentProcess.id, currentProcess.name)}
-                  className="pill-button bg-red-500/20 hover:bg-red-500/30 text-red-400 text-xs font-bold py-1.5 px-5 disabled:opacity-50 disabled:pointer-events-none flex items-center gap-1.5 justify-center cursor-pointer"
-                >
-                  {actionPending[currentProcess.id] === 'stopping' && (
-                    <span className="w-3.5 h-3.5 border-2 border-red-400 border-t-transparent rounded-full animate-spin inline-block" />
-                  )}
-                  {actionPending[currentProcess.id] === 'stopping' ? 'STOPPING...' : 'STOP SERVICE'}
-                </button>
+                {isHaControlled ? (
+                  <ServiceHaArmButton
+                    service={currentProcess}
+                    canOperate={canOperate}
+                    API={API}
+                    variant="pill"
+                  />
+                ) : (
+                  <button
+                    disabled={!!actionPending[currentProcess.id]}
+                    onClick={() => onStopService(currentProcess.id, currentProcess.name)}
+                    className="pill-button bg-red-500/20 hover:bg-red-500/30 text-red-400 text-xs font-bold py-1.5 px-5 disabled:opacity-50 disabled:pointer-events-none flex items-center gap-1.5 justify-center cursor-pointer"
+                  >
+                    {actionPending[currentProcess.id] === 'stopping' && (
+                      <span className="w-3.5 h-3.5 border-2 border-red-400 border-t-transparent rounded-full animate-spin inline-block" />
+                    )}
+                    {actionPending[currentProcess.id] === 'stopping' ? 'STOPPING...' : 'STOP SERVICE'}
+                  </button>
+                )}
               </>
-            ) : isHaStandbyBlocked ? (
+            ) : isHaControlled ? (
               <ServiceHaArmButton
                 service={currentProcess}
                 canOperate={canOperate}

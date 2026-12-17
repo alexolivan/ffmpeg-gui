@@ -787,6 +787,7 @@ class PeerManager:
                         "op": "rolling_restart_node",
                         "service_id": svc.id,
                         "ha_uuid": target_uuid,
+                        "mode": str(req.get("mode") or "auto").lower(),
                     }
                     res_payload = {"status": "PENDING_RESTART", "ok": True, "service_id": svc.id}
 
@@ -1453,12 +1454,17 @@ class PeerManager:
                 return {"status": "NOT_FOUND", "ok": False, "service_id": svc_id}
             if svc.status != "running":
                 return {"status": "SKIPPED_STANDBY", "ok": True, "service_id": svc_id, "service_status": svc.status}
+            req_mode = str(op.get("mode") or "auto").lower()
             try:
                 pcm = svc.pending_change_mode
             except Exception:
                 pcm = "restart"
+            should_reload = (
+                req_mode == "reload"
+                or (req_mode == "auto" and pcm == "reload")
+            )
             try:
-                if pcm == "reload" and hasattr(process_manager, "reload_process"):
+                if should_reload and hasattr(process_manager, "reload_process"):
                     await process_manager.reload_process(svc_id)
                     action_taken = "reload"
                 else:
@@ -2184,6 +2190,7 @@ class PeerManager:
         process_manager,
         ha_manager,
         actor: str = "admin",
+        mode: str = "auto",
     ) -> Dict[str, Any]:
         """
         Zero-blindness HA Rolling Restart:
@@ -2256,13 +2263,15 @@ class PeerManager:
         else:
             active_targets.append(("local", None))
 
+        eff_mode = str(mode or "auto").lower()
+
         async def _restart_one(kind: str, info: Optional[Dict[str, Any]], role: str) -> Tuple[bool, Dict[str, Any]]:
             if kind == "local":
                 res = await self._execute_pm_op(
                     db_session,
                     process_manager,
                     ha_manager,
-                    {"op": "rolling_restart_node", "service_id": svc.id, "ha_uuid": ha_uuid},
+                    {"op": "rolling_restart_node", "service_id": svc.id, "ha_uuid": ha_uuid, "mode": eff_mode},
                     {},
                 )
                 ok_step = bool(res.get("ok", True))
@@ -2283,7 +2292,7 @@ class PeerManager:
                 info["base_url"],
                 info["token_id"],
                 info["secret_key"],
-                {"action": "HA_SERVICE_RESTART", "ha_uuid": ha_uuid},
+                {"action": "HA_SERVICE_RESTART", "ha_uuid": ha_uuid, "mode": eff_mode},
                 15,
             )
             if not ok_rpc or not isinstance(rpc_res, dict):

@@ -8250,6 +8250,7 @@ async def _start_service_with_ha_gate(process_id: int, db: Session, is_restart: 
     if svc and getattr(svc, "ha_enabled", False) and not getattr(svc, "ha_desired_running", True):
         svc.ha_desired_running = True
         db.commit()
+        peer_manager.push_ha_runtime_state_to_peers(db, svc, {"ha_desired_running": True})
 
 
 async def _stop_service_with_ha_state(process_id: int, db: Session, stop_origin: str = "manual") -> None:
@@ -8257,6 +8258,7 @@ async def _stop_service_with_ha_state(process_id: int, db: Session, stop_origin:
     if svc and getattr(svc, "ha_enabled", False) and stop_origin == "manual":
         svc.ha_desired_running = False
         db.commit()
+        peer_manager.push_ha_runtime_state_to_peers(db, svc, {"ha_desired_running": False})
     await process_manager.stop_process(process_id, stop_origin=stop_origin)
 
 
@@ -13504,6 +13506,7 @@ def run_ha_service_preflight_endpoint(service_id: int, db: Session = Depends(get
 async def rolling_restart_ha_service_endpoint(
     service_id: int,
     request: Request,
+    mode: Literal["auto", "reload", "restart"] = Query("auto"),
     db: Session = Depends(get_db),
 ):
     svc = db.query(MediaProcess).get(service_id)
@@ -13516,6 +13519,7 @@ async def rolling_restart_ha_service_endpoint(
         process_manager=process_manager,
         ha_manager=ha_manager,
         actor=actor_info.get("username") or "admin",
+        mode=mode,
     )
     if res.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=res.get("detail", "Rolling restart error"))

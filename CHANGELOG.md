@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.2] - 2026-12-17
+
+### Changed
+- **Unified HA Service Controls & Native Rolling Reload/Restart Integration (`ServiceHaBadge.tsx`, `ServiceLifecycleButtons.tsx`, `useProcesses.ts`, all service cards & preview modals, `Icons.tsx`, `en`/`es`/`ca`)**:
+  - Replaced asymmetric `Play`/`Stop` vs `Arm`/`Disarm` buttons on HA-enabled services with a unified **HA Shield control** across all nodes (`ACTIVE` and `STANDBY`, running or stopped): emerald `ShieldIcon` when HA-armed (`ha_desired_running=True`, with live-stop confirmation when running on `ACTIVE`) and red slashed `ShieldOffIcon` when HA-disarmed (`ha_desired_running=False`).
+  - Removed the clickable `Rolling Restart` badge action inside `ServiceHaBadge` so badges remain strictly informational (`PENDING RELOAD (N)` / `PENDING RESTART (N)`); wired the standard lateral `Reload` and `Restart` buttons in `useProcesses.ts` to execute `POST /api/ha/services/{id}/rolling-restart?mode=reload|restart` on HA services.
+- **Backend Mode Selection & Start/Stop Runtime Symmetry (`main.py`, `peer_manager.py`)**:
+  - Propagates `ha_desired_running` runtime updates via `HA_RUNTIME_STATE_SYNC` when calling `/processes/{id}/start` or `/processes/{id}/stop` on HA services, and supports explicit `mode=auto|reload|restart` on `POST /api/ha/services/{id}/rolling-restart`.
+
 ## [3.4.1] - 2026-12-17
 
 ### Fixed

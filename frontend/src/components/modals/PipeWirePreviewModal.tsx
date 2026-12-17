@@ -5,7 +5,7 @@ import { RefreshIcon, ClipboardIcon, CheckIcon } from '../Icons';
 import { copyToClipboard as universalCopy } from '../../utils/clipboard';
 import { useTelemetry } from '../../context/TelemetryContext';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
-import { ServiceHaArmButton, ServiceHaBadge, useIsHaStandbyBlocked } from '../common/ServiceHaBadge';
+import { ServiceHaArmButton, ServiceHaBadge } from '../common/ServiceHaBadge';
 import { getServiceLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
 
 interface PipeWirePreviewModalProps {
@@ -169,7 +169,7 @@ export const PipeWirePreviewModal: React.FC<PipeWirePreviewModalProps> = ({
   const { t } = useTranslation();
   const currentProcess = telemetry.find((p) => p.id === selectedProcess.id) || selectedProcess;
   const isRunning = currentProcess.status === 'running';
-  const isHaStandbyBlocked = useIsHaStandbyBlocked(currentProcess);
+  const isHaControlled = Boolean(currentProcess?.ha_enabled);
   const isPending = !!actionPending[currentProcess.id];
   const svcLevel = getServiceLevel(permissions, currentProcess);
   const canOperate = hasMinLevel(svcLevel, 'operate');
@@ -505,7 +505,14 @@ export const PipeWirePreviewModal: React.FC<PipeWirePreviewModalProps> = ({
                 <span className="hidden sm:inline">{t('common.restart', 'Restart')}</span>
               </button>
             )}
-            {canOperate && (isRunning ? (
+            {canOperate && (isHaControlled ? (
+              <ServiceHaArmButton
+                service={currentProcess}
+                canOperate={canOperate}
+                API={API}
+                variant="pill"
+              />
+            ) : isRunning ? (
               <button
                 onClick={() => onStopService(currentProcess.id, currentProcess.name)}
                 disabled={isPending}
@@ -513,13 +520,6 @@ export const PipeWirePreviewModal: React.FC<PipeWirePreviewModalProps> = ({
               >
                 {t('common.stop', 'Stop')}
               </button>
-            ) : isHaStandbyBlocked ? (
-              <ServiceHaArmButton
-                service={currentProcess}
-                canOperate={canOperate}
-                API={API}
-                variant="pill"
-              />
             ) : (
               <button
                 onClick={() => onStartService(currentProcess.id)}
@@ -589,7 +589,7 @@ export const PipeWirePreviewModal: React.FC<PipeWirePreviewModalProps> = ({
                 )}
               </span>
               {canOperate && (
-                isHaStandbyBlocked ? (
+                isHaControlled ? (
                   <ServiceHaArmButton
                     service={currentProcess}
                     canOperate={canOperate}
