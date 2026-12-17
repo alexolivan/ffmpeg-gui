@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../../i18n/i18n';
-import { GearIcon, SlidersIcon, ServerIcon, PencilIcon, TrashIcon, ExportIcon } from '../Icons';
+import { GearIcon, SlidersIcon, ServerIcon, PencilIcon, TrashIcon, ExportIcon, ShieldIcon } from '../Icons';
 import { BackupRestoreCard } from './settings/BackupRestoreCard';
 import { SoftwareEngineCard, type SoftwareEngineData } from './settings/SoftwareEngineCard';
 import { InboundKeysCard } from './settings/InboundKeysCard';
@@ -142,7 +142,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const settingsLevel = getDomainLevel(permissions, 'settings');
   const canManageSettings = canAccessDomain(permissions, 'settings', 'manage');
   const isAdminSettings = canAccessDomain(permissions, 'settings', 'admin');
-  const [activeTab, setActiveTab] = useState<'general' | 'software' | 'lcd' | 'storage' | 'network' | 'security' | 'backup'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'software' | 'lcd' | 'storage' | 'network' | 'cluster' | 'security' | 'backup'>('general');
 
   useEffect(() => {
     if (!isAdminSettings && (activeTab === 'security' || activeTab === 'backup')) {
@@ -1255,6 +1255,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           <span className="text-sm">🌐</span>
           {t('settings.tabs.network', 'Network')}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('cluster')}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all whitespace-nowrap shrink-0 ${
+            activeTab === 'cluster'
+              ? 'bg-brand-lime/15 text-brand-lime border border-brand-lime/30 shadow-sm'
+              : 'text-text-secondary hover:bg-[var(--input-bg)] hover:text-[var(--text-primary)] border border-transparent'
+          }`}
+        >
+          <ShieldIcon size={14} />
+          {t('settings.tabs.cluster', 'Cluster & Peers')}
         </button>
         {isAdminSettings && (
           <>
@@ -2688,7 +2700,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* TAB: Network */}
         {activeTab === 'network' && (
           <div className="space-y-6 animate-in fade-in duration-300">
-            <KernelAdvisorBanner API={API} />
             {/* CARD 2: LISTEN PORTS & NETWORK INTERFACES */}
             <div className="glass-card p-5 !rounded-2xl space-y-4">
               <div className="flex items-center gap-2 border-b border-[var(--glass-border)] pb-2 mb-2">
@@ -3115,8 +3126,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        )}
 
-            {/* HA-1 TRIGGERS & CLUSTER WEIGHT */}
+        {/* TAB: Cluster & Peers */}
+        {activeTab === 'cluster' && (
+          <div className="space-y-6 animate-in fade-in duration-300">
+            <KernelAdvisorBanner API={API} />
+
+            {/* HA TRIGGERS & CLUSTER OWNERSHIP */}
             <HaTriggersCard
               API={API}
               haWeight={haWeight}
@@ -3124,8 +3142,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onTriggersChanged={fetchHaStatus}
             />
 
-            {/* CARD 3: REMOTE PEERS (FEDERATION) */}
+            {/* CLUSTER SSL RENEWAL OWNERSHIP (ACME + HA TRIGGERS) */}
+            {isAdminSettings && sslMode === 'acme' && hasHaTriggers && (
+              <div className="glass-card p-5 !rounded-2xl space-y-3">
+                <div className="flex items-center gap-2 border-b border-[var(--glass-border)] pb-2">
+                  <ShieldIcon size={15} className="text-brand-lime" />
+                  <h4 className="text-brand-lime font-bold text-xs uppercase tracking-wider">
+                    {t('ha.ssl.clusterCardTitle', 'Cluster SSL Renewal Ownership')}
+                  </h4>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase font-bold text-text-secondary tracking-wider block">
+                    {t('ha.ssl.ownerTriggerLabel', 'Cluster SSL Renewal Owner Trigger')}
+                  </label>
+                  <select
+                    value={haSslTriggerKey}
+                    onChange={e => setHaSslTriggerKey(e.target.value)}
+                    className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)] font-mono cursor-pointer"
+                  >
+                    <option value="">{t('ha.ssl.standaloneOption', 'None — follow local SSL settings')}</option>
+                    {haTriggersList.map((tr) => (
+                      <option key={tr.key} value={tr.key}>
+                        {tr.key} ({String(tr.last_state || 'standby').toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[10px] text-[var(--text-secondary)] block">
+                    {t(
+                      'ha.ssl.ownerTriggerHint',
+                      "Optional. Only applies when Let's Encrypt (ACME) is enabled; STANDBY nodes skip renewal."
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* REMOTE PEERS (OUTBOUND FEDERATION) */}
             <RemotePeersCard API={API} />
+
+            {/* INBOUND PAIRING KEYS (INBOUND FEDERATION) */}
+            {isAdminSettings && <InboundKeysCard API={API} />}
           </div>
         )}
 
@@ -3301,32 +3357,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
 
-                  {sslMode === 'acme' && hasHaTriggers && (
-                    <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-bold text-text-secondary tracking-wider block">
-                        {t('ha.ssl.ownerTriggerLabel', 'Cluster SSL Renewal Owner Trigger')}
-                      </label>
-                      <select
-                        value={haSslTriggerKey}
-                        onChange={e => setHaSslTriggerKey(e.target.value)}
-                        className="w-full bg-[var(--bg-card)] border border-[var(--glass-border)] rounded-lg p-2 text-xs outline-none focus:border-brand-lime text-[var(--text-primary)] font-mono cursor-pointer"
-                      >
-                        <option value="">{t('ha.ssl.standaloneOption', 'None — follow local SSL settings')}</option>
-                        {haTriggersList.map((tr) => (
-                          <option key={tr.key} value={tr.key}>
-                            {tr.key} ({String(tr.last_state || 'standby').toUpperCase()})
-                          </option>
-                        ))}
-                      </select>
-                      <span className="text-[10px] text-[var(--text-secondary)] block">
-                        {t(
-                          'ha.ssl.ownerTriggerHint',
-                          "Optional. Only applies when Let's Encrypt (ACME) is enabled; STANDBY nodes skip renewal."
-                        )}
-                      </span>
-                    </div>
-                  )}
-
                   <div className="space-y-3 pt-2">
                     <div className="flex flex-wrap items-center gap-3">
                       <button
@@ -3461,9 +3491,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </div>
             </div>
-
-            {/* CARD 3: INBOUND PAIRING KEYS (FEDERATION) */}
-            <InboundKeysCard API={API} />
           </div>
         )}
 

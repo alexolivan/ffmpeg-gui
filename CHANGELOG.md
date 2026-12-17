@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.3] - 2026-12-17
+
+### Changed
+- **Unified `Settings → Cluster & Peers` Tab (`SettingsView.tsx`, `HaTriggersCard.tsx`, `en`/`es`/`ca`)**:
+  - Consolidated `KernelAdvisorBanner`, `HaTriggersCard` (node `ha_weight`, UUID, triggers CRUD & Keepalived template generator), `RemotePeersCard`, `InboundKeysCard` (admin-gated), and the ACME `ha_ssl_trigger_key` cluster ownership selector into a dedicated **Cluster & Peers** tab.
+  - Removed fragmented peer/HA cards from the **Network** and **Security** tabs while leaving core SSL certificate upload/ACME renewal in **Security** and `HA Shared` / Canary Probe controls in **Storage**.
+- **Action-Aligned HA Shield Polarity (`ServiceHaBadge.tsx`, `en`/`es`/`ca`)**:
+  - Aligned `ServiceHaArmButton` icon, color, and pill labels with `Play`/`Stop` action semantics: red slashed `ShieldOffIcon` (`Disarm HA`) when currently armed, and emerald `ShieldIcon` (`Arm HA`) when currently disarmed.
+
+### Fixed
+- **Mandatory Cluster Disarm Confirmation on Standby Nodes (`ServiceHaBadge.tsx`, `en`/`es`/`ca`)**:
+  - Clicking **Disarm** on any HA-enabled service now always displays a `window.confirm` warning dialog even when the local node is `STANDBY` (`status !== 'running'`), explicitly alerting the operator that disarming is cluster-wide and will immediately stop the live service on the `ACTIVE` node.
+
 ## [3.4.2] - 2026-12-17
 
 ### Changed

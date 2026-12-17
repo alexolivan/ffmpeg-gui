@@ -689,6 +689,7 @@
       "lcd": "LCD Display",
       "storage": "Storage",
       "network": "Network",
+      "cluster": "Cluster & Peers",
       "security": "Security",
       "alsa": "ALSA Audio",
       "decklink": "DeckLink",
@@ -3023,11 +3024,14 @@
       "disarm": "Disarm",
       "armedLabel": "HA Armed",
       "disarmedLabel": "HA Disarmed",
+      "armBtnLabel": "Arm HA",
+      "disarmBtnLabel": "Disarm HA",
       "armTooltip": "Arm HA failover (start automatically when promoted to ACTIVE)",
       "disarmTooltip": "Disarm HA failover (keep stopped even if promoted to ACTIVE)",
       "haArmedTooltip": "HA Armed in cluster — click to disarm and stop across nodes",
       "haDisarmedTooltip": "HA Disarmed in cluster — click to arm and allow active execution",
       "disarmLiveConfirm": "Disarm HA service \"{{name}}\"? It will stop the live process on the ACTIVE node and keep all cluster peers stopped until re-armed.",
+      "disarmClusterConfirm": "Disarm HA service \"{{name}}\"? Even though this node is currently stopped/STANDBY, disarming is a cluster-wide action and will immediately STOP the live service on the ACTIVE node until re-armed.",
       "haReloadTooltip": "HA Rolling Reload (standby verified first, then active node live reload)",
       "haRestartTooltip": "HA Rolling Restart (standby verified first, then ACTIVE node restarted)"
     },
@@ -3055,7 +3059,7 @@
       "copyBtn": "Copy Snippet"
     },
     "triggers": {
-      "cardTitle": "High Availability Triggers & Cluster Ownership (HA-1)",
+      "cardTitle": "High Availability Triggers & Cluster Ownership",
       "cardSubtitle": "Define VIP presence or external Keepalived signals with asymmetric anti-flapping hysteresis.",
       "newButton": "New HA Trigger",
       "empty": "No HA triggers configured yet.",
@@ -3082,6 +3086,7 @@
       "saveOwnership": "Save HA Node"
     },
     "ssl": {
+      "clusterCardTitle": "Cluster SSL Renewal Ownership",
       "ownerTriggerLabel": "Cluster SSL Renewal Owner Trigger",
       "standaloneOption": "None — follow local SSL settings",
       "ownerTriggerHint": "Optional. Only applies when Let's Encrypt (ACME) is enabled; STANDBY nodes skip renewal.",

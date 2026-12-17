@@ -212,14 +212,20 @@ export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
   const armed = service.ha_desired_running !== false;
 
   const handleToggle = async () => {
-    if (armed && service.status === 'running') {
-      const ok = window.confirm(
-        t(
-          'ha.actions.disarmLiveConfirm',
-          'Disarm HA service "{{name}}"? It will stop the live process on the ACTIVE node and keep all cluster peers stopped until re-armed.',
-          { name: service.name || `#${service.id}` }
-        )
-      );
+    if (armed) {
+      const confirmMessage =
+        service.status === 'running'
+          ? t(
+              'ha.actions.disarmLiveConfirm',
+              'Disarm HA service "{{name}}"? It will stop the live process on the ACTIVE node and keep all cluster peers stopped until re-armed.',
+              { name: service.name || `#${service.id}` }
+            )
+          : t(
+              'ha.actions.disarmClusterConfirm',
+              'Disarm HA service "{{name}}"? Even though this node is currently stopped/STANDBY, disarming is a cluster-wide action and will immediately STOP the live service on the ACTIVE node until re-armed.',
+              { name: service.name || `#${service.id}` }
+            );
+      const ok = window.confirm(confirmMessage);
       if (!ok) return;
     }
     setBusy(true);
@@ -239,8 +245,8 @@ export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
   };
 
   const toneClass = armed
-    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25'
-    : 'bg-red-500/15 border-red-500/40 text-red-400 hover:bg-red-500/25';
+    ? 'bg-red-500/15 border-red-500/40 text-red-400 hover:bg-red-500/25'
+    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25';
 
   const tooltip = armed
     ? t('ha.actions.haArmedTooltip', 'HA Armed in cluster — click to disarm and stop across nodes')
@@ -261,12 +267,12 @@ export const ServiceHaArmButton: React.FC<ServiceHaArmButtonProps> = ({
       {busy ? (
         <RefreshIcon size={variant === 'pill' ? 13 : 16} className="animate-spin" />
       ) : armed ? (
-        <ShieldIcon size={variant === 'pill' ? 13 : 16} />
-      ) : (
         <ShieldOffIcon size={variant === 'pill' ? 13 : 16} />
+      ) : (
+        <ShieldIcon size={variant === 'pill' ? 13 : 16} />
       )}
       {variant === 'pill' && (
-        <span>{armed ? t('ha.actions.armedLabel', 'HA Armed') : t('ha.actions.disarmedLabel', 'HA Disarmed')}</span>
+        <span>{armed ? t('ha.actions.disarmBtnLabel', 'Disarm HA') : t('ha.actions.armBtnLabel', 'Arm HA')}</span>
       )}
     </button>
   );
