@@ -1,5 +1,6 @@
 import json
 import time
+import uuid
 import asyncio
 import logging
 import hashlib
@@ -1768,7 +1769,10 @@ class PeerManager:
             }
 
         if consensus.get("degraded_mode"):
-            from database.models import HAEditLock
+            try:
+                from database.models import HAEditLock
+            except ImportError:
+                from backend.database.models import HAEditLock
             local_lock = db_session.query(HAEditLock).filter(HAEditLock.ha_uuid == svc.ha_uuid).first()
             if local_lock:
                 local_lock.degraded_mode = True
