@@ -65,6 +65,7 @@ class CloudTunnelClient:
         self.db_session_factory = db_session_factory
         self._running = False
         self._task: Optional[asyncio.Task] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._ws: Optional[Any] = None
         self._connected = False
         self._revoked = False
@@ -99,6 +100,7 @@ class CloudTunnelClient:
 
     async def start(self) -> None:
         """Start the background tunnel daemon if enabled in settings."""
+        self._loop = asyncio.get_running_loop()
         if self._running:
             return
         self._running = True

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.5] - 2026-12-18
+
+### Fixed
+- **CloudHub Stale Settings Overwrite (`SettingsView.tsx`, `settingsPayloadHelpers.ts`)**: Stripped `cloudhub_enabled`, `cloudhub_url`, `cloudhub_node_id`, `cloudhub_sso_enabled`, `cloudhub_org_name`, `cloudhub_group_name`, and `cloudhub_tunnel_secret` from general `SettingsView` save payloads so saving unrelated settings never overwrites active CloudHub tunnel enrollment/configuration with stale auth-context values.
+- **CloudHub Tunnel Event-Loop Dispatch (`backend/main.py`, `backend/core/cloud_tunnel_client.py`)**: Guarded `CloudTunnelClient.start()`/`stop()` dispatch inside sync `update_settings` strictly behind `settings_in.cloudhub_enabled is not None` and scheduled transitions onto the main FastAPI event loop via `asyncio.run_coroutine_threadsafe` instead of calling `asyncio.create_task()` in an AnyIO worker thread (preventing `RuntimeError: no running event loop`).
+
 ## [3.5.4] - 2026-12-17
 
 ### Changed

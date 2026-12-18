@@ -541,5 +541,128 @@ class TestCloudTunnelClient(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"/assets/index-XYZ.js", decode_body(sent_frames[0]["body"]))
 
 
+class TestSettingsCloudHubTunnelDispatch(unittest.TestCase):
+    def setUp(self):
+        import os
+        os.environ.setdefault("ENV", "test")
+        from fastapi.testclient import TestClient
+        import backend.main as app_main
+
+        self.app_main = app_main
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine)
+        with self.Session() as db:
+            db.add(
+                SystemSettings(
+                    node_name="Edge-1",
+                    cloudhub_enabled=True,
+                    cloudhub_url="https://hub.example.com",
+                    cloudhub_node_id="edge_node_1",
+                    cloudhub_sso_enabled=True,
+                )
+            )
+            db.commit()
+
+        def _override_get_db():
+            db = self.Session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        self.orig_get_db = app_main.app.dependency_overrides.get(app_main.get_db)
+        app_main.app.dependency_overrides[app_main.get_db] = _override_get_db
+        self.orig_client = app_main.cloud_tunnel_client
+        self.orig_loop = app_main._main_event_loop
+        self.client = TestClient(app_main.app)
+
+    def tearDown(self):
+        self.app_main.cloud_tunnel_client = self.orig_client
+        self.app_main._main_event_loop = self.orig_loop
+        if self.orig_get_db is not None:
+            self.app_main.app.dependency_overrides[self.app_main.get_db] = self.orig_get_db
+        else:
+            self.app_main.app.dependency_overrides.pop(self.app_main.get_db, None)
+        self.engine.dispose()
+
+    def test_unrelated_settings_save_does_not_touch_cloudhub_or_raise_loop_error(self):
+        start_calls = []
+        stop_calls = []
+
+        class _FakeTunnel:
+            async def start(self):
+                start_calls.append(True)
+
+            async def stop(self):
+                stop_calls.append(True)
+
+        self.app_main.cloud_tunnel_client = _FakeTunnel()
+        self.app_main._main_event_loop = None
+
+        res = self.client.post("/api/settings", json={"node_name": "UpdatedEdge"})
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body["node_name"], "UpdatedEdge")
+        self.assertTrue(body["cloudhub_enabled"])
+        self.assertEqual(body["cloudhub_url"], "https://hub.example.com")
+        self.assertEqual(start_calls, [])
+        self.assertEqual(stop_calls, [])
+
+    def test_toggle_cloudhub_enabled_dispatches_safely_to_main_event_loop(self):
+        import threading
+
+        loop_ready = threading.Event()
+        bg_loop_holder = {}
+
+        def _run_loop():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            bg_loop_holder["loop"] = loop
+            loop.call_soon(loop_ready.set)
+            loop.run_forever()
+
+        bg_thread = threading.Thread(target=_run_loop, daemon=True)
+        bg_thread.start()
+        self.assertTrue(loop_ready.wait(timeout=2.0))
+        bg_loop = bg_loop_holder["loop"]
+
+        stop_done = threading.Event()
+        start_done = threading.Event()
+        executed_loops = []
+
+        class _FakeTunnel:
+            async def stop(self):
+                executed_loops.append(("stop", asyncio.get_running_loop()))
+                stop_done.set()
+
+            async def start(self):
+                executed_loops.append(("start", asyncio.get_running_loop()))
+                start_done.set()
+
+        self.app_main.cloud_tunnel_client = _FakeTunnel()
+        self.app_main._main_event_loop = bg_loop
+        try:
+            res_off = self.client.post("/api/settings", json={"cloudhub_enabled": False})
+            self.assertEqual(res_off.status_code, 200, res_off.text)
+            self.assertFalse(res_off.json()["cloudhub_enabled"])
+            self.assertTrue(stop_done.wait(timeout=2.0))
+
+            res_on = self.client.post("/api/settings", json={"cloudhub_enabled": True})
+            self.assertEqual(res_on.status_code, 200, res_on.text)
+            self.assertTrue(res_on.json()["cloudhub_enabled"])
+            self.assertTrue(start_done.wait(timeout=2.0))
+
+            self.assertEqual(executed_loops, [("stop", bg_loop), ("start", bg_loop)])
+        finally:
+            bg_loop.call_soon_threadsafe(bg_loop.stop)
+            bg_thread.join(timeout=2.0)
+            bg_loop.close()
+
+
 if __name__ == "__main__":
     unittest.main()
