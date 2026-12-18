@@ -1834,11 +1834,12 @@ def update_settings(settings_in: SettingsUpdate, request: Request, db: Session =
     invalidate_gui_password_cache()
 
     global cloud_tunnel_client
-    if cloud_tunnel_client:
-        if settings.cloudhub_enabled:
-            asyncio.create_task(cloud_tunnel_client.start())
-        else:
-            asyncio.create_task(cloud_tunnel_client.stop())
+    if settings_in.cloudhub_enabled is not None:
+        if settings.cloudhub_enabled and cloud_tunnel_client is None:
+            from core.cloud_tunnel_client import CloudTunnelClient
+            cloud_tunnel_client = CloudTunnelClient(asgi_app=app, db_session_factory=SessionLocal)
+        if cloud_tunnel_client:
+            _schedule_cloudhub_tunnel_transition(cloud_tunnel_client, bool(settings.cloudhub_enabled))
 
     global discovery_beacon_service
     if settings.discovery_beacon_enabled:
@@ -5349,6 +5350,26 @@ discovery_beacon_service = None
 
 # Global CloudHub Tunnel instance
 cloud_tunnel_client = None
+_main_event_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _schedule_cloudhub_tunnel_transition(client: Any, enabled: bool) -> bool:
+    """Schedule async CloudTunnelClient start/stop safely from sync threadpool endpoints."""
+    if client is None:
+        return False
+    loop = _main_event_loop or getattr(client, "_loop", None)
+    if loop is not None and loop.is_running():
+        coro = client.start() if enabled else client.stop()
+        asyncio.run_coroutine_threadsafe(coro, loop)
+        return True
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.warning("Skipping CloudTunnelClient transition: no running event loop available.")
+        return False
+    coro = client.start() if enabled else client.stop()
+    running_loop.create_task(coro)
+    return True
 
 def sanitize_process_config_data(input_config: dict, filter_config: dict) -> bool:
     """
@@ -5838,8 +5859,9 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed initializing Media Manager storage folders on startup: {e}")
 
-    global cloud_tunnel_client
+    global cloud_tunnel_client, _main_event_loop
     try:
+        _main_event_loop = asyncio.get_running_loop()
         from core.cloud_tunnel_client import CloudTunnelClient
         cloud_tunnel_client = CloudTunnelClient(asgi_app=app, db_session_factory=SessionLocal)
         with SessionLocal() as db_start:

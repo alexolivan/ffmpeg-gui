@@ -18,6 +18,7 @@ import { AliasField } from '../common/AliasField';
 import { SearchableSelect } from '../common/SearchableSelect';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { canAccessDomain, getDomainLevel, type EdgePermissionsSummary } from '../../utils/permissions';
+import { stripCloudHubManagedFields } from '../../utils/settingsPayloadHelpers';
 import { useOptionalTelemetry } from '../../context/TelemetryContext';
 import {
   formatApiErrorDetail,
@@ -1041,13 +1042,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         brute_force_whitelist: bruteForceWhitelist,
       };
 
-      // Ensure gui_password is only passed if explicitly updated with new value
+      // Ensure gui_password is only passed if explicitly updated with new value,
+      // and strip CloudHub-managed fields so stale auth context never overwrites tunnel config
       delete payload.gui_password;
       if (newPassword.trim() !== '') {
         payload.gui_password = newPassword.trim();
       }
+      const cleanPayload = stripCloudHubManagedFields(payload);
 
-      await onUpdateSettings(payload);
+      await onUpdateSettings(cleanPayload);
       i18n.changeLanguage(language);
       localStorage.setItem('app_lang', language);
       
