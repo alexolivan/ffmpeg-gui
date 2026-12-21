@@ -103,9 +103,18 @@ def detect_mount_fs_type(path: str, mounts_file: str = "/proc/mounts") -> Tuple[
     if not path:
         return None, False
     try:
-        target = os.path.realpath(os.path.abspath(path))
-    except OSError:
-        target = os.path.abspath(path)
+        from core.storage_probe import is_storage_circuit_open
+    except ImportError:
+        from backend.core.storage_probe import is_storage_circuit_open
+
+    abs_target = os.path.abspath(path)
+    if is_storage_circuit_open(abs_target):
+        target = abs_target
+    else:
+        try:
+            target = os.path.realpath(abs_target)
+        except OSError:
+            target = abs_target
 
     best_mp_len = -1
     best_fs: Optional[str] = None

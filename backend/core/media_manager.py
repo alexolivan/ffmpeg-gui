@@ -148,6 +148,15 @@ def ensure_storage_system_folders(db: Session, storage: Storage) -> Tuple[MediaF
     if not storage or storage.type != "media":
         raise ValueError("Folders are only provisioned for storages of type 'media'")
 
+    try:
+        from core.storage_probe import probe_storage_sync
+    except ImportError:
+        from backend.core.storage_probe import probe_storage_sync
+
+    probe = probe_storage_sync(storage.path, timeout=2.0, ensure_dir=True)
+    if probe.timed_out or not probe.exists:
+        raise OSError(probe.write_error or "Storage path unavailable")
+
     os.makedirs(storage.path, exist_ok=True)
     cloudhub_disk = os.path.join(os.path.realpath(storage.path), CLOUDHUB_ROOT_DIR)
     os.makedirs(cloudhub_disk, exist_ok=True)
@@ -499,8 +508,17 @@ def _cleanup_stale_upload_files_in_storage(storage_path: str, max_age_hours: int
 
 
 def cleanup_stale_uploads(db: Session, max_age_hours: int = 24) -> int:
+    try:
+        from core.storage_probe import probe_storage_sync
+    except ImportError:
+        from backend.core.storage_probe import probe_storage_sync
+
     total = 0
     for st in db.query(Storage).filter(Storage.type == "media").all():
+        probe = probe_storage_sync(st.path, timeout=2.0, ensure_dir=False)
+        if probe.timed_out or not probe.exists:
+            logger.warning(f"Skipping stale upload cleanup for unavailable storage #{st.id} ({st.path}): {probe.write_error}")
+            continue
         total += _cleanup_stale_upload_files_in_storage(st.path, max_age_hours=max_age_hours)
     return total
 
@@ -528,9 +546,19 @@ def init_chunked_upload(
     rel_path = f"{folder.relative_dir}/{clean_filename}" if folder.relative_dir else clean_filename
     target_abs = resolve_safe_path(storage.path, rel_path)
 
-    usage = shutil.disk_usage(os.path.realpath(storage.path))
+    try:
+        from core.storage_probe import probe_storage_sync
+    except ImportError:
+        from backend.core.storage_probe import probe_storage_sync
+
+    probe = probe_storage_sync(storage.path, timeout=2.0, ensure_dir=False)
+    if probe.timed_out:
+        raise HTTPException(status_code=503, detail=f"Target Media Storage is unresponsive: {probe.write_error}")
+    if not probe.exists:
+        raise HTTPException(status_code=503, detail="Target Media Storage is unavailable")
+
     required_bytes = total_size_bytes + MIN_FREE_MARGIN_BYTES
-    if usage.free < total_size_bytes or (total_size_bytes > 0 and usage.free < required_bytes and usage.free < total_size_bytes * 1.05):
+    if probe.free < total_size_bytes or (total_size_bytes > 0 and probe.free < required_bytes and probe.free < total_size_bytes * 1.05):
         raise HTTPException(status_code=507, detail="Insufficient free space in target Media Storage")
 
     existing = (

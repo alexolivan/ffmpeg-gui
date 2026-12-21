@@ -1092,47 +1092,64 @@ class TaskManager:
 
             # Step 4: Disk usage % FIFO purge (max_usage_percent)
             if max_usage_percent is not None:
-                usage = shutil.disk_usage(storage.path)
-                total_bytes = max(1, usage.total)
-                sim_used_bytes = max(0, usage.used - (bytes_freed if dry_run else 0))
-                used_pct = (sim_used_bytes / total_bytes) * 100.0
-                log_info(
-                    f"{prefix}Disk usage check on '{storage.name}': {used_pct:.1f}% "
-                    f"(threshold={max_usage_percent}%)."
-                )
+                try:
+                    from core.storage_probe import probe_storage_sync
+                except ImportError:
+                    from backend.core.storage_probe import probe_storage_sync
 
-                for mtime_sec, size_bytes, asset_id, abs_path, rel_path in candidates:
-                    if used_pct <= float(max_usage_percent):
-                        break
-                    if asset_id in deleted_asset_ids:
-                        continue
-                    if execution_id in self._aborted_executions:
-                        log_warn("Media cleanup aborted by user during disk quota purge.")
-                        return False
-                    log_info(
-                        f"{prefix}FIFO quota purge '{rel_path}' (id={asset_id}, size={size_bytes} B, "
-                        f"disk={used_pct:.1f}% > {max_usage_percent}%)."
-                    )
-                    if not dry_run:
-                        row = session.query(MediaAsset).filter(MediaAsset.id == asset_id).first()
-                        if row:
-                            _delete_asset_and_disk_file(session, row, abs_path, storage.path)
-                            session.commit()
-                        usage = shutil.disk_usage(storage.path)
-                        total_bytes = max(1, usage.total)
-                        sim_used_bytes = usage.used
-                    else:
-                        sim_used_bytes = max(0, sim_used_bytes - size_bytes)
-                    deleted_asset_ids.add(asset_id)
-                    files_deleted += 1
-                    bytes_freed += size_bytes
-                    used_pct = (sim_used_bytes / total_bytes) * 100.0
-
-                if used_pct > float(max_usage_percent):
+                probe = probe_storage_sync(storage.path, timeout=2.0, ensure_dir=False, use_cache=False)
+                if probe.timed_out or not probe.ok:
                     log_warn(
-                        f"{prefix}Storage '{storage.name}' remains at {used_pct:.1f}% (above {max_usage_percent}%) "
-                        f"with no further unprotected eligible files in scope."
+                        f"{prefix}Skipping disk quota purge on '{storage.name}': {probe.write_error or 'storage unavailable'}."
                     )
+                    probe = None
+
+                if probe is not None:
+                    total_bytes = max(1, probe.total)
+                    sim_used_bytes = max(0, probe.used - (bytes_freed if dry_run else 0))
+                    used_pct = (sim_used_bytes / total_bytes) * 100.0
+                    log_info(
+                        f"{prefix}Disk usage check on '{storage.name}': {used_pct:.1f}% "
+                        f"(threshold={max_usage_percent}%)."
+                    )
+
+                    for mtime_sec, size_bytes, asset_id, abs_path, rel_path in candidates:
+                        if used_pct <= float(max_usage_percent):
+                            break
+                        if asset_id in deleted_asset_ids:
+                            continue
+                        if execution_id in self._aborted_executions:
+                            log_warn("Media cleanup aborted by user during disk quota purge.")
+                            return False
+                        log_info(
+                            f"{prefix}FIFO quota purge '{rel_path}' (id={asset_id}, size={size_bytes} B, "
+                            f"disk={used_pct:.1f}% > {max_usage_percent}%)."
+                        )
+                        if not dry_run:
+                            row = session.query(MediaAsset).filter(MediaAsset.id == asset_id).first()
+                            if row:
+                                _delete_asset_and_disk_file(session, row, abs_path, storage.path)
+                                session.commit()
+                            probe_after = probe_storage_sync(storage.path, timeout=2.0, ensure_dir=False, use_cache=False)
+                            if probe_after.timed_out or not probe_after.ok:
+                                log_warn(
+                                    f"{prefix}Stopping disk quota purge on '{storage.name}': {probe_after.write_error or 'storage unavailable'}."
+                                )
+                                break
+                            total_bytes = max(1, probe_after.total)
+                            sim_used_bytes = probe_after.used
+                        else:
+                            sim_used_bytes = max(0, sim_used_bytes - size_bytes)
+                        deleted_asset_ids.add(asset_id)
+                        files_deleted += 1
+                        bytes_freed += size_bytes
+                        used_pct = (sim_used_bytes / total_bytes) * 100.0
+
+                    if used_pct > float(max_usage_percent):
+                        log_warn(
+                            f"{prefix}Storage '{storage.name}' remains at {used_pct:.1f}% (above {max_usage_percent}%) "
+                            f"with no further unprotected eligible files in scope."
+                        )
 
             # Step 5: Thumbnail hygiene & Audit summary
             if not dry_run:
@@ -1463,8 +1480,15 @@ class TaskManager:
         try:
             with self.db_session_factory() as session:
                 from database.models import Storage
+                try:
+                    from core.storage_probe import probe_storage_sync
+                except ImportError:
+                    from backend.core.storage_probe import probe_storage_sync
                 for st in session.query(Storage).filter(Storage.type == "logs").all():
-                    if st.path and os.path.isdir(st.path):
+                    if not st.path:
+                        continue
+                    st_probe = probe_storage_sync(st.path, timeout=2.0, ensure_dir=False)
+                    if st_probe.ok and st_probe.is_dir:
                         dirs.add(os.path.abspath(st.path))
         except Exception:
             pass
@@ -1481,9 +1505,16 @@ class TaskManager:
         emergency_watermark: float = 0.92,
     ):
         """Enforces storage pressure protection across unique mountpoints (e.g. 256MB tmpfs)."""
+        try:
+            from core.storage_probe import probe_storage_sync
+        except ImportError:
+            from backend.core.storage_probe import probe_storage_sync
         dev_groups = {}
         for ldir in log_dirs:
-            if not ldir or not os.path.isdir(ldir) or not os.access(ldir, os.W_OK):
+            if not ldir:
+                continue
+            ldir_probe = probe_storage_sync(ldir, timeout=2.0, ensure_dir=False)
+            if not ldir_probe.ok or not ldir_probe.is_dir or not ldir_probe.is_writable:
                 continue
             try:
                 st_dev = os.stat(ldir).st_dev
@@ -1493,19 +1524,16 @@ class TaskManager:
 
         for st_dev, dirs_on_dev in dev_groups.items():
             rep_dir = dirs_on_dev[0]
-            try:
-                usage = shutil.disk_usage(rep_dir)
-            except Exception:
+            rep_probe = probe_storage_sync(rep_dir, timeout=2.0, ensure_dir=False)
+            if not rep_probe.ok or rep_probe.total <= 0:
                 continue
-            if usage.total <= 0:
-                continue
-            used_ratio = usage.used / usage.total
+            used_ratio = rep_probe.used / rep_probe.total
             if used_ratio < high_watermark:
                 continue
 
             log_info(
                 f"Log storage pressure detected on {rep_dir}: "
-                f"{used_ratio * 100:.1f}% used ({usage.used / (1024*1024):.1f}/{usage.total / (1024*1024):.1f} MB). Pruning oldest archives..."
+                f"{used_ratio * 100:.1f}% used ({rep_probe.used / (1024*1024):.1f}/{rep_probe.total / (1024*1024):.1f} MB). Pruning oldest archives..."
             )
 
             # 1. Gather all rotated archives across dirs_on_dev

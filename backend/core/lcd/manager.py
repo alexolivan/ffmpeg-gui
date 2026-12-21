@@ -195,15 +195,18 @@ class LCDManager:
                         
                         # 5. Check storage space usage
                         from database.models import Storage
-                        import psutil
+                        try:
+                            from core.storage_probe import probe_storage_sync
+                        except ImportError:
+                            from backend.core.storage_probe import probe_storage_sync
                         storage_alert = False
                         try:
                             storages = db.query(Storage).all()
                             check_paths = [s.path for s in storages if s.path] or ["/"]
                             for path in check_paths:
                                 try:
-                                    usage = psutil.disk_usage(path)
-                                    if usage.percent > 90.0:
+                                    probe = probe_storage_sync(path, timeout=1.5, ensure_dir=False)
+                                    if probe.ok and probe.percent > 90.0:
                                         storage_alert = True
                                         break
                                 except Exception:
