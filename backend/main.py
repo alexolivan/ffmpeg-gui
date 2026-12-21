@@ -7160,6 +7160,7 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
         proc_cfg["signal_watchdog"] = proc_in.signal_watchdog
     if proc_in.fallback_input is not None:
         proc_cfg["fallback_input"] = proc_in.fallback_input
+    fb_cfg = proc_cfg.get("fallback_input")
 
     if svc_type == "ffmpeg_stream":
         if input_cfg is not None:
@@ -7167,7 +7168,6 @@ def create_process(proc_in: ProcessCreate, request: Request, db: Session = Depen
         if output_cfg is not None:
             sanitize_output_config_data(output_cfg)
         from core.media_manager import validate_and_sync_media_io_config
-        fb_cfg = proc_cfg.get("fallback_input")
         validate_and_sync_media_io_config(
             db,
             ctx,
