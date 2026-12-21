@@ -74,5 +74,75 @@ class TestMediaMtxService(unittest.TestCase):
             os.remove(ephem_path)
 
 
+class TestCreateNonFfmpegServicesAPI(unittest.TestCase):
+    def setUp(self):
+        os.environ.setdefault("ENV", "test")
+        from fastapi.testclient import TestClient
+        from sqlalchemy.pool import StaticPool
+        import backend.main as app_main
+
+        self.app_main = app_main
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine)
+
+        def _override_get_db():
+            db = self.Session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        self.orig_get_db = app_main.app.dependency_overrides.get(app_main.get_db)
+        app_main.app.dependency_overrides[app_main.get_db] = _override_get_db
+        self.client = TestClient(app_main.app)
+
+    def tearDown(self):
+        if self.orig_get_db is not None:
+            self.app_main.app.dependency_overrides[self.app_main.get_db] = self.orig_get_db
+        else:
+            self.app_main.app.dependency_overrides.pop(self.app_main.get_db, None)
+        self.engine.dispose()
+
+    def test_create_mediamtx_and_icecast_services_no_unbound_fb_cfg(self):
+        res_mtx = self.client.post(
+            "/processes",
+            json={
+                "name": "Test MediaMTX Hub",
+                "service_type": "mediamtx_hub",
+                "config": {
+                    "mediamtx_config": {
+                        "rtsp_enabled": True,
+                        "rtsp_port": 8554,
+                        "rtmp_enabled": True,
+                        "rtmp_port": 1935,
+                    }
+                },
+            },
+        )
+        self.assertEqual(res_mtx.status_code, 200, res_mtx.text)
+        self.assertEqual(res_mtx.json()["service_type"], "mediamtx_hub")
+
+        res_ice = self.client.post(
+            "/processes",
+            json={
+                "name": "Test Icecast Hub",
+                "service_type": "icecast_server",
+                "config": {
+                    "icecast_config": {
+                        "port": 8001,
+                        "hostname": "localhost",
+                    }
+                },
+            },
+        )
+        self.assertEqual(res_ice.status_code, 200, res_ice.text)
+        self.assertEqual(res_ice.json()["service_type"], "icecast_server")
+
+
 if __name__ == "__main__":
     unittest.main()
