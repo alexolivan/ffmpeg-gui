@@ -357,7 +357,7 @@ const DestinationPanel: React.FC<DestinationPanelProps> = ({
     const fetchFormats = async () => {
       setLoadingFormats(true);
       try {
-        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(effectiveDecklinkKey)}`);
+        const res = await fetch(`/decklink/formats?device=${encodeURIComponent(effectiveDecklinkKey)}&direction=output`);
         if (!res.ok) throw new Error("Failed to fetch formats");
         const data = await res.json();
         const formatsList = data || [];

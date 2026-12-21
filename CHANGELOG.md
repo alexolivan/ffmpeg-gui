@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.7] - 2026-12-21
+
+### Fixed
+- **FFmpeg Binary Resolution for DeckLink Discovery (`backend/main.py`)**: Filtered `get_effective_ffmpeg_path()` strictly to `software_type == 'ffmpeg'` (preventing default `decklink_tools`, `pipewire`, or `icecast2` builds from shadowing FFmpeg and falling back to a non-DeckLink system binary) and added `require_feature='decklink'` preference so multi-build Forge hosts probe with a DeckLink-enabled FFmpeg binary.
+- **Playback-Only DeckLink Discovery & Format Listing (`backend/main.py`, `DestinationPanel.tsx`)**: Added `decklink-ctl` fallback population in `GET /decklink/devices` when FFmpeg returns no entries for a direction, added `direction=output` (`nullsrc` output probe with automatic opposite-direction fallback) to `GET /decklink/formats`, and passed `direction=output` from `DestinationPanel.tsx`.
+- **Simplex & Fixed-Port Hardware UI (`DecklinkSettingsCard.tsx`, `en`/`es`/`ca` locales)**: Displayed dedicated `simplex` subtitles instead of falling through to `Inactive mode`, replaced the empty `Configure Port` button/modal on non-configurable single-channel cards (such as DeckLink Mini Monitor) with a translated `Fixed Hardware Port` badge and informational hint.
+
 ## [3.5.6] - 2026-12-21
 
 ### Fixed

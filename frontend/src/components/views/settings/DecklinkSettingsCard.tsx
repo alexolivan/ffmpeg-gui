@@ -596,10 +596,27 @@ export const DecklinkSettingsCard: React.FC<{
               ? 'Auto'
               : '—';
 
+            const hasConfigurablePortOptions = (dev: DecklinkSubDevice): boolean =>
+              Boolean(
+                (dev.video_input_connections || 0) > 0 ||
+                (dev.available_profiles && dev.available_profiles.length > 0) ||
+                dev.num_sub_devices > 1 ||
+                dev.supports_full_duplex
+              );
+            const canConfigureChannel = hasConfigurablePortOptions(activeChannel);
+
             const duplexSubtitle = activeChannel.duplex_mode === 'half'
               ? t('settings.decklink.duplexHalfSubtitle', 'Half-Duplex mode: dedicated capture/playback channel')
               : activeChannel.duplex_mode === 'full'
               ? t('settings.decklink.duplexFullSubtitle', 'Full-Duplex mode: paired bidirectional hardware link')
+              : activeChannel.duplex_mode === 'simplex'
+              ? (
+                  activeChannel.supports_playback && !activeChannel.supports_capture
+                    ? t('settings.decklink.duplexSimplexPlaybackSubtitle', 'Simplex mode: dedicated playback-only output')
+                    : activeChannel.supports_capture && !activeChannel.supports_playback
+                    ? t('settings.decklink.duplexSimplexCaptureSubtitle', 'Simplex mode: dedicated capture-only input')
+                    : t('settings.decklink.duplexSimplexSubtitle', 'Simplex mode: dedicated single-direction channel')
+                )
               : t('settings.decklink.duplexInactiveSubtitle', 'Inactive mode: port disabled / low power');
 
             return (
@@ -637,14 +654,23 @@ export const DecklinkSettingsCard: React.FC<{
                     </div>
 
                     {canManage && (
-                      <button
-                        onClick={() => handleOpenConfig(activeChannel)}
-                        className="px-3.5 py-1.5 rounded-xl bg-brand-lime hover:bg-brand-lime/80 text-black font-black text-xs font-mono transition-all flex items-center gap-1.5 cursor-pointer shadow-md hover:scale-105 shrink-0"
-                        title={t('settings.decklink.configurePort', 'Configure Port')}
-                      >
-                        <span className="text-sm">⚙️</span>
-                        <span>{t('settings.decklink.configurePort', 'Configure Port')}</span>
-                      </button>
+                      canConfigureChannel ? (
+                        <button
+                          onClick={() => handleOpenConfig(activeChannel)}
+                          className="px-3.5 py-1.5 rounded-xl bg-brand-lime hover:bg-brand-lime/80 text-black font-black text-xs font-mono transition-all flex items-center gap-1.5 cursor-pointer shadow-md hover:scale-105 shrink-0"
+                          title={t('settings.decklink.configurePort', 'Configure Port')}
+                        >
+                          <span className="text-sm">⚙️</span>
+                          <span>{t('settings.decklink.configurePort', 'Configure Port')}</span>
+                        </button>
+                      ) : (
+                        <span
+                          className="px-3 py-1.5 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-secondary)] font-bold text-[11px] font-mono shrink-0"
+                          title={t('settings.decklink.noConfigurableOptionsHint', 'This DeckLink model uses fixed hardware routing with no configurable port options.')}
+                        >
+                          {t('settings.decklink.fixedPortBadge', 'Fixed Hardware Port')}
+                        </span>
+                      )
                     )}
                   </div>
 
@@ -895,6 +921,14 @@ export const DecklinkSettingsCard: React.FC<{
                 </div>
               ) : null}
 
+              {(configuringDevice.video_input_connections || 0) === 0 &&
+                !(configuringDevice.available_profiles && configuringDevice.available_profiles.length > 0) &&
+                !(configuringDevice.num_sub_devices > 1 || configuringDevice.supports_full_duplex) && (
+                  <div className="p-3 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                    {t('settings.decklink.noConfigurableOptionsHint', 'This DeckLink model uses fixed hardware routing with no configurable port options.')}
+                  </div>
+                )}
+
               {/* Action Buttons */}
               <div className="flex items-center justify-end gap-3 pt-2 border-t border-[var(--glass-border)]">
                 <button
@@ -904,13 +938,18 @@ export const DecklinkSettingsCard: React.FC<{
                 >
                   {t('common.cancel', 'Cancel')}
                 </button>
-                <button
-                  type="submit"
-                  disabled={isSavingConfig}
-                  className="px-5 py-2 rounded-xl bg-brand-lime hover:bg-brand-lime/90 text-black font-black shadow-lg transition-all cursor-pointer disabled:opacity-50"
-                >
-                  {isSavingConfig ? t('common.processing', 'Saving...') : t('common.saveChanges', 'Apply Configuration')}
-                </button>
+                {((configuringDevice.video_input_connections || 0) > 0 ||
+                  (configuringDevice.available_profiles && configuringDevice.available_profiles.length > 0) ||
+                  configuringDevice.num_sub_devices > 1 ||
+                  configuringDevice.supports_full_duplex) && (
+                  <button
+                    type="submit"
+                    disabled={isSavingConfig}
+                    className="px-5 py-2 rounded-xl bg-brand-lime hover:bg-brand-lime/90 text-black font-black shadow-lg transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {isSavingConfig ? t('common.processing', 'Saving...') : t('common.saveChanges', 'Apply Configuration')}
+                  </button>
+                )}
               </div>
             </form>
           </div>
