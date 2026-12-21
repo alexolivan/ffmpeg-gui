@@ -3827,25 +3827,39 @@ async def get_hardware_health(user: str = Depends(verify_token)):
 
 
 
-def get_effective_ffmpeg_path() -> str:
-
+def get_effective_ffmpeg_path(require_feature: Optional[str] = None) -> str:
     from database.models import FfmpegBuild
     from database.db import SessionLocal
     import os
-    
+
     db = SessionLocal()
     try:
-        build = db.query(FfmpegBuild).filter(FfmpegBuild.is_default == True, FfmpegBuild.status == 'ready').first()
-        if not build:
-            build = db.query(FfmpegBuild).filter(FfmpegBuild.status == 'ready').first()
-            
-        if build and build.ffmpeg_binary and os.path.exists(build.ffmpeg_binary):
-            return build.ffmpeg_binary
+        candidates = (
+            db.query(FfmpegBuild)
+            .filter(
+                (FfmpegBuild.software_type == "ffmpeg") | (FfmpegBuild.software_type == None),
+                FfmpegBuild.status == "ready",
+            )
+            .order_by(FfmpegBuild.is_default.desc(), FfmpegBuild.id.desc())
+            .all()
+        )
+        valid_builds = [
+            b for b in candidates
+            if getattr(b, "ffmpeg_binary", None) and os.path.exists(b.ffmpeg_binary)
+        ]
+        if require_feature == "decklink":
+            for b in valid_builds:
+                opts = getattr(b, "build_options", None) or {}
+                ver_out = (getattr(b, "version_output", None) or "").lower()
+                if bool(opts.get("decklink")) or bool(opts.get("enable_decklink")) or "--enable-decklink" in ver_out:
+                    return b.ffmpeg_binary
+        if valid_builds:
+            return valid_builds[0].ffmpeg_binary
     except Exception as e:
         logger.warning(f"Error querying active ffmpeg build from DB: {e}")
     finally:
         db.close()
-        
+
     return process_manager.ffmpeg_path
 
 
@@ -3914,7 +3928,7 @@ async def get_decklink_devices():
     from collections import Counter
     from core.decklink_manager import DecklinkManager
 
-    ffmpeg_bin = get_effective_ffmpeg_path()
+    ffmpeg_bin = get_effective_ffmpeg_path(require_feature="decklink")
     raw_inputs: List[tuple] = []
     raw_outputs: List[tuple] = []
 
@@ -4074,8 +4088,12 @@ async def get_decklink_devices():
     inputs = _build_option_list(raw_inputs)
     outputs = _build_option_list(raw_outputs)
 
-    # Fallback details when decklink-ctl succeeded without FFmpeg entries
-    if dl_devices and not device_details:
+    # Fallback details and device lists when decklink-ctl succeeded without FFmpeg entries
+    if dl_devices:
+        fill_inputs = len(inputs) == 0
+        fill_outputs = len(outputs) == 0
+        seen_in = set(inputs)
+        seen_out = set(outputs)
         for dev in dl_devices:
             d_name = str(dev.get("display_name") or "").strip()
             if not d_name:
@@ -4085,24 +4103,31 @@ async def get_decklink_devices():
             handle = f"81:{pers_id:08x}:{topo_id:08x}" if pers_id else None
             is_dup = bool(dev.get("has_duplicate_name"))
             detail_key = handle if (is_dup and handle) else d_name
-            if detail_key in device_details:
+            if detail_key not in device_details:
+                device_details[detail_key] = {
+                    "display_name": d_name,
+                    "device_handle": handle,
+                    "card_index": dev.get("card_index"),
+                    "card_label": dev.get("card_label"),
+                    "is_duplicate_name": is_dup,
+                    "legacy_alias": d_name if (detail_key != d_name and dev.get("card_index") == 1) else None,
+                    "duplex_mode": dev.get("duplex_mode"),
+                    "profile_code": dev.get("profile_code"),
+                    "is_inactive": bool(dev.get("is_inactive")),
+                    "supports_capture": bool(dev.get("supports_capture", True)),
+                    "supports_playback": bool(dev.get("supports_playback", True)),
+                    "connector_mapping": dev.get("connector_mapping"),
+                    "sub_device_index": dev.get("sub_device_index"),
+                    "num_sub_devices": dev.get("num_sub_devices"),
+                }
+            if dev.get("is_inactive"):
                 continue
-            device_details[detail_key] = {
-                "display_name": d_name,
-                "device_handle": handle,
-                "card_index": dev.get("card_index"),
-                "card_label": dev.get("card_label"),
-                "is_duplicate_name": is_dup,
-                "legacy_alias": d_name if (detail_key != d_name and dev.get("card_index") == 1) else None,
-                "duplex_mode": dev.get("duplex_mode"),
-                "profile_code": dev.get("profile_code"),
-                "is_inactive": bool(dev.get("is_inactive")),
-                "supports_capture": bool(dev.get("supports_capture", True)),
-                "supports_playback": bool(dev.get("supports_playback", True)),
-                "connector_mapping": dev.get("connector_mapping"),
-                "sub_device_index": dev.get("sub_device_index"),
-                "num_sub_devices": dev.get("num_sub_devices"),
-            }
+            if fill_inputs and dev.get("supports_capture") and detail_key not in seen_in:
+                seen_in.add(detail_key)
+                inputs.append(detail_key)
+            if fill_outputs and dev.get("supports_playback") and detail_key not in seen_out:
+                seen_out.add(detail_key)
+                outputs.append(detail_key)
 
     return {
         "inputs": inputs,
@@ -4111,40 +4136,52 @@ async def get_decklink_devices():
     }
 
 
+def _parse_decklink_formats_output(output: str) -> List[Dict[str, str]]:
+    """Parse FFmpeg DeckLink -list_formats 1 output into {code, description} entries."""
+    formats: List[Dict[str, str]] = []
+    start_parsing = False
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if "Error opening" in line or "Unsupported" in line:
+            continue
+        if "format_code" in line and "description" in line:
+            start_parsing = True
+            continue
+        if start_parsing:
+            line_clean = re.sub(r'^\[[^\]]+\]\s*', '', line).strip()
+            if not line_clean:
+                continue
+            parts = line_clean.split(None, 1)
+            if len(parts) == 2:
+                code, desc = parts
+                if re.match(r'^[a-zA-Z0-9]{3,6}$', code) and code != "format":
+                    formats.append({"code": code, "description": desc.strip()})
+    return formats
+
+
 @app.get("/decklink/formats")
-async def get_decklink_formats(device: str):
-    import re
-    ffmpeg_bin = get_effective_ffmpeg_path()
-    formats = []
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            ffmpeg_bin, "-f", "decklink", "-list_formats", "1", "-i", device,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-        output = stderr.decode('utf-8', errors='replace')
-        
-        start_parsing = False
-        for line in output.splitlines():
-            line = line.strip()
-            if "Error opening" in line or "Unsupported" in line:
-                continue
-            if "format_code" in line and "description" in line:
-                start_parsing = True
-                continue
-            if start_parsing:
-                line_clean = re.sub(r'^\[[^\]]+\]\s*', '', line).strip()
-                if not line_clean:
-                    continue
-                parts = line_clean.split(None, 1)
-                if len(parts) == 2:
-                    code, desc = parts
-                    if re.match(r'^[a-zA-Z0-9]{3,6}$', code) and code != "format":
-                        formats.append({"code": code, "description": desc.strip()})
-    except Exception as e:
-        logger.warning(f"Error listing decklink formats: {e}")
-    
+async def get_decklink_formats(device: str, direction: str = "input"):
+    ffmpeg_bin = get_effective_ffmpeg_path(require_feature="decklink")
+    in_cmd = [ffmpeg_bin, "-f", "decklink", "-list_formats", "1", "-i", device]
+    out_cmd = [ffmpeg_bin, "-f", "lavfi", "-t", "1", "-i", "nullsrc", "-f", "decklink", "-list_formats", "1", device]
+    probe_order = (out_cmd, in_cmd) if str(direction or "").strip().lower() == "output" else (in_cmd, out_cmd)
+
+    formats: List[Dict[str, str]] = []
+    for cmd in probe_order:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+            output = stderr.decode('utf-8', errors='replace') + "\n" + stdout.decode('utf-8', errors='replace')
+            formats = _parse_decklink_formats_output(output)
+            if formats:
+                break
+        except Exception as e:
+            logger.warning(f"Error listing decklink formats: {e}")
+
     return formats
 
 

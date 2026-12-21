@@ -148,5 +148,114 @@ class TestDecklinkEndpoints(unittest.TestCase):
         self.assertFalse(d_card1_ch3["is_inactive"])
         self.assertTrue(d_card2_ch3["is_inactive"])
 
+    def test_get_effective_ffmpeg_path_filters_software_type_and_feature(self):
+        import tempfile
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+        import database.db as db_module
+        from database.models import Base, SoftwareBuild
+        from main import get_effective_ffmpeg_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctl_bin = os.path.join(tmp, "decklink-ctl")
+            pw_bin = os.path.join(tmp, "pipewire")
+            ff_plain = os.path.join(tmp, "ffmpeg_plain")
+            ff_dl = os.path.join(tmp, "ffmpeg_dl")
+            for p in (ctl_bin, pw_bin, ff_plain, ff_dl):
+                with open(p, "w") as fh:
+                    fh.write("#!/bin/sh\n")
+                os.chmod(p, 0o755)
+
+            engine = create_engine(
+                "sqlite:///:memory:",
+                connect_args={"check_same_thread": False},
+                poolclass=StaticPool,
+            )
+            Base.metadata.create_all(engine)
+            Session = sessionmaker(bind=engine)
+            with Session() as db:
+                db.add_all([
+                    SoftwareBuild(id=2, name="Helper", software_type="decklink_tools", version_tag="1.0", is_default=True, status="ready", binary_path=ctl_bin),
+                    SoftwareBuild(id=4, name="PipeWire", software_type="pipewire", version_tag="1.0", is_default=True, status="ready", binary_path=pw_bin),
+                    SoftwareBuild(id=6, name="FFmpeg Plain", software_type="ffmpeg", version_tag="n7.1.3", is_default=True, status="ready", binary_path=ff_plain, build_options={}),
+                    SoftwareBuild(id=9, name="FFmpeg DeckLink", software_type="ffmpeg", version_tag="n7.1.3", is_default=False, status="ready", binary_path=ff_dl, build_options={"decklink": True}),
+                ])
+                db.commit()
+
+            with patch.object(db_module, "SessionLocal", Session):
+                self.assertEqual(get_effective_ffmpeg_path(), ff_plain)
+                self.assertEqual(get_effective_ffmpeg_path(require_feature="decklink"), ff_dl)
+            engine.dispose()
+
+    @patch("asyncio.create_subprocess_exec")
+    def test_get_decklink_devices_mini_monitor_playback_only_and_ctl_fallback(self, mock_exec):
+        empty_proc = AsyncMock()
+        empty_proc.communicate.return_value = (b"", b"")
+        sinks_proc = AsyncMock()
+        sinks_proc.communicate.return_value = (
+            b"Auto-detected sinks for decklink:\n  66:00000000:00420400 [DeckLink Mini Monitor] (none)\n",
+            b"",
+        )
+        # 1: -sources empty, 2: fallback -i dummy empty, 3: -sinks Mini Monitor
+        mock_exec.side_effect = [empty_proc, empty_proc, sinks_proc]
+
+        dl_mini = [
+            {
+                "index": 0,
+                "display_name": "DeckLink Mini Monitor",
+                "model_name": "DeckLink Mini Monitor",
+                "persistent_id": 0,
+                "topological_id": 4326400,
+                "sub_device_index": 0,
+                "num_sub_devices": 1,
+                "duplex_mode": "simplex",
+                "supports_capture": False,
+                "supports_playback": True,
+                "video_input_connections": 0,
+                "video_output_connections": 3,
+            }
+        ]
+        with patch("main.decklink_manager.get_devices", AsyncMock(return_value=dl_mini)):
+            res = self.client.get("/decklink/devices")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["inputs"], [])
+        self.assertEqual(body["outputs"], ["DeckLink Mini Monitor"])
+        self.assertFalse(body["device_details"]["DeckLink Mini Monitor"]["supports_capture"])
+        self.assertTrue(body["device_details"]["DeckLink Mini Monitor"]["supports_playback"])
+
+        # Fallback when FFmpeg returns zero entries for both directions
+        mock_exec.side_effect = [empty_proc, empty_proc, empty_proc, empty_proc]
+        with patch("main.decklink_manager.get_devices", AsyncMock(return_value=dl_mini)):
+            res_fb = self.client.get("/decklink/devices")
+        self.assertEqual(res_fb.status_code, 200)
+        fb_body = res_fb.json()
+        self.assertEqual(fb_body["inputs"], [])
+        self.assertEqual(fb_body["outputs"], ["DeckLink Mini Monitor"])
+
+    @patch("asyncio.create_subprocess_exec")
+    def test_get_decklink_formats_output_direction_uses_nullsrc_probe(self, mock_exec):
+        mock_proc = AsyncMock()
+        mock_proc.communicate.return_value = (
+            b"",
+            b"[decklink @ 0x55] format_code   description\n"
+            b"[decklink @ 0x55] Hi50          1080i50\n"
+            b"[decklink @ 0x55] hp50          1080p50\n",
+        )
+        mock_exec.return_value = mock_proc
+
+        res = self.client.get("/decklink/formats?device=DeckLink%20Mini%20Monitor&direction=output")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual([f["code"] for f in data], ["Hi50", "hp50"])
+
+        called_args = mock_exec.call_args[0]
+        self.assertIn("-f", called_args)
+        self.assertIn("lavfi", called_args)
+        self.assertIn("nullsrc", called_args)
+        self.assertEqual(called_args[-1], "DeckLink Mini Monitor")
+
+
 if __name__ == "__main__":
     unittest.main()
