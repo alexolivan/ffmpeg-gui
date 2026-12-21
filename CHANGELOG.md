@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.6] - 2026-12-21
+
+### Fixed
+- **Timeout-Bounded Storage Probes & Circuit Breaker (`backend/core/storage_probe.py`)**: Added a centralized per-path storage probe with configurable timeout (`1.5s–2.0s`), at most one daemon worker thread per hung path, short warm cache, and automatic recovery once a mount responds again. Prevents offline or `hard` NFS/NAS mounts from stalling the asyncio event loop, CloudHub tunnel, scheduler, or thread pools.
+- **Event Loop & Startup Isolation (`backend/main.py`, `backend/core/ha_parity.py`, `backend/api/media_routes.py`, `backend/core/media_manager.py`, `backend/core/task_manager.py`, `backend/core/lcd/manager.py`)**: Migrated telemetry storage polling to concurrent `probe_storage_async`, started `CloudTunnelClient` before backgrounding startup media folder provisioning, skipped `os.path.realpath` when a path circuit is open in `detect_mount_fs_type`, returned clean `storage_unresponsive` warnings / HTTP `503` on hung media storage operations, and routed `get_disk_stats`, `get_storages`, `list_media_storages`, cleanup quota checks, and LCD storage alerts through `probe_storage_sync`.
+
 ## [3.5.5] - 2026-12-18
 
 ### Fixed

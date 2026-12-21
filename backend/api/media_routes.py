@@ -84,11 +84,10 @@ def _get_media_storage_or_404(db: Session, storage_id: int) -> Storage:
 
 def _disk_stats_safe(path: str) -> Dict[str, Any]:
     try:
-        usage = shutil.disk_usage(os.path.realpath(path))
-        pct = round((usage.used / usage.total) * 100, 2) if usage.total > 0 else 0.0
-        return {"total": usage.total, "used": usage.used, "free": usage.free, "percent": pct}
-    except Exception:
-        return {"total": 0, "used": 0, "free": 0, "percent": 0.0}
+        from core.storage_probe import probe_storage_sync
+    except ImportError:
+        from backend.core.storage_probe import probe_storage_sync
+    return probe_storage_sync(path, timeout=2.0, ensure_dir=False).to_disk_stats()
 
 
 @router.get("/storages")
@@ -97,7 +96,10 @@ def list_media_storages(request: Request, db: Session = Depends(get_db)):
     storages = db.query(Storage).filter(Storage.type == "media").order_by(Storage.id.asc()).all()
     results: List[Dict[str, Any]] = []
     for st in storages:
-        ensure_storage_system_folders(db, st)
+        try:
+            ensure_storage_system_folders(db, st)
+        except OSError:
+            pass
         folders = db.query(MediaFolder).filter(MediaFolder.storage_id == st.id).all()
         readable_folder_ids = [f.id for f in folders if can_folder_action(ctx, f, "read")]
         asset_count = 0

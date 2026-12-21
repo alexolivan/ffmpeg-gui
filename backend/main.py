@@ -2916,13 +2916,16 @@ def get_auth_status(request: Request, db: Session = Depends(get_db)):
     settings = db.query(SystemSettings).first()
 
     # Dynamic storage & logging health check for pre-login alert
+    from core.storage_probe import probe_storage_sync
+
     storage_warnings = []
     if os.environ.get("LOGGING_FALLBACK_ACTIVE") == "true":
         target = os.environ.get("LOGGING_TARGET_FILE", "/var/log/ffmpeg-gui/ffmpeg-gui.log")
         is_rec = False
         try:
             tdir = os.path.dirname(target)
-            if os.path.exists(tdir) and os.access(tdir, os.W_OK):
+            tdir_probe = probe_storage_sync(tdir, timeout=1.5, ensure_dir=False)
+            if tdir_probe.exists and tdir_probe.is_writable:
                 is_rec = True
         except Exception:
             pass
@@ -2934,13 +2937,18 @@ def get_auth_status(request: Request, db: Session = Depends(get_db)):
         })
     try:
         for s in db.query(Storage).all():
-            if not os.path.exists(s.path):
-                try:
-                    os.makedirs(s.path, exist_ok=True)
-                except Exception:
-                    pass
-            if os.path.exists(s.path):
-                if not os.access(s.path, os.W_OK):
+            probe = probe_storage_sync(s.path, timeout=1.5, ensure_dir=True)
+            if probe.timed_out:
+                storage_warnings.append({
+                    "type": "storage_unresponsive",
+                    "storage_id": s.id,
+                    "storage_name": s.name,
+                    "path": s.path,
+                    "recovered": False,
+                    "message": f"Storage '{s.name}' ({s.path}) is unresponsive (mount timed out)."
+                })
+            elif probe.exists:
+                if not probe.is_writable:
                     storage_warnings.append({
                         "type": "storage_permission",
                         "storage_id": s.id,
@@ -4801,58 +4809,55 @@ async def telemetry_broadcast_loop():
                     } for t in upcoming_tasks
                 ]
 
-                # Query all configured storages
-                storages = db.query(Storage).all()
-                for s in storages:
-                    is_writable = False
-                    write_error = None
-                    try:
-                        if not os.path.exists(s.path):
-                            try:
-                                os.makedirs(s.path, exist_ok=True)
-                            except Exception:
-                                pass
-                        usage = shutil.disk_usage(s.path)
-                        total = usage.total
-                        used = usage.used
-                        free = usage.free
-                        percent = round((used / total) * 100, 2) if total > 0 else 0.0
-                        if os.path.exists(s.path):
-                            is_writable = os.access(s.path, os.W_OK)
-                            if not is_writable:
-                                write_error = "Permission denied"
-                        else:
-                            write_error = "Path does not exist"
-                    except (FileNotFoundError, PermissionError, OSError) as s_err:
-                        total = 0
-                        used = 0
-                        free = 0
-                        percent = 0.0
-                        is_writable = False
-                        write_error = str(s_err)
-                    
-                    if percent > 90.0:
-                        if s.id not in alerted_storages:
-                            alerted_storages.add(s.id)
-                            notify_storage_alert(storage_id=s.id, storage_name=s.name, storage_path=s.path, percent=percent)
-                    else:
-                        alerted_storages.discard(s.id)
-
-                    storages_data.append({
-                        "id": s.id,
-                        "name": s.name,
-                        "type": s.type,
-                        "path": s.path,
-                        "is_default": s.is_default,
-                        "total_gb": round(total / (1024 ** 3), 2),
-                        "used_gb": round(used / (1024 ** 3), 2),
-                        "free_gb": round(free / (1024 ** 3), 2),
-                        "percent": percent,
-                        "is_writable": is_writable,
-                        "write_error": write_error
-                    })
+                # Query all configured storages (filesystem probing runs off the event loop below)
+                storage_rows = [
+                    (s.id, s.name, s.type, s.path, s.is_default)
+                    for s in db.query(Storage).all()
+                ]
 
                 ha_triggers_data = ha_manager.get_all_trigger_statuses(db)
+
+            from core.storage_probe import probe_storage_async
+
+            if storage_rows:
+                storage_probes = await asyncio.gather(
+                    *(
+                        probe_storage_async(s_path, timeout=2.0, ensure_dir=True)
+                        for _, _, _, s_path, _ in storage_rows
+                    )
+                )
+            else:
+                storage_probes = []
+
+            for (s_id, s_name, s_type, s_path, s_default), probe in zip(storage_rows, storage_probes):
+                total = probe.total
+                used = probe.used
+                free = probe.free
+                percent = probe.percent
+                is_writable = probe.is_writable
+                write_error = probe.write_error
+
+                if percent > 90.0:
+                    if s_id not in alerted_storages:
+                        alerted_storages.add(s_id)
+                        notify_storage_alert(storage_id=s_id, storage_name=s_name, storage_path=s_path, percent=percent)
+                else:
+                    alerted_storages.discard(s_id)
+
+                storages_data.append({
+                    "id": s_id,
+                    "name": s_name,
+                    "type": s_type,
+                    "path": s_path,
+                    "is_default": s_default,
+                    "total_gb": round(total / (1024 ** 3), 2),
+                    "used_gb": round(used / (1024 ** 3), 2),
+                    "free_gb": round(free / (1024 ** 3), 2),
+                    "percent": percent,
+                    "is_writable": is_writable,
+                    "write_error": write_error,
+                    "timed_out": probe.timed_out,
+                })
             
             # Gather global host system metrics (outside database session block)
             sys_cpu = psutil.cpu_percent(interval=None)
@@ -4869,7 +4874,8 @@ async def telemetry_broadcast_loop():
             if logging_fallback_active and logging_target_file:
                 try:
                     tdir = os.path.dirname(logging_target_file)
-                    if os.path.exists(tdir) and os.access(tdir, os.W_OK):
+                    tdir_probe = await probe_storage_async(tdir, timeout=1.5, ensure_dir=False)
+                    if tdir_probe.exists and tdir_probe.is_writable:
                         logging_recovered = True
                 except Exception:
                     logging_recovered = False
@@ -5849,16 +5855,6 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start discovery beacon on startup: {e}")
 
-    try:
-        from core.media_manager import ensure_all_media_storage_folders, cleanup_stale_uploads
-        with SessionLocal() as db_media:
-            ensure_all_media_storage_folders(db_media)
-            removed_parts = cleanup_stale_uploads(db_media)
-            if removed_parts:
-                logger.info(f"Startup: Cleaned {removed_parts} stale chunked upload file(s).")
-    except Exception as e:
-        logger.warning(f"Failed initializing Media Manager storage folders on startup: {e}")
-
     global cloud_tunnel_client, _main_event_loop
     try:
         _main_event_loop = asyncio.get_running_loop()
@@ -5871,6 +5867,20 @@ async def startup_event():
                 await cloud_tunnel_client.start()
     except Exception as e:
         logger.warning(f"Failed to initialize cloud tunnel client on startup: {e}")
+
+    def _init_media_storages_bg():
+        try:
+            from core.media_manager import ensure_all_media_storage_folders, cleanup_stale_uploads
+            with SessionLocal() as db_media:
+                ensure_all_media_storage_folders(db_media)
+                removed_parts = cleanup_stale_uploads(db_media)
+                if removed_parts:
+                    logger.info(f"Startup: Cleaned {removed_parts} stale chunked upload file(s).")
+        except Exception as e:
+            logger.warning(f"Failed initializing Media Manager storage folders on startup: {e}")
+
+    # Run media storage initialization off the startup critical path so offline NFS mounts cannot stall boot or CloudHub
+    asyncio.create_task(asyncio.to_thread(_init_media_storages_bg))
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -11151,26 +11161,8 @@ def get_execution_logs(execution_id: int, db: Session = Depends(get_db)):
 # ── Storage Settings API ──────────────────────────────────────────
 
 def get_disk_stats(path: str) -> dict:
-    try:
-        abs_path = os.path.abspath(path)
-        usage = shutil.disk_usage(abs_path)
-        total = usage.total
-        used = usage.used
-        free = usage.free
-        percent = round((used / total) * 100, 2) if total > 0 else 0.0
-        return {
-            "total": total,
-            "used": used,
-            "free": free,
-            "percent": percent
-        }
-    except (FileNotFoundError, PermissionError, OSError):
-        return {
-            "total": 0,
-            "used": 0,
-            "free": 0,
-            "percent": 0.0
-        }
+    from core.storage_probe import probe_storage_sync
+    return probe_storage_sync(path, timeout=2.0, ensure_dir=False).to_disk_stats()
 
 RESERVED_ROUTE_PREFIXES = {
     "api", "ws", "settings", "login", "builds", "processes", "tasks", 
@@ -11280,17 +11272,14 @@ def _apply_storage_ha_fields(
 @app.get("/api/settings/storages")
 def get_storages(db: Session = Depends(get_db)):
     from core.ha_parity import detect_mount_fs_type
+    from core.storage_probe import probe_storage_sync
 
     storages = db.query(Storage).all()
     results = []
     for s in storages:
-        if not os.path.exists(s.path):
-            try:
-                os.makedirs(s.path, exist_ok=True)
-            except Exception:
-                pass
-        stats = get_disk_stats(s.path)
-        is_writable = os.path.exists(s.path) and os.access(s.path, os.W_OK)
+        probe = probe_storage_sync(s.path, timeout=2.0, ensure_dir=True)
+        stats = probe.to_disk_stats()
+        is_writable = probe.is_writable
         fs_type, is_shared_fs = detect_mount_fs_type(s.path)
         eff_fs_type = fs_type or getattr(s, "ha_storage_fs_type", None)
         verify_detail = None
