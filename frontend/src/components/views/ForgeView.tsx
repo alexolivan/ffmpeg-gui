@@ -26,6 +26,7 @@ import {
   resolveHostGpuFlags,
   buildSuggestedInstallPlan,
 } from '../../utils/forgeDepsHelpers';
+import type { ImportRecipeContext } from '../../hooks/useBuilds';
 
 interface ForgeViewProps {
   builds: BuildProfile[];
@@ -70,7 +71,7 @@ interface ForgeViewProps {
   handleDeleteBuild: (id: number) => Promise<void>;
   handleToggleBuildHa?: (id: number, enabled: boolean) => Promise<void>;
   handleSyncHaBuilds?: () => Promise<{ ok: boolean; data: any }>;
-  handleImportRecipeChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  handleImportRecipeChange: (e: React.ChangeEvent<HTMLInputElement>, context?: ImportRecipeContext) => void;
   handleExportRecipe: (id: number) => void;
   importRecipeRef: React.RefObject<HTMLInputElement | null>;
   refreshBuilds: () => Promise<void>;
@@ -352,7 +353,23 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
               ref={importRecipeRef} 
               className="hidden" 
               accept=".json" 
-              onChange={handleImportRecipeChange} 
+              onChange={(e) =>
+                handleImportRecipeChange(e, {
+                  activeEngineTab,
+                  onImportedEngine: (engine) => {
+                    if (
+                      engine === 'ffmpeg' ||
+                      engine === 'decklink_tools' ||
+                      engine === 'pipewire' ||
+                      engine === 'icecast2'
+                    ) {
+                      setActiveEngineTab(engine);
+                    }
+                  },
+                  translate: (key, defaultValue, opts) =>
+                    String(t(key, { defaultValue, ...(opts || {}) })),
+                })
+              }
               />
             <button onClick={() => { setEditingBuild(null); setCloningBuild(null); setShowBuildForm(true) }}
               className="pill-button bg-brand-orange text-black font-black hover:scale-105 transition-transform flex items-center gap-1.5 text-xs">

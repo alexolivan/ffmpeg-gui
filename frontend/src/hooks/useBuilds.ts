@@ -4,6 +4,13 @@ import type { BuildFormData } from '../components/BuildFormModal';
 import { datetimeLocalToDailyCron } from '../utils/forgeBuildHelpers';
 import { localDatetimeInputToUtcIso } from '../utils/dateTimeFormat';
 import { formatApiErrorDetail } from '../utils/haHelpers';
+import { getForgeEngineLabel, inspectRecipeImport } from '../utils/forgeImportHelpers';
+
+export interface ImportRecipeContext {
+  activeEngineTab?: string;
+  onImportedEngine?: (engine: string) => void;
+  translate?: (key: string, defaultValue: string, opts?: Record<string, any>) => string;
+}
 
 const API = '';
 
@@ -287,32 +294,114 @@ export function useBuilds(activeView: string) {
     }
   };
 
-  const handleImportRecipeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportRecipeChange = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    context?: ImportRecipeContext
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const inputEl = e.target;
+    const fmt = (key: string, defaultValue: string, opts?: Record<string, any>) => {
+      if (context?.translate) {
+        return context.translate(key, defaultValue, opts);
+      }
+      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, name) => String(opts?.[name] ?? ''));
+    };
+
     const reader = new FileReader();
+    reader.onerror = () => {
+      inputEl.value = '';
+      alert(fmt('forge.importError', 'Recipe Import Error: {{error}}', { error: 'Failed to read file' }));
+    };
     reader.onload = async (evt) => {
       try {
         const json = JSON.parse(evt.target?.result as string);
+        const inspection = inspectRecipeImport(json, context?.activeEngineTab, builds);
+        if (!inspection.valid) {
+          alert(
+            fmt(
+              'forge.importInvalidFormat',
+              'Invalid file format. Not a valid compilation recipe JSON.'
+            )
+          );
+          return;
+        }
+
+        if (inspection.engineMismatch && inspection.duplicateNameExists) {
+          const ok = window.confirm(
+            fmt(
+              'forge.importEngineMismatchAndDuplicateConfirm',
+              'This recipe belongs to {{targetEngine}}, not {{activeEngine}}, and a profile named "{{name}}" already exists there. Import it anyway as "{{predictedName}}" and switch to the {{targetEngine}} tab?',
+              {
+                targetEngine: inspection.targetEngineLabel,
+                activeEngine: inspection.activeEngineLabel,
+                name: inspection.recipeName,
+                predictedName: inspection.predictedImportedName,
+              }
+            )
+          );
+          if (!ok) return;
+        } else if (inspection.engineMismatch) {
+          const ok = window.confirm(
+            fmt(
+              'forge.importEngineMismatchConfirm',
+              'This recipe belongs to {{targetEngine}}, not {{activeEngine}}. Import it into {{targetEngine}} and switch to that tab?',
+              {
+                targetEngine: inspection.targetEngineLabel,
+                activeEngine: inspection.activeEngineLabel,
+              }
+            )
+          );
+          if (!ok) return;
+        } else if (inspection.duplicateNameExists) {
+          const ok = window.confirm(
+            fmt(
+              'forge.importDuplicateConfirm',
+              'A {{targetEngine}} profile named "{{name}}" already exists. Import a copy as "{{predictedName}}"?',
+              {
+                targetEngine: inspection.targetEngineLabel,
+                name: inspection.recipeName,
+                predictedName: inspection.predictedImportedName,
+              }
+            )
+          );
+          if (!ok) return;
+        }
+
         const response = await fetch(`${API}/builds/import`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(json)
+          body: JSON.stringify(json),
         });
-        
+
         if (!response.ok) {
           const errData = await response.json().catch(() => ({}));
           throw new Error(formatApiErrorDetail(errData.detail, 'Recipe import failed'));
         }
-        
+
         const newBuild = await response.json();
-        const engineLabel = newBuild.software_type ? `[${newBuild.software_type}] ` : '';
-        alert(`Successfully imported build recipe: ${engineLabel}${newBuild.name}`);
-        e.target.value = '';
+        const targetEngine = newBuild.software_type || inspection.targetEngine;
+        context?.onImportedEngine?.(targetEngine);
+        alert(
+          fmt(
+            'forge.importSuccess',
+            'Successfully imported build recipe: [{{engine}}] {{name}}',
+            {
+              engine: getForgeEngineLabel(targetEngine),
+              name: newBuild.name,
+            }
+          )
+        );
         refreshBuilds();
       } catch (err: any) {
-        alert(`Recipe Import Error: ${err.message || err}`);
+        alert(
+          fmt('forge.importError', 'Recipe Import Error: {{error}}', {
+            error: err?.message || String(err),
+          })
+        );
+      } finally {
+        inputEl.value = '';
       }
     };
     reader.readAsText(file);
