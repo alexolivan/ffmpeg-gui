@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.12] - 2026-12-22
+
+### Fixed
+- **Forge Recipe Import Cross-Engine & Duplicate-Name Guard (`forgeImportHelpers.ts`, `useBuilds.ts`, `ForgeView.tsx`, `en`/`es`/`ca` locales)**: Inspected imported recipe JSON before calling `POST /builds/import` to warn and ask confirmation when the recipe belongs to a different engine than the active tab or collides with an existing profile name (showing the predicted `-Imported-N` copy name), automatically switched to the imported recipe's engine tab on success, and reset the hidden file input inside `finally`/`onerror` so failed imports can be retried cleanly.
+
 ## [3.5.11] - 2026-12-22
 
 ### Added
