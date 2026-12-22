@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.11] - 2026-12-22
+
+### Added
+- **GPU-Aware Forge Dependency Checks & 3-Distro Package Mapping (`backend/core/build_manager.py`, `frontend/src/utils/forgeDepsHelpers.ts`, `ForgeView.tsx`)**: Added `libva` (with header fallbacks for `libva`/`libdrm`), `libcuda1`, and `libnvidia-encode1` to Forge FFmpeg dependency checks alongside `host_gpu` (`nvidia`/`vaapi`) flags, extracted symmetric `debian`/`fedora`/`arch` package mappings with package-token deduplication (including `libva-utils`, `xorg-x11-drv-nvidia-cuda-libs`, and `nvidia-utils`), and automatically excluded irrelevant GPU deps with translated exclusion notes on single-GPU or CPU-only hosts.
+- **Explicit NVIDIA Hardware vs Runtime Library Capability Flags (`backend/main.py`, `BuildFormModal.tsx`, `en`/`es`/`ca` locales)**: Exposed `nvenc.hardware_detected`, `libcuda_available`, and `libnvenc_available` from `/system/capabilities` and added `forge.hostNvencRuntimeMissing` so `BuildFormModal` clearly distinguishes between a missing GPU and a detected NVIDIA GPU lacking `libcuda1`/`libnvidia-encode1`.
+
 ## [3.5.10] - 2026-12-22
 
 ### Fixed

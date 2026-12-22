@@ -3776,6 +3776,9 @@ def get_system_capabilities():
         },
         "nvenc": {
             "available": nvenc_available,
+            "hardware_detected": has_nvidia_hardware,
+            "libcuda_available": libcuda_loadable,
+            "libnvenc_available": libnvenc_loadable,
             "details": nvenc_details,
             "gpu_name": nvenc_caps["gpu_name"],
             "gpu_arch": nvenc_caps["gpu_arch"],

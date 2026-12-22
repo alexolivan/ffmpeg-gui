@@ -21,144 +21,11 @@ import { RollbackConfirmModal } from '../modals/RollbackConfirmModal';
 import { copyToClipboard } from '../../utils/clipboard';
 import { PermissionLevelBadge } from '../common/PermissionLevelBadge';
 import { canAccessDomain, getDomainLevel, hasMinLevel, type EdgePermissionsSummary } from '../../utils/permissions';
-
-const packageMapping: Record<'debian' | 'fedora' | 'arch', Record<string, string>> = {
-  debian: {
-    "cmake": "cmake",
-    "git": "git",
-    "make": "make",
-    "gcc": "gcc build-essential",
-    "pkg-config": "pkg-config",
-    "yasm/nasm": "yasm nasm",
-    "libx264": "libx264-dev",
-    "libx265": "libx265-dev",
-    "libssl": "libssl-dev",
-    "libxml-2.0": "libxml2-dev",
-    "libxml2": "libxml2-dev",
-    "libxslt": "libxslt1-dev",
-    "libogg": "libogg-dev",
-    "libcurl": "libcurl4-openssl-dev",
-    "librhash": "librhash-dev",
-    "libigloo": "libigloo-dev",
-    "curl": "curl",
-    "libva": "libva-dev",
-    "libdrm": "libdrm-dev",
-    "libmp3lame": "libmp3lame-dev",
-    "libvorbis": "libvorbis-dev",
-    "avahi-daemon": "avahi-daemon avahi-utils",
-    "libopus": "libopus-dev",
-    "libvpx": "libvpx-dev",
-    "libfreetype": "libfreetype-dev",
-    "libharfbuzz": "libharfbuzz-dev",
-    "libfontconfig": "libfontconfig1-dev",
-    "libfribidi": "libfribidi-dev",
-    "vainfo": "vainfo",
-    "nvidia-cuda-dev": "nvidia-cuda-dev",
-    "clang": "clang",
-    "libfdk_aac": "libfdk-aac-dev",
-    "meson": "meson",
-    "ninja": "ninja-build",
-    "libasound2": "libasound2-dev",
-    "libpulse": "libpulse-dev",
-    "libdbus-1": "libdbus-1-dev",
-    "libudev": "libudev-dev",
-    "libzmq": "libzmq3-dev"
-  },
-  fedora: {
-    "cmake": "cmake",
-    "git": "git",
-    "make": "make",
-    "gcc": "gcc gcc-c++",
-    "pkg-config": "pkgconfig",
-    "yasm/nasm": "yasm nasm",
-    "libx264": "x264-devel",
-    "libx265": "x265-devel",
-    "libssl": "openssl-devel",
-    "libxml-2.0": "libxml2-devel",
-    "libxml2": "libxml2-devel",
-    "libxslt": "libxslt-devel",
-    "libogg": "libogg-devel",
-    "libcurl": "libcurl-devel",
-    "librhash": "rhash-devel",
-    "libigloo": "libigloo-devel",
-    "curl": "curl",
-    "libva": "libva-devel",
-    "libdrm": "libdrm-devel",
-    "libmp3lame": "lame-devel",
-    "libvorbis": "libvorbis-devel",
-    "avahi-daemon": "avahi",
-    "libopus": "opus-devel",
-    "libvpx": "libvpx-devel",
-    "libfreetype": "freetype-devel",
-    "libharfbuzz": "harfbuzz-devel",
-    "libfontconfig": "fontconfig-devel",
-    "libfribidi": "fribidi-devel",
-    "vainfo": "vainfo",
-    "nvidia-cuda-dev": "cuda-toolkit",
-    "clang": "clang",
-    "libfdk_aac": "fdk-aac-free-devel",
-    "meson": "meson",
-    "ninja": "ninja-build",
-    "libasound2": "alsa-lib-devel",
-    "libpulse": "pulseaudio-libs-devel",
-    "libdbus-1": "dbus-devel",
-    "libudev": "systemd-devel",
-    "libzmq": "zeromq-devel"
-  },
-  arch: {
-    "cmake": "cmake",
-    "git": "git",
-    "make": "make",
-    "gcc": "gcc",
-    "pkg-config": "pkgconf",
-    "yasm/nasm": "yasm nasm",
-    "libx264": "x264",
-    "libx265": "x265",
-    "libssl": "openssl",
-    "libxml-2.0": "libxml2",
-    "libxml2": "libxml2",
-    "libxslt": "libxslt",
-    "libogg": "libogg",
-    "libcurl": "curl",
-    "librhash": "rhash",
-    "libigloo": "libigloo",
-    "curl": "curl",
-    "libva": "libva",
-    "libdrm": "libdrm",
-    "libmp3lame": "lame",
-    "libvorbis": "libvorbis",
-    "avahi-daemon": "avahi",
-    "libopus": "opus",
-    "libvpx": "libvpx",
-    "libfreetype": "freetype2",
-    "libharfbuzz": "harfbuzz",
-    "libfontconfig": "fontconfig",
-    "libfribidi": "fribidi",
-    "vainfo": "vainfo",
-    "nvidia-cuda-dev": "cuda",
-    "clang": "clang",
-    "libfdk_aac": "libfdk-aac",
-    "meson": "meson",
-    "ninja": "ninja",
-    "libasound2": "alsa-lib",
-    "libpulse": "libpulse",
-    "libdbus-1": "dbus",
-    "libudev": "systemd-libs",
-    "libzmq": "zeromq"
-  }
-};
-
-const getSingleInstallCommand = (depName: string, distro: 'debian' | 'fedora' | 'arch') => {
-  const pkgName = packageMapping[distro]?.[depName] || depName;
-  if (distro === 'debian') {
-    return `sudo apt install -y ${pkgName}`;
-  } else if (distro === 'fedora') {
-    return `sudo dnf install -y ${pkgName}`;
-  } else if (distro === 'arch') {
-    return `sudo pacman -S --needed --noconfirm ${pkgName}`;
-  }
-  return '';
-};
+import {
+  getSingleInstallCommand,
+  resolveHostGpuFlags,
+  buildSuggestedInstallPlan,
+} from '../../utils/forgeDepsHelpers';
 
 interface ForgeViewProps {
   builds: BuildProfile[];
@@ -883,40 +750,34 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
 
               {/* Command Generator */}
               {(() => {
-                const hasNvidia = !!(systemTelemetry?.capabilities?.nvenc?.available || (systemTelemetry?.gpu?.vendor && systemTelemetry.gpu.vendor.toLowerCase().includes('nvidia')));
+                const { hasNvidia, hasVaapi } = resolveHostGpuFlags(buildDeps, systemTelemetry);
+                const plan = buildSuggestedInstallPlan({
+                  dependencies: buildDeps?.dependencies,
+                  activeEngineTab,
+                  distro: selectedLinuxDistro,
+                  hasNvidia,
+                  hasVaapi,
+                });
 
-                let missingRequired = Object.entries(buildDeps?.dependencies || {})
-                  .filter(([, info]: any) => info.type === 'required' && !info.installed)
-                  .map(([name]) => name);
+                const hasExcludedNvidia = plan.excludedNvidiaDeps.length > 0;
+                const hasExcludedVaapi = plan.excludedVaapiDeps.length > 0;
 
-                let missingOptional = Object.entries(buildDeps?.dependencies || {})
-                  .filter(([, info]: any) => info.type === 'optional' && !info.installed)
-                  .map(([name]) => name);
-
-                let allMissing = [...missingRequired, ...missingOptional];
-
-                if (!hasNvidia && activeEngineTab === 'ffmpeg') {
-                  allMissing = allMissing.filter(dep => dep !== 'clang' && dep !== 'nvidia-cuda-dev');
-                }
-
-                if (allMissing.length === 0) {
+                if (plan.missingDeps.length === 0) {
                   return (
-                    <div className="bg-brand-lime/5 border border-brand-lime/20 p-4 rounded-2xl text-center">
+                    <div className="bg-brand-lime/5 border border-brand-lime/20 p-4 rounded-2xl text-center space-y-1.5">
                       <span className="text-brand-lime font-bold text-xs">{t('forge.allSet')}</span>
+                      {hasExcludedNvidia && (
+                        <p className="text-[9px] text-text-secondary">
+                          {t('forge.nvidiaExcludedNote')}
+                        </p>
+                      )}
+                      {hasExcludedVaapi && (
+                        <p className="text-[9px] text-text-secondary">
+                          {t('forge.vaapiExcludedNote')}
+                        </p>
+                      )}
                     </div>
                   );
-                }
-
-                const distroPkgs = packageMapping[selectedLinuxDistro] || {};
-                const targetPkgs = allMissing.map(dep => distroPkgs[dep] || dep).join(' ');
-
-                let cmdStr = '';
-                if (selectedLinuxDistro === 'debian') {
-                  cmdStr = `sudo apt-get update && sudo apt-get install -y ${targetPkgs}`;
-                } else if (selectedLinuxDistro === 'fedora') {
-                  cmdStr = `sudo dnf install -y ${targetPkgs}`;
-                } else if (selectedLinuxDistro === 'arch') {
-                  cmdStr = `sudo pacman -S --needed --noconfirm ${targetPkgs}`;
                 }
 
                 return (
@@ -929,14 +790,14 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
                     
                     <div className="relative bg-black/60 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-3">
                       <code className="font-mono text-[10px] text-white/95 break-all select-all pr-8">
-                        {cmdStr}
+                        {plan.command}
                       </code>
                       <button
                         onClick={() => {
                           if (navigator.clipboard && navigator.clipboard.writeText) {
-                            navigator.clipboard.writeText(cmdStr).catch(() => fallbackCopy(cmdStr));
+                            navigator.clipboard.writeText(plan.command).catch(() => fallbackCopy(plan.command));
                           } else {
-                            fallbackCopy(cmdStr);
+                            fallbackCopy(plan.command);
                           }
                         }}
                         className="shrink-0 p-2 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-xs hover:scale-105 transition-all active:scale-95 flex items-center justify-center text-text-secondary hover:text-white"
@@ -945,13 +806,18 @@ export const ForgeView: React.FC<ForgeViewProps> = ({
                         <ClipboardIcon size={14} />
                       </button>
                     </div>
-                    {!hasNvidia && activeEngineTab === 'ffmpeg' && (
+                    {hasExcludedNvidia && (
                       <p className="text-[9px] text-brand-orange mt-2">
                         {t('forge.nvidiaExcludedNote')}
                       </p>
                     )}
+                    {hasExcludedVaapi && (
+                      <p className="text-[9px] text-brand-orange mt-1">
+                        {t('forge.vaapiExcludedNote')}
+                      </p>
+                    )}
                     <p className="text-[9px] text-text-secondary leading-tight">
-                      {t('forge.commandWillInstall')} ({allMissing.join(', ')}).
+                      {t('forge.commandWillInstall')} ({plan.missingDeps.join(', ')}).
                     </p>
                   </div>
                 );

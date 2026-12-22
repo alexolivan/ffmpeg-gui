@@ -162,5 +162,32 @@ vainfo: Supported profile and entrypoints
         self.assertIn("alsa", caps)
         self.assertEqual(caps["alsa"]["cards"], ["Intel", "NVidia"])
 
+    def test_get_system_capabilities_nvidia_missing_libnvenc(self):
+        from main import get_system_capabilities
+
+        def fake_cdll(name):
+            if name == "libcuda.so.1":
+                return MagicMock()
+            raise OSError("libnvidia-encode.so.1: cannot open shared object file")
+
+        with patch("shutil.which", side_effect=lambda b: "/usr/bin/nvidia-smi" if b == "nvidia-smi" else None), \
+             patch("ctypes.CDLL", side_effect=fake_cdll), \
+             patch("main.parse_nvenc_capabilities", return_value={
+                 "gpu_name": "Quadro P2000",
+                 "gpu_arch": "Pascal",
+                 "driver_version": "550.163.01",
+                 "cuda_version": "12.4",
+                 "encoders": [],
+                 "decoders": [],
+             }):
+            caps = get_system_capabilities()
+
+        nvenc = caps["nvenc"]
+        self.assertFalse(nvenc["available"])
+        self.assertTrue(nvenc["hardware_detected"])
+        self.assertTrue(nvenc["libcuda_available"])
+        self.assertFalse(nvenc["libnvenc_available"])
+        self.assertIn("libnvidia-encode1", nvenc["details"])
+
 if __name__ == "__main__":
     unittest.main()
