@@ -274,6 +274,114 @@ class TestDecklinkManager(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res_card1.get("conflict"))
         self.assertIn("Tac12", res_card1["error"])
 
+    @patch("subprocess.run")
+    def test_get_firmware_status_desktopvideoupdatetool_out_of_date(self, mock_subproc):
+        def fake_which(name):
+            if name == "BlackmagicFirmwareUpdater":
+                return "/usr/bin/BlackmagicFirmwareUpdater"
+            if name == "DesktopVideoUpdateTool":
+                return "/usr/bin/DesktopVideoUpdateTool"
+            return None
+
+        def fake_run(cmd, **kwargs):
+            if "BlackmagicFirmwareUpdater" in cmd[0]:
+                return MagicMock(
+                    returncode=0,
+                    stdout="0:\t/dev/blackmagic/dv0 [Intensity Pro]\t0x25\tOK\n",
+                    stderr="",
+                )
+            return MagicMock(
+                returncode=0,
+                stdout="Available Devices:\n * DeckLink Mini Recorder (T1e0001)\n     Firmware is out of date\n",
+                stderr="",
+            )
+
+        mock_subproc.side_effect = fake_run
+        with patch("shutil.which", side_effect=fake_which), \
+             patch("os.path.exists", return_value=True):
+            status = self.mgr.get_firmware_status()
+
+        self.assertTrue(status["available"])
+        self.assertTrue(status["needs_update"])
+        self.assertIn("Intensity Pro", status["raw_output"])
+        self.assertIn("DeckLink Mini Recorder", status["raw_output"])
+        self.assertIn("Firmware is out of date", status["devices"])
+
+    @patch.object(DecklinkManager, "get_active_helper_path", return_value="/fake/decklink-ctl")
+    async def test_get_system_status_detects_unenumerated_kernel_nodes(self, mock_path):
+        intensity = [
+            {
+                "index": 0,
+                "display_name": "Intensity Pro",
+                "model_name": "Intensity Pro",
+                "persistent_id": 0,
+                "topological_id": 1971968,
+                "sub_device_index": 0,
+                "num_sub_devices": 1,
+                "duplex_mode": "half",
+                "supports_full_duplex": False,
+                "video_input_connections": 58,
+                "video_output_connections": 58,
+            }
+        ]
+        with patch.object(self.mgr, "get_devices", AsyncMock(return_value=intensity)), \
+             patch.object(self.mgr, "get_desktopvideo_version", return_value="16.0a14"), \
+             patch.object(self.mgr, "get_helper_version", return_value="v1.1.1"), \
+             patch.object(self.mgr, "get_firmware_status", return_value={"available": True, "needs_update": False}), \
+             patch.object(self.mgr, "list_kernel_device_nodes", return_value=["/dev/blackmagic/dv0", "/dev/blackmagic/io0"]):
+            status = await self.mgr.get_system_status()
+
+        self.assertEqual(status["kernel_device_nodes"], ["/dev/blackmagic/dv0", "/dev/blackmagic/io0"])
+        self.assertEqual(status["unenumerated_kernel_nodes_count"], 1)
+        self.assertEqual(status["system_status"], "WARNING")
+
+    @patch.object(DecklinkManager, "get_active_helper_path", return_value="/fake/decklink-ctl")
+    async def test_get_system_status_duo2_four_kernel_nodes_no_false_positive(self, mock_path):
+        duo2_four = [
+            {
+                "index": i,
+                "display_name": f"DeckLink Duo ({i + 1})",
+                "model_name": "DeckLink Duo 2",
+                "persistent_id": 1768673904 + i,
+                "topological_id": 0x516500 + i,
+                "device_group_id": 1768673904,
+                "sub_device_index": i,
+                "num_sub_devices": 4,
+                "duplex_mode": "half",
+                "video_input_connections": 1,
+                "video_output_connections": 1,
+            }
+            for i in range(4)
+        ]
+        nodes = [f"/dev/blackmagic/io{i}" for i in range(4)]
+        with patch.object(self.mgr, "get_devices", AsyncMock(return_value=duo2_four)), \
+             patch.object(self.mgr, "get_desktopvideo_version", return_value="16.0a14"), \
+             patch.object(self.mgr, "get_helper_version", return_value="v1.1.1"), \
+             patch.object(self.mgr, "get_firmware_status", return_value={"available": True, "needs_update": False}), \
+             patch.object(self.mgr, "list_kernel_device_nodes", return_value=nodes):
+            status = await self.mgr.get_system_status()
+
+        self.assertEqual(status["unenumerated_kernel_nodes_count"], 0)
+        self.assertEqual(status["system_status"], "READY")
+
+    @patch.object(DecklinkManager, "get_active_helper_path", return_value=None)
+    async def test_get_system_status_no_helper_skips_unenumerated_warning(self, mock_path):
+        intensity = [
+            {
+                "index": 0,
+                "display_name": "Intensity Pro",
+                "model_name": "Intensity Pro",
+            }
+        ]
+        with patch.object(self.mgr, "get_devices", AsyncMock(return_value=intensity)), \
+             patch.object(self.mgr, "get_desktopvideo_version", return_value="16.0a14"), \
+             patch.object(self.mgr, "get_firmware_status", return_value={"available": True, "needs_update": False}), \
+             patch.object(self.mgr, "list_kernel_device_nodes", return_value=["/dev/blackmagic/dv0", "/dev/blackmagic/io0"]):
+            status = await self.mgr.get_system_status()
+
+        self.assertEqual(status["unenumerated_kernel_nodes_count"], 0)
+        self.assertEqual(status["system_status"], "SETUP_REQUIRED")
+
 
 if __name__ == "__main__":
     unittest.main()

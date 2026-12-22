@@ -85,55 +85,133 @@ class DecklinkManager:
         return ver
 
     def get_firmware_status(self) -> Dict[str, Any]:
-        """Ejecuta BlackmagicFirmwareUpdater status para comprobar el estado de firmware con caché TTL."""
+        """Ejecuta BlackmagicFirmwareUpdater status y DesktopVideoUpdateTool -l para comprobar el estado de firmware con caché TTL."""
         now = time.time()
         if self._cached_firmware is not None and (now - self._cached_firmware_time) < 30.0:
             return self._cached_firmware
 
         updater_bin = shutil.which("BlackmagicFirmwareUpdater") or "/usr/bin/BlackmagicFirmwareUpdater"
-        if not os.path.exists(updater_bin):
+        has_updater = os.path.exists(updater_bin)
+
+        dt_tool_bin = shutil.which("DesktopVideoUpdateTool")
+        if not dt_tool_bin and os.path.exists("/usr/bin/DesktopVideoUpdateTool"):
+            dt_tool_bin = "/usr/bin/DesktopVideoUpdateTool"
+        if dt_tool_bin and os.path.basename(dt_tool_bin) != "DesktopVideoUpdateTool":
+            dt_tool_bin = None
+        has_dt_tool = bool(dt_tool_bin)
+
+        if not has_updater and not has_dt_tool:
             res_dict = {
                 "available": False,
                 "needs_update": False,
-                "raw_output": "BlackmagicFirmwareUpdater no encontrado en el sistema.",
+                "raw_output": "BlackmagicFirmwareUpdater y DesktopVideoUpdateTool no encontrados en el sistema.",
                 "devices": [],
             }
             self._cached_firmware = res_dict
             self._cached_firmware_time = now
             return res_dict
 
-        try:
-            res = subprocess.run(
-                [updater_bin, "status"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-            )
-            raw = res.stdout + res.stderr
-            needs_update = "update required" in raw.lower() or "requires update" in raw.lower()
-            
-            devices_status = []
-            for line in raw.splitlines():
-                line = line.strip()
-                if line and ("/dev/blackmagic" in line or "OK" in line or "update" in line.lower() or "intensity" in line.lower() or "decklink" in line.lower()):
-                    devices_status.append(line)
+        raw_parts: List[str] = []
+        devices_status: List[str] = []
+        seen_lines = set()
+        needs_update_tokens = (
+            "update required",
+            "requires update",
+            "out of date",
+            "needs update",
+            "please_update",
+        )
+        errors: List[str] = []
 
-            res_dict = {
-                "available": True,
-                "needs_update": needs_update,
-                "raw_output": raw.strip(),
-                "devices": devices_status,
-            }
-            self._cached_firmware = res_dict
-            self._cached_firmware_time = now
-            return res_dict
-        except Exception as e:
+        def _append_device_line(line: str) -> None:
+            cleaned = line.strip()
+            if cleaned and cleaned not in seen_lines:
+                seen_lines.add(cleaned)
+                devices_status.append(cleaned)
+
+        if has_updater:
+            try:
+                res = subprocess.run(
+                    [updater_bin, "status"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                raw = (res.stdout + res.stderr).strip()
+                if raw:
+                    raw_parts.append(raw)
+                for line in raw.splitlines():
+                    cleaned = line.strip()
+                    low = cleaned.lower()
+                    if cleaned and (
+                        "/dev/blackmagic" in cleaned
+                        or "OK" in cleaned
+                        or "update" in low
+                        or "intensity" in low
+                        or "decklink" in low
+                    ):
+                        _append_device_line(cleaned)
+            except Exception as e:
+                errors.append(f"Error al consultar BlackmagicFirmwareUpdater: {e}")
+
+        if has_dt_tool and dt_tool_bin:
+            try:
+                res_dt = subprocess.run(
+                    [dt_tool_bin, "-l"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                raw_dt = (res_dt.stdout + res_dt.stderr).strip()
+                if raw_dt:
+                    raw_parts.append(raw_dt)
+                for line in raw_dt.splitlines():
+                    cleaned = line.strip()
+                    low = cleaned.lower()
+                    if cleaned and (
+                        cleaned.startswith("* ")
+                        or "firmware" in low
+                        or any(tok in low for tok in needs_update_tokens)
+                    ):
+                        _append_device_line(cleaned)
+            except Exception as e:
+                errors.append(f"Error al consultar DesktopVideoUpdateTool: {e}")
+
+        if not raw_parts and errors:
             return {
                 "available": True,
                 "needs_update": False,
-                "raw_output": f"Error al consultar BlackmagicFirmwareUpdater: {e}",
+                "raw_output": "\n".join(errors),
                 "devices": [],
             }
+
+        if errors:
+            raw_parts.extend(errors)
+
+        combined_raw = "\n".join(raw_parts).strip()
+        combined_lower = combined_raw.lower()
+        needs_update = any(tok in combined_lower for tok in needs_update_tokens)
+
+        res_dict = {
+            "available": True,
+            "needs_update": needs_update,
+            "raw_output": combined_raw,
+            "devices": devices_status,
+        }
+        self._cached_firmware = res_dict
+        self._cached_firmware_time = now
+        return res_dict
+
+    def list_kernel_device_nodes(self, dev_dir: str = "/dev/blackmagic") -> List[str]:
+        """Lista los nodos de kernel Blackmagic (/dev/blackmagic/io* y dv*) presentes en el sistema."""
+        if not os.path.isdir(dev_dir):
+            return []
+        try:
+            entries = os.listdir(dev_dir)
+        except OSError:
+            return []
+        node_re = re.compile(r"^(io|dv)\d+$")
+        return sorted(os.path.join(dev_dir, name) for name in entries if node_re.match(name))
 
     def _resolve_build_binary_path(self, build: Optional[SoftwareBuild]) -> Optional[str]:
         """Resuelve de forma segura el binario ejecutable asociado a un SoftwareBuild."""
@@ -891,10 +969,22 @@ class DecklinkManager:
                 logger.warning(f"Error mapping active processes to DeckLink devices: {e}")
 
         # Compatibility Assessment
+        kernel_device_nodes = self.list_kernel_device_nodes()
+        unenumerated_kernel_nodes_count = (
+            len(kernel_device_nodes) - len(devices)
+            if helper_path and len(kernel_device_nodes) > len(devices)
+            else 0
+        )
         helper_supports_profiles = bool(
             helper_ver and not any(v in helper_ver for v in ("v1.0.0", "v1.0.1", "v1.0.2"))
         )
-        is_ready = bool(driver_ver and helper_path and len(devices) > 0 and not firmware_info.get("needs_update"))
+        is_ready = bool(
+            driver_ver
+            and helper_path
+            and len(devices) > 0
+            and not firmware_info.get("needs_update")
+            and unenumerated_kernel_nodes_count == 0
+        )
         status_code = "READY" if is_ready else "WARNING" if (driver_ver and helper_path) else "SETUP_REQUIRED"
 
         return {
@@ -905,6 +995,8 @@ class DecklinkManager:
             "helper_available": bool(helper_path),
             "helper_supports_profiles": helper_supports_profiles,
             "firmware": firmware_info,
+            "kernel_device_nodes": kernel_device_nodes,
+            "unenumerated_kernel_nodes_count": unenumerated_kernel_nodes_count,
             "devices": devices,
             "device_count": len(devices),
             "system_status": status_code,

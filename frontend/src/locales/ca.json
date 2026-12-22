@@ -1157,7 +1157,11 @@
       "profile2dhd": "2 × Half Duplex (2 Canals SDI independents)",
       "profile2dfd": "2 × Full Duplex (Enllaços RX + TX aparellats)",
       "profile4dhd": "4 × Half Duplex (4 Canals SDI independents)",
-      "profile1dhd": "1 × Half Duplex"
+      "profile1dhd": "1 × Half Duplex",
+      "firmwareMismatchDetected": "Dispositiu del nucli ocult (Possible mismatch de firmware)",
+      "unenumeratedNodesTitle": "{{count}} node(s) Blackmagic del nucli no enumerat(s) per l'SDK",
+      "unenumeratedNodesDesc": "El controlador del nucli ha creat nodes /dev/blackmagic/* que decklink-ctl no pot enumerar. Normalment indica un mismatch de versió de firmware o incompatibilitat de controlador. Reviseu \"dmesg | grep -i blackmagic\" i actualitzeu el firmware de la targeta si escau.",
+      "kernelNodesLabel": "Nodes del nucli detectats"
     },
     "magewell": {
       "title": "CONTROL DE MAQUINARI MAGEWELL PRO & ECO CAPTURE",
