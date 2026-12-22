@@ -143,6 +143,7 @@ class BuildManager:
             "libssl": {"pkg": "openssl", "type": "required", "description": "Biblioteca criptográfica OpenSSL (libssl-dev)", "engines": ["ffmpeg", "icecast2"]},
             "libxml2": {"pkg": "libxml-2.0", "type": "required" if software_type == "icecast2" else "optional", "description": "Biblioteca XML para Icecast2 y streaming (libxml2-dev)", "engines": ["ffmpeg", "icecast2"]},
             "libxslt": {"pkg": "libxslt", "type": "required" if software_type == "icecast2" else "optional", "description": "Motor de plantillas XSLT para consola web de Icecast2 (libxslt1-dev)", "engines": ["ffmpeg", "icecast2"]},
+            "libva": {"pkg": "libva", "type": "optional", "description": "Biblioteca de aceleración de vídeo VA-API (libva-dev)", "engines": ["ffmpeg"]},
             "libdrm": {"pkg": "libdrm", "type": "optional", "description": "Acceso directo al subsistema de renderizado GPU (DRI)", "engines": ["ffmpeg"]},
             "libmp3lame": {"pkg": "mp3lame", "type": "optional", "description": "Biblioteca LAME para codificación de audio MP3 (libmp3lame-dev)", "engines": ["ffmpeg"]},
             "libvorbis": {"pkg": "vorbis", "type": "required" if software_type == "icecast2" else "optional", "description": "Biblioteca Ogg Vorbis para codificación de audio (libvorbis-dev)", "engines": ["ffmpeg", "icecast2"]},
@@ -222,6 +223,16 @@ class BuildManager:
                     if os.path.exists(h_path):
                         installed = True
                         break
+            elif not installed and name == "libva":
+                for h_path in ["/usr/include/va/va.h", "/usr/local/include/va/va.h"]:
+                    if os.path.exists(h_path):
+                        installed = True
+                        break
+            elif not installed and name == "libdrm":
+                for h_path in ["/usr/include/xf86drm.h", "/usr/include/libdrm/drm.h", "/usr/local/include/xf86drm.h"]:
+                    if os.path.exists(h_path):
+                        installed = True
+                        break
             elif not installed and name == "libzmq":
                 for h_path in ["/usr/include/zmq.h", "/usr/local/include/zmq.h"]:
                     if os.path.exists(h_path):
@@ -235,7 +246,7 @@ class BuildManager:
                 "pkg_config_name": info["pkg"]
             }
 
-        # Check libnpp (Nvidia CUDA Toolkit) via npp.h headers presence (Only for FFmpeg)
+        # Check libnpp (Nvidia CUDA Toolkit) via npp.h headers and NVIDIA runtime libs (Only for FFmpeg)
         if not software_type or software_type == "ffmpeg":
             npp_installed = False
             for path in ["/usr/include/npp.h", "/usr/local/cuda/include/npp.h", "/usr/include/x86_64-linux-gnu/npp.h"]:
@@ -249,6 +260,39 @@ class BuildManager:
                 "description": "Cabeceras de desarrollo de NVIDIA CUDA / NPP (nvidia-cuda-dev)"
             }
 
+            import ctypes
+            libcuda_installed = False
+            try:
+                ctypes.CDLL("libcuda.so.1")
+                libcuda_installed = True
+            except Exception:
+                pass
+            results["libcuda1"] = {
+                "installed": libcuda_installed,
+                "type": "optional",
+                "description": "Biblioteca runtime NVIDIA CUDA (libcuda.so.1 / libcuda1)"
+            }
+
+            libnvenc_installed = False
+            try:
+                ctypes.CDLL("libnvidia-encode.so.1")
+                libnvenc_installed = True
+            except Exception:
+                pass
+            results["libnvidia-encode1"] = {
+                "installed": libnvenc_installed,
+                "type": "optional",
+                "description": "Biblioteca runtime NVIDIA NVENC (libnvidia-encode.so.1 / libnvidia-encode1)"
+            }
+
+        try:
+            from core.hw_probe import detect_host_vaapi_render_node
+        except ImportError:
+            from backend.core.hw_probe import detect_host_vaapi_render_node
+
+        has_nvidia_hardware = shutil.which("nvidia-smi") is not None or os.path.exists("/dev/nvidia0")
+        has_vaapi_hardware = detect_host_vaapi_render_node() is not None
+
         # Calculate all_required_met
         all_required_met = all(
             item["installed"]
@@ -259,7 +303,11 @@ class BuildManager:
         payload = {
             "software_type": software_type or "all",
             "dependencies": results,
-            "all_required_met": all_required_met
+            "all_required_met": all_required_met,
+            "host_gpu": {
+                "nvidia": has_nvidia_hardware,
+                "vaapi": has_vaapi_hardware,
+            },
         }
         self.logger.info(f"Check results payload for {software_type or 'all'}: {payload}")
         return payload

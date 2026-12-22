@@ -630,9 +630,17 @@ export default function BuildFormModal({ editBuild, cloneBuild = null, onClose, 
                               )}
                             </div>
                           );
-                        })() : (
+                        })() : hostCapabilities.nvenc.hardware_detected ? (
                           <div className="bg-brand-orange/10 border border-brand-orange/25 text-brand-orange text-[9px] p-1.5 rounded-lg leading-snug">
-                            ⚠️ {t('forge.hostNvencMissing', 'No NVIDIA GPU/driver libraries detected on this host — binary will still compile, but NVENC runtime tests/streams on this machine will fail.')}
+                            ⚠️ {t('forge.hostNvencRuntimeMissing', {
+                              gpu: hostCapabilities.nvenc.gpu_name || 'NVIDIA GPU',
+                              details: hostCapabilities.nvenc.details || 'libcuda1 / libnvidia-encode1',
+                              defaultValue: '{{gpu}} detected, but NVENC runtime libraries are missing: {{details}}',
+                            })}
+                          </div>
+                        ) : (
+                          <div className="bg-brand-orange/10 border border-brand-orange/25 text-brand-orange text-[9px] p-1.5 rounded-lg leading-snug">
+                            ⚠️ {t('forge.hostNvencMissing', 'No NVIDIA GPU detected on this host — binary will still compile, but NVENC runtime tests/streams on this machine will fail.')}
                           </div>
                         )
                       )}
