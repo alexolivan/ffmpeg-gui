@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SearchableSelect } from '../../common/SearchableSelect';
+import {
+  hasConfigurableProfiles,
+  hasLegacyConfigurableDuplex,
+  hasConfigurablePortOptions,
+} from '../../../utils/decklinkCapabilities';
 
 export interface DecklinkActiveProcess {
   process_id: number;
@@ -62,6 +67,8 @@ export interface DecklinkSystemStatus {
     raw_output?: string;
     devices?: string[];
   };
+  kernel_device_nodes?: string[];
+  unenumerated_kernel_nodes_count?: number;
   devices: DecklinkSubDevice[];
   device_count: number;
   system_status: 'READY' | 'WARNING' | 'SETUP_REQUIRED';
@@ -211,9 +218,9 @@ export const DecklinkSettingsCard: React.FC<{
       const payload: Record<string, string | number | undefined> = {
         default_mode: configDefaultMode || undefined,
       };
-      if (configuringDevice.available_profiles && configuringDevice.available_profiles.length > 0 && configProfile) {
+      if (hasConfigurableProfiles(configuringDevice) && configProfile) {
         payload.profile = configProfile;
-      } else if (configuringDevice.num_sub_devices > 1 || configuringDevice.supports_full_duplex) {
+      } else if (hasLegacyConfigurableDuplex(configuringDevice)) {
         payload.duplex = configDuplex;
       }
       if (configVideoInputConn && configVideoInputConn !== 'auto') {
@@ -415,11 +422,19 @@ export const DecklinkSettingsCard: React.FC<{
             <span className="text-text-secondary font-bold">
               {t('settings.decklink.firmwareStatus', 'Firmware Integrity')}:
             </span>
-            <span className={`font-bold text-xs flex items-center gap-1.5 ${status?.firmware?.needs_update ? 'text-amber-400' : 'text-emerald-400'}`}>
-              <span className="shrink-0">{status?.firmware?.needs_update ? '⚠️' : '✅'}</span>
+            <span className={`font-bold text-xs flex items-center gap-1.5 ${
+              status?.firmware?.needs_update || (status?.unenumerated_kernel_nodes_count ?? 0) > 0
+                ? 'text-amber-400'
+                : 'text-emerald-400'
+            }`}>
+              <span className="shrink-0">
+                {status?.firmware?.needs_update || (status?.unenumerated_kernel_nodes_count ?? 0) > 0 ? '⚠️' : '✅'}
+              </span>
               <span>
                 {status?.firmware?.needs_update
                   ? t('settings.decklink.firmwareUpdateRequired', 'Update Required')
+                  : (status?.unenumerated_kernel_nodes_count ?? 0) > 0
+                  ? t('settings.decklink.firmwareMismatchDetected', 'Kernel Device Hidden (Possible Firmware Mismatch)')
                   : t('settings.decklink.firmwareUpToDate', 'Up to Date')}
               </span>
             </span>
@@ -456,6 +471,28 @@ export const DecklinkSettingsCard: React.FC<{
               >
                 {isUpdatingFirmware ? t('common.processing', 'Updating...') : t('settings.decklink.updateFirmwareBtn', 'Update Firmware Now')}
               </button>
+            )}
+          </div>
+        )}
+
+        {/* Unenumerated Kernel Nodes Warning */}
+        {(status?.unenumerated_kernel_nodes_count ?? 0) > 0 && (
+          <div className="mt-3 p-3 bg-amber-500/15 border border-amber-500/40 rounded-xl text-[var(--text-primary)] text-xs space-y-1">
+            <p className="font-bold flex items-center gap-1.5 text-amber-400">
+              <span>⚠️</span>
+              <span>
+                {t('settings.decklink.unenumeratedNodesTitle', '{{count}} Blackmagic kernel device node(s) not enumerated by the SDK', {
+                  count: status?.unenumerated_kernel_nodes_count ?? 0,
+                })}
+              </span>
+            </p>
+            <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+              {t('settings.decklink.unenumeratedNodesDesc', 'The kernel driver created /dev/blackmagic/* nodes that decklink-ctl cannot open. This usually indicates a firmware version mismatch or driver incompatibility. Check "dmesg | grep -i blackmagic" and update the card firmware if needed.')}
+            </p>
+            {status?.kernel_device_nodes && status.kernel_device_nodes.length > 0 && (
+              <p className="text-[11px] font-mono text-[var(--text-secondary)]">
+                {t('settings.decklink.kernelNodesLabel', 'Detected kernel nodes')}: <strong className="text-[var(--text-primary)]">{status.kernel_device_nodes.join(', ')}</strong>
+              </p>
             )}
           </div>
         )}
@@ -596,13 +633,6 @@ export const DecklinkSettingsCard: React.FC<{
               ? 'Auto'
               : '—';
 
-            const hasConfigurablePortOptions = (dev: DecklinkSubDevice): boolean =>
-              Boolean(
-                (dev.video_input_connections || 0) > 0 ||
-                (dev.available_profiles && dev.available_profiles.length > 0) ||
-                dev.num_sub_devices > 1 ||
-                dev.supports_full_duplex
-              );
             const canConfigureChannel = hasConfigurablePortOptions(activeChannel);
 
             const duplexSubtitle = activeChannel.duplex_mode === 'half'
@@ -864,7 +894,7 @@ export const DecklinkSettingsCard: React.FC<{
               )}
 
               {/* Profile / Duplex Mode Selector (for dense multi-subdevice cards) */}
-              {configuringDevice.available_profiles && configuringDevice.available_profiles.length > 0 ? (
+              {hasConfigurableProfiles(configuringDevice) ? (
                 <div>
                   <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">
                     {t('settings.decklink.hardwareProfileLabel', 'Hardware Profile (Paired SDI Connectors)')}
@@ -874,7 +904,7 @@ export const DecklinkSettingsCard: React.FC<{
                     onChange={(e) => setConfigProfile(e.target.value)}
                     className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] text-[var(--text-primary)] rounded-xl p-2.5 font-bold focus:border-brand-lime outline-none cursor-pointer"
                   >
-                    {configuringDevice.available_profiles.map((prof) => (
+                    {configuringDevice.available_profiles!.map((prof) => (
                       <option key={prof.profile_id} value={prof.code || String(prof.profile_id)}>
                         {getProfileDisplayLabel(prof.code, prof.duplex_mode, t)}
                       </option>
@@ -884,7 +914,7 @@ export const DecklinkSettingsCard: React.FC<{
                     {t('settings.decklink.duplexHint', 'On dense cards like DeckLink Duo 2 / Quad 2, Half Duplex allows treating each BNC as an independent capture/playback stream.')}
                   </p>
                 </div>
-              ) : (configuringDevice.num_sub_devices > 1 || configuringDevice.supports_full_duplex) ? (
+              ) : hasLegacyConfigurableDuplex(configuringDevice) ? (
                 <div className="space-y-2">
                   {status?.helper_supports_profiles === false && configuringDevice.num_sub_devices > 1 && (
                     <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-secondary)] flex items-center justify-between gap-2">
@@ -921,9 +951,7 @@ export const DecklinkSettingsCard: React.FC<{
                 </div>
               ) : null}
 
-              {(configuringDevice.video_input_connections || 0) === 0 &&
-                !(configuringDevice.available_profiles && configuringDevice.available_profiles.length > 0) &&
-                !(configuringDevice.num_sub_devices > 1 || configuringDevice.supports_full_duplex) && (
+              {!hasConfigurablePortOptions(configuringDevice) && (
                   <div className="p-3 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] text-[11px] text-[var(--text-secondary)] leading-relaxed">
                     {t('settings.decklink.noConfigurableOptionsHint', 'This DeckLink model uses fixed hardware routing with no configurable port options.')}
                   </div>
@@ -938,10 +966,7 @@ export const DecklinkSettingsCard: React.FC<{
                 >
                   {t('common.cancel', 'Cancel')}
                 </button>
-                {((configuringDevice.video_input_connections || 0) > 0 ||
-                  (configuringDevice.available_profiles && configuringDevice.available_profiles.length > 0) ||
-                  configuringDevice.num_sub_devices > 1 ||
-                  configuringDevice.supports_full_duplex) && (
+                {hasConfigurablePortOptions(configuringDevice) && (
                   <button
                     type="submit"
                     disabled={isSavingConfig}

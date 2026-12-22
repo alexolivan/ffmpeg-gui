@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.10] - 2026-12-22
+
+### Fixed
+- **Intensity Pro Spurious SDI Duplex Selector (`decklink-ctl/main.cpp`, `decklinkCapabilities.ts`, `DecklinkSettingsCard.tsx`)**: Fixed `supportsFullDuplex` in `decklink-ctl v1.1.1` to report `true` only when hardware duplex is `bmdDuplexFull` (or a profile in `IDeckLinkProfileManager` supports full duplex), and extracted pure capability helpers in `decklinkCapabilities.ts` so single-channel cards without profiles (such as Intensity Pro and DeckLink Mini Recorder) never display the Duo 2 / Quad 2 SDI Duplex dropdown or submit `payload.duplex`.
+
+### Added
+- **DesktopVideoUpdateTool & Unenumerated Kernel Node Detection (`backend/core/decklink_manager.py`, `DecklinkSettingsCard.tsx`, `en`/`es`/`ca` locales)**: Extended `get_firmware_status()` to also query `DesktopVideoUpdateTool -l` (detecting `out of date` / `needs update` / `please_update` states), added `list_kernel_device_nodes()` to enumerate `/dev/blackmagic/io*` and `dv*` nodes, and surfaced a translated warning banner in *Hardware & I/O* (setting `system_status` to `WARNING`) whenever kernel nodes outnumber SDK-enumerated sub-devices (typical of a `BlackmagicIO` firmware version mismatch).
+
 ## [3.5.9] - 2026-12-22
 
 ### Fixed

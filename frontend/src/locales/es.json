@@ -1157,7 +1157,11 @@
       "profile2dhd": "2 × Half Duplex (2 Canales SDI independientes)",
       "profile2dfd": "2 × Full Duplex (Enlaces RX + TX emparejados)",
       "profile4dhd": "4 × Half Duplex (4 Canales SDI independientes)",
-      "profile1dhd": "1 × Half Duplex"
+      "profile1dhd": "1 × Half Duplex",
+      "firmwareMismatchDetected": "Dispositivo del kernel oculto (Posible mismatch de firmware)",
+      "unenumeratedNodesTitle": "{{count}} nodo(s) Blackmagic del kernel no enumerado(s) por el SDK",
+      "unenumeratedNodesDesc": "El driver del kernel creó nodos /dev/blackmagic/* que decklink-ctl no puede enumerar. Suele indicar un mismatch de versión de firmware o incompatibilidad de driver. Revisa \"dmesg | grep -i blackmagic\" y actualiza el firmware de la tarjeta si procede.",
+      "kernelNodesLabel": "Nodos del kernel detectados"
     },
     "magewell": {
       "title": "CONTROL DE HARDWARE MAGEWELL PRO & ECO CAPTURE",
