@@ -663,6 +663,53 @@ class TestSettingsCloudHubTunnelDispatch(unittest.TestCase):
             bg_thread.join(timeout=2.0)
             bg_loop.close()
 
+    def test_enroll_on_pristine_empty_system_settings_table(self):
+        with self.Session() as db:
+            db.query(SystemSettings).delete()
+            db.commit()
+
+        captured = {}
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({
+                    "node_id": "pristine_node_1",
+                    "tunnel_secret": "sec_pristine_123",
+                    "org_id": "org_1",
+                    "group_id": "grp_1",
+                }).encode("utf-8")
+
+        def _fake_urlopen(req, timeout=10.0, context=None):
+            captured["url"] = req.full_url
+            captured["payload"] = json.loads(req.data.decode("utf-8"))
+            return _FakeResp()
+
+        client = CloudTunnelClient(asgi_app=self.app_main.app, db_session_factory=self.Session)
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            res = client.enroll("https://hub.example.com/", "tok_one_time")
+
+        self.assertEqual(captured["url"], "https://hub.example.com/api/edge/enroll")
+        self.assertEqual(captured["payload"]["name"], "FFmpeg Appliance")
+        self.assertIsNone(captured["payload"]["icon_data"])
+        self.assertEqual(res["node_id"], "pristine_node_1")
+
+        with self.Session() as db:
+            rows = db.query(SystemSettings).all()
+            self.assertEqual(len(rows), 1)
+            s = rows[0]
+            self.assertTrue(s.cloudhub_enabled)
+            self.assertEqual(s.cloudhub_url, "https://hub.example.com")
+            self.assertEqual(s.cloudhub_node_id, "pristine_node_1")
+            self.assertEqual(s.cloudhub_tunnel_secret, "sec_pristine_123")
+            self.assertEqual(s.cloudhub_org_name, "org_1")
+            self.assertEqual(s.cloudhub_group_name, "grp_1")
+
 
 if __name__ == "__main__":
     unittest.main()

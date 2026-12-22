@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.9] - 2026-12-22
+
+### Fixed
+- **CloudHub Enrollment on Pristine Installations (`backend/core/cloud_tunnel_client.py`)**: Removed the uncommitted `session.add`/`flush()` before the HTTP call in `CloudTunnelClient.enroll()` (reading `node_name`, `logo_path`, and `logo_text` safely when `system_settings` is empty) and ensured a `SystemSettings` row is created before saving CloudHub credentials so one-time enrollment tokens are never wasted on an `AttributeError`.
+
 ## [3.5.8] - 2026-12-21
 
 ### Fixed
