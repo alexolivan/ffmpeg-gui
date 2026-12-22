@@ -134,22 +134,19 @@ class CloudTunnelClient:
 
         with self.db_session_factory() as session:
             settings = session.query(SystemSettings).first()
-            if not settings:
-                settings = SystemSettings()
-                session.add(settings)
-                session.flush()
-
-            node_name = settings.node_name or "FFmpeg Appliance"
+            node_name = (settings.node_name if settings else None) or "FFmpeg Appliance"
             icon_data = None
-            if settings.logo_path and os.path.isfile(settings.logo_path):
+            logo_path = settings.logo_path if settings else None
+            logo_text = settings.logo_text if settings else None
+            if logo_path and os.path.isfile(logo_path):
                 try:
-                    with open(settings.logo_path, "rb") as f:
+                    with open(logo_path, "rb") as f:
                         b64_logo = base64.b64encode(f.read()).decode("ascii")
                         icon_data = f"data:image/png;base64,{b64_logo}"
                 except Exception:
                     pass
-            if not icon_data and settings.logo_text:
-                icon_data = settings.logo_text.strip().upper()
+            if not icon_data and logo_text:
+                icon_data = logo_text.strip().upper()
 
         payload = {
             "token": enrollment_token.strip(),
@@ -183,6 +180,9 @@ class CloudTunnelClient:
         # Save credentials to database
         with self.db_session_factory() as session:
             settings = session.query(SystemSettings).first()
+            if not settings:
+                settings = SystemSettings()
+                session.add(settings)
             settings.cloudhub_url = hub_url_clean
             settings.cloudhub_node_id = data["node_id"]
             settings.cloudhub_tunnel_secret = data["tunnel_secret"]
