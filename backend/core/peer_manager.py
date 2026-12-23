@@ -15,6 +15,25 @@ from database.models import Service, PeerInboundKey, PeerRemoteNode, SoftwareBui
 
 logger = logging.getLogger("PeerManager")
 
+_SELF_SIGNED_LOCK = threading.Lock()
+_SELF_SIGNED_ENDPOINTS = set()
+
+
+def _post_peer_json(endpoint: str, base_url: str, json_body: Dict[str, Any], headers: Dict[str, str], timeout: float):
+    base_key = (base_url or "").rstrip("/")
+    with _SELF_SIGNED_LOCK:
+        skip_verify = base_key in _SELF_SIGNED_ENDPOINTS
+    if skip_verify:
+        return requests.post(endpoint, json=json_body, headers=headers, timeout=timeout, verify=False)
+    try:
+        return requests.post(endpoint, json=json_body, headers=headers, timeout=timeout)
+    except requests.exceptions.SSLError:
+        if base_key:
+            with _SELF_SIGNED_LOCK:
+                _SELF_SIGNED_ENDPOINTS.add(base_key)
+        return requests.post(endpoint, json=json_body, headers=headers, timeout=timeout, verify=False)
+
+
 _VOTER_ALLOWED_ACTIONS = frozenset(
     {"PING", "HA_ELECTION_VOTE", "HA_ELECTION_STEPDOWN", "HA_ELECTION_STATUS"}
 )
@@ -1373,10 +1392,7 @@ class PeerManager:
             }
             
             t0 = time.time()
-            try:
-                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=5)
-            except requests.exceptions.SSLError:
-                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=5, verify=False)
+            resp = _post_peer_json(endpoint, node.base_url, enc_pkg, headers, timeout=5)
             latency_ms = int((time.time() - t0) * 1000)
             
             if resp.status_code != 200:
@@ -1499,10 +1515,7 @@ class PeerManager:
                 "X-Peer-Key-ID": token_id,
                 "Content-Type": "application/json"
             }
-            try:
-                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=timeout)
-            except requests.exceptions.SSLError:
-                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=timeout, verify=False)
+            resp = _post_peer_json(endpoint, base_url, enc_pkg, headers, timeout=timeout)
             if resp.status_code not in (200, 409):
                 return False, None, f"HTTP {resp.status_code}: {resp.text[:100]}"
             dec_res = PeerCrypto.decrypt_payload(resp.json(), secret_key)
@@ -1753,10 +1766,7 @@ class PeerManager:
                 "X-Peer-Key-ID": token_id,
                 "Content-Type": "application/json",
             }
-            try:
-                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=timeout)
-            except requests.exceptions.SSLError:
-                resp = requests.post(endpoint, json=enc_pkg, headers=headers, timeout=timeout, verify=False)
+            resp = _post_peer_json(endpoint, base_url, enc_pkg, headers, timeout=timeout)
             if resp.status_code != 200:
                 return False, None, f"HTTP {resp.status_code}: {resp.text[:200]}"
             dec_res = PeerCrypto.decrypt_payload(resp.json(), secret_key)

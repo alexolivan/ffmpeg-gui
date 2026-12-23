@@ -220,6 +220,41 @@ class Ha3bQuoratorDiscoverySuite(unittest.TestCase):
             actions = [c.kwargs["action"] for c in mock_audit.call_args_list]
             self.assertEqual(actions, ["HA_WITNESS_ONLINE", "HA_WITNESS_OFFLINE"])
 
+    def test_05_self_signed_tls_endpoint_cached_after_first_ssl_error(self):
+        import requests
+        from core import peer_manager as pm_mod
+
+        class _OkResp:
+            status_code = 200
+            text = "OK"
+
+            def __init__(self, secret_key):
+                self._body = PeerCrypto.encrypt_payload({"status": "OK"}, secret_key)
+
+            def json(self):
+                return self._body
+
+        base_url = "https://192.168.100.131:9443"
+        with pm_mod._SELF_SIGNED_LOCK:
+            pm_mod._SELF_SIGNED_ENDPOINTS.discard(base_url)
+
+        calls = []
+
+        def _fake_post(url, json=None, headers=None, timeout=None, verify=True):
+            calls.append(verify)
+            if verify:
+                raise requests.exceptions.SSLError("self-signed cert")
+            return _OkResp(self.secret_key)
+
+        with patch("core.peer_manager.requests.post", side_effect=_fake_post):
+            ok1, _, _ = peer_manager._send_encrypted_rpc_direct(base_url, self.token_id, self.secret_key, {"action": "PING"})
+            ok2, _, _ = peer_manager._send_encrypted_rpc_direct(base_url, self.token_id, self.secret_key, {"action": "PING"})
+
+        self.assertTrue(ok1)
+        self.assertTrue(ok2)
+        # First call tried verify=True then verify=False; second call went straight to verify=False
+        self.assertEqual(calls, [True, False, False])
+
 
 if __name__ == "__main__":
     unittest.main()

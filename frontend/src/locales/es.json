@@ -1314,7 +1314,9 @@
       "lastSeen": "Última Conexión",
       "neverSeen": "Nunca",
       "pathsCount": "{{count}} Rutas",
-      "mountsCount": "{{count}} Puntos de Montaje"
+      "mountsCount": "{{count}} Puntos de Montaje",
+      "endpointUrlLabel": "URL del Endpoint",
+      "saveEndpointBtn": "Guardar URL"
     }
   },
   "dashboard": {
@@ -1391,6 +1393,10 @@
       "servicesBound": "servicios",
       "externalSignal": "external_signal",
       "clusterElection": "quórum",
+      "votesCompact": "{{votes}}/{{total}} votos (min {{min}})",
+      "onlineCompact": "{{online}}/{{total}} en línea",
+      "noQuorumCompact": "Sin quórum ({{online}}/{{total}}, min {{min}})",
+      "notReadyCompact": "No listo ({{online}}/{{total}})",
       "quorumWarn": "QUÓRUM",
       "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 con enlaces VIP always_on",
       "parityWarningsTitle": "Alertas de Paridad de Clúster",
@@ -3084,7 +3090,11 @@
       "stickyBadge": "Sticky",
       "stepDownBtn": "Step-down",
       "steppingDown": "Cediendo...",
-      "stepDownConfirm": "¿Ceder el liderazgo de \"{{key}}\"? Los servicios HA master_only activos se detendrán aquí y otro peer con quórum asumirá ACTIVE."
+      "stepDownConfirm": "¿Ceder el liderazgo de \"{{key}}\"? Los servicios HA master_only activos se detendrán aquí y otro peer con quórum asumirá ACTIVE.",
+      "summaryActive": "CLUSTER ELECTION · Votos: {{votes}}/{{total}} (quórum {{min}}) · En línea: {{online}}/{{total}}",
+      "summaryStandbyLeader": "CLUSTER ELECTION · Activo: {{leader}} · Votantes en línea: {{online}}/{{total}} (quórum {{min}})",
+      "summaryNoQuorum": "CLUSTER ELECTION · Sin quórum · Votantes en línea: {{online}}/{{total}} (quórum {{min}})",
+      "notReadyBadge": "No listo"
     },
     "kernelAdvisor": {
       "warningTitle": "Asesor de Kernel: net.ipv4.ip_nonlocal_bind = 0",

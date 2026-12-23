@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { HaKernelAdvisor, HaParityResponse, HaTriggerStatus } from '../../utils/haHelpers';
+import { summarizeElectionQuorum, type HaKernelAdvisor, type HaParityResponse, type HaTriggerStatus } from '../../utils/haHelpers';
 
 interface HaStatusCardProps {
   triggers?: HaTriggerStatus[];
@@ -117,14 +117,57 @@ export const HaStatusCard: React.FC<HaStatusCardProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center gap-2 text-[10px] text-[var(--text-secondary)] font-mono truncate">
-                  <span>
-                    {tr.trigger_type === 'ip_presence'
-                      ? `${tr.target_ip || '—'}${tr.interface_name ? ` (${tr.interface_name})` : ''}`
-                      : tr.trigger_type === 'cluster_election'
-                      ? `${t('dashboard.haStatus.clusterElection', 'quorum')} ${tr.election?.votes_granted ?? 0}/${tr.election?.quorum_required ?? 1} (${tr.election?.voters_total ?? 1})`
-                      : t('dashboard.haStatus.externalSignal', 'external_signal')}
-                  </span>
-                  <span>
+                  {(() => {
+                    if (tr.trigger_type === 'ip_presence') {
+                      return <span>{tr.target_ip || '—'}{tr.interface_name ? ` (${tr.interface_name})` : ''}</span>;
+                    }
+                    if (tr.trigger_type !== 'cluster_election') {
+                      return <span>{t('dashboard.haStatus.externalSignal', 'external_signal')}</span>;
+                    }
+                    const q = summarizeElectionQuorum(tr);
+                    if (q.blockedReason) {
+                      return (
+                        <span className="text-amber-400 truncate" title={q.blockedReason}>
+                          {t('dashboard.haStatus.notReadyCompact', 'Not ready ({{online}}/{{total}})', {
+                            online: q.onlineVoters,
+                            total: q.votersTotal,
+                          })}
+                        </span>
+                      );
+                    }
+                    if (q.isActive) {
+                      return (
+                        <span className="truncate">
+                          {t('dashboard.haStatus.votesCompact', '{{votes}}/{{total}} votes (min {{min}})', {
+                            votes: q.votesGranted,
+                            total: q.votersTotal,
+                            min: q.quorumRequired,
+                          })}
+                        </span>
+                      );
+                    }
+                    if (q.hasLeader) {
+                      return (
+                        <span className="truncate" title={q.leaderLabel}>
+                          {t('dashboard.haStatus.onlineCompact', '{{online}}/{{total}} online', {
+                            online: q.onlineVoters,
+                            total: q.votersTotal,
+                          })}
+                          {q.leaderLabel ? ` · ${q.leaderLabel}` : ''}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="text-amber-400 truncate">
+                        {t('dashboard.haStatus.noQuorumCompact', 'No quorum ({{online}}/{{total}}, min {{min}})', {
+                          online: q.onlineVoters,
+                          total: q.votersTotal,
+                          min: q.quorumRequired,
+                        })}
+                      </span>
+                    );
+                  })()}
+                  <span className="shrink-0">
                     · {serviceCount} {t('dashboard.haStatus.servicesBound', 'services')}
                   </span>
                 </div>

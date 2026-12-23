@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { PlusIcon, RefreshIcon, ShieldIcon, TrashIcon, PencilIcon } from '../../Icons';
 import { KeepalivedTemplateModal } from './KeepalivedTemplateModal';
 import {
+  summarizeElectionQuorum,
   validateHaElectionParams,
   validateHaHysteresis,
   type HaStatusResponse,
@@ -410,14 +411,59 @@ export const HaTriggersCard: React.FC<HaTriggersCardProps> = ({
                         : tr.election.quorum_warning}
                     </span>
                   )}
+                  {tr.trigger_type === 'cluster_election' && tr.election?.readiness_blocked_reason && (
+                    <span
+                      className="px-2 py-0.5 rounded border text-[10px] font-bold bg-amber-500/15 text-amber-400 border-amber-500/35"
+                      title={tr.election.readiness_blocked_reason}
+                    >
+                      ⚠️ {t('ha.election.notReadyBadge', 'Not ready')}
+                    </span>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-[10px] font-mono text-[var(--text-secondary)]">
                   <span>
-                    {tr.trigger_type === 'ip_presence'
-                      ? `VIP: ${tr.target_ip}${tr.interface_name ? ` @ ${tr.interface_name}` : ''}`
-                      : tr.trigger_type === 'cluster_election'
-                      ? `CLUSTER ELECTION · Quorum: ${tr.election?.votes_granted ?? 0}/${tr.election?.quorum_required ?? 1} (${tr.election?.voters_total ?? 1} voters)`
-                      : 'EXTERNAL SIGNAL'}
+                    {(() => {
+                      if (tr.trigger_type === 'ip_presence') {
+                        return `VIP: ${tr.target_ip}${tr.interface_name ? ` @ ${tr.interface_name}` : ''}`;
+                      }
+                      if (tr.trigger_type !== 'cluster_election') {
+                        return 'EXTERNAL SIGNAL';
+                      }
+                      const q = summarizeElectionQuorum(tr);
+                      if (q.isActive) {
+                        return t(
+                          'ha.election.summaryActive',
+                          'CLUSTER ELECTION · Votes: {{votes}}/{{total}} (quorum {{min}}) · Online: {{online}}/{{total}}',
+                          {
+                            votes: q.votesGranted,
+                            total: q.votersTotal,
+                            min: q.quorumRequired,
+                            online: q.onlineVoters,
+                          }
+                        );
+                      }
+                      if (q.hasLeader) {
+                        return t(
+                          'ha.election.summaryStandbyLeader',
+                          'CLUSTER ELECTION · Active: {{leader}} · Voters online: {{online}}/{{total}} (quorum {{min}})',
+                          {
+                            leader: q.leaderLabel,
+                            online: q.onlineVoters,
+                            total: q.votersTotal,
+                            min: q.quorumRequired,
+                          }
+                        );
+                      }
+                      return t(
+                        'ha.election.summaryNoQuorum',
+                        'CLUSTER ELECTION · No quorum · Voters online: {{online}}/{{total}} (quorum {{min}})',
+                        {
+                          online: q.onlineVoters,
+                          total: q.votersTotal,
+                          min: q.quorumRequired,
+                        }
+                      );
+                    })()}
                   </span>
                   {tr.trigger_type === 'cluster_election' && (
                     <>

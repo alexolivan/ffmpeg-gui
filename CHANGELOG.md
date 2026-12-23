@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.16] - 2026-12-23
+
+### Added
+- **Human-Readable HA Quorum Summaries & `leader_name` (`backend/core/ha_election.py`, `haHelpers.ts`, `HaStatusCard.tsx`, `HaTriggersCard.tsx`, `en`/`es`/`ca` locales)**: Exposed `leader_name` in election snapshots and replaced ambiguous `0/2 (3)` / `3/2 (3)` fractions with clear role-aware summaries across both the compact Dashboard HA Status card and the detailed HA Triggers view (plus a `Not ready` badge when candidacy is blocked).
+- **Editable Remote Peer Endpoint URL (`RemotePeersCard.tsx`, `en`/`es`/`ca` locales)**: Added an inline `Endpoint URL` editor + Save & Sync button inside the expanded peer row (backed by existing `PUT /api/peers/remote-nodes/{id}`).
+
+### Fixed
+- **Self-Signed TLS Endpoint Caching (`backend/core/peer_manager.py`)**: Cached self-signed peer endpoints after the first `SSLError` so subsequent RPC heartbeats skip the failing `verify=True` handshake, cutting latency and eliminating repeated TLS handshake errors on witnesses.
+
 ## [3.5.15] - 2026-12-23
 
 ### Fixed

@@ -1314,7 +1314,9 @@
       "lastSeen": "Last Seen",
       "neverSeen": "Never",
       "pathsCount": "{{count}} Paths",
-      "mountsCount": "{{count}} Mounts"
+      "mountsCount": "{{count}} Mounts",
+      "endpointUrlLabel": "Endpoint URL",
+      "saveEndpointBtn": "Save URL"
     }
   },
   "dashboard": {
@@ -1391,6 +1393,10 @@
       "servicesBound": "services",
       "externalSignal": "external_signal",
       "clusterElection": "quorum",
+      "votesCompact": "{{votes}}/{{total}} votes (min {{min}})",
+      "onlineCompact": "{{online}}/{{total}} online",
+      "noQuorumCompact": "No quorum ({{online}}/{{total}}, min {{min}})",
+      "notReadyCompact": "Not ready ({{online}}/{{total}})",
       "quorumWarn": "QUORUM",
       "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 with always_on VIP bind(s)",
       "parityWarningsTitle": "Cluster Parity Alerts",
@@ -3084,7 +3090,11 @@
       "stickyBadge": "Sticky",
       "stepDownBtn": "Step-down",
       "steppingDown": "Stepping down...",
-      "stepDownConfirm": "Step down leadership for \"{{key}}\"? Active HA master_only services will stop locally and another quorum peer will assume ACTIVE leadership."
+      "stepDownConfirm": "Step down leadership for \"{{key}}\"? Active HA master_only services will stop locally and another quorum peer will assume ACTIVE leadership.",
+      "summaryActive": "CLUSTER ELECTION · Votes: {{votes}}/{{total}} (quorum {{min}}) · Online: {{online}}/{{total}}",
+      "summaryStandbyLeader": "CLUSTER ELECTION · Active: {{leader}} · Voters online: {{online}}/{{total}} (quorum {{min}})",
+      "summaryNoQuorum": "CLUSTER ELECTION · No quorum · Voters online: {{online}}/{{total}} (quorum {{min}})",
+      "notReadyBadge": "Not ready"
     },
     "kernelAdvisor": {
       "warningTitle": "Kernel Advisor: net.ipv4.ip_nonlocal_bind = 0",

@@ -54,6 +54,7 @@ class ElectionRuntimeState:
     preempt_requested_streak: int = 0
     was_active_leader: bool = False
     readiness_blocked_reason: Optional[str] = None
+    leader_name: Optional[str] = None
     peer_votes: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -333,6 +334,7 @@ class HAElectionCoordinator:
                 "quorum_required": rt.quorum_required,
                 "voters_total": rt.voters_total,
                 "leader_node_id": rt.leader_node_id,
+                "leader_name": rt.leader_name,
                 "lease_remaining_seconds": round(rt.lease_remaining_seconds, 2),
                 "quorum_warning": rt.quorum_warning,
                 "readiness_blocked_reason": rt.readiness_blocked_reason,
@@ -626,6 +628,27 @@ class HAElectionCoordinator:
             rt.votes_granted = votes_granted
             rt.peer_votes = peer_vote_records
             rt.leader_node_id = local_node_id if has_quorum else observed_leader
+            if has_quorum:
+                rt.leader_name = local_node_name or local_node_id
+            elif observed_leader:
+                resolved_name: Optional[str] = None
+                for ps in peer_snapshots:
+                    if ps.get("ha_node_id") and ps["ha_node_id"] == observed_leader:
+                        resolved_name = ps.get("name")
+                        break
+                if not resolved_name:
+                    for pv in peer_vote_records:
+                        if (
+                            pv.get("node_role") != "voter_only"
+                            and pv.get("leader_node_id") == observed_leader
+                            and pv.get("name")
+                            and pv.get("name") != "local"
+                        ):
+                            resolved_name = pv.get("name")
+                            break
+                rt.leader_name = resolved_name
+            else:
+                rt.leader_name = None
             rt.lease_remaining_seconds = min_remaining if has_quorum else 0.0
             rt.last_raw_active = has_quorum
 

@@ -1314,7 +1314,9 @@
       "lastSeen": "Última Connexió",
       "neverSeen": "Mai",
       "pathsCount": "{{count}} Rutes",
-      "mountsCount": "{{count}} Punts de Muntatge"
+      "mountsCount": "{{count}} Punts de Muntatge",
+      "endpointUrlLabel": "URL de l'Endpoint",
+      "saveEndpointBtn": "Desar URL"
     }
   },
   "dashboard": {
@@ -1391,6 +1393,10 @@
       "servicesBound": "serveis",
       "externalSignal": "external_signal",
       "clusterElection": "quòrum",
+      "votesCompact": "{{votes}}/{{total}} vots (min {{min}})",
+      "onlineCompact": "{{online}}/{{total}} en línia",
+      "noQuorumCompact": "Sense quòrum ({{online}}/{{total}}, min {{min}})",
+      "notReadyCompact": "No llest ({{online}}/{{total}})",
       "quorumWarn": "QUÒRUM",
       "kernelWarning": "net.ipv4.ip_nonlocal_bind=0 amb enllaços VIP always_on",
       "parityWarningsTitle": "Alertes de Paritat de Clúster",
@@ -3084,7 +3090,11 @@
       "stickyBadge": "Sticky",
       "stepDownBtn": "Step-down",
       "steppingDown": "Cedint...",
-      "stepDownConfirm": "Cedir el lideratge de \"{{key}}\"? Els serveis HA master_only actius s'aturaran aquí i un altre peer amb quòrum assumirà ACTIVE."
+      "stepDownConfirm": "Cedir el lideratge de \"{{key}}\"? Els serveis HA master_only actius s'aturaran aquí i un altre peer amb quòrum assumirà ACTIVE.",
+      "summaryActive": "CLUSTER ELECTION · Vots: {{votes}}/{{total}} (quòrum {{min}}) · En línia: {{online}}/{{total}}",
+      "summaryStandbyLeader": "CLUSTER ELECTION · Actiu: {{leader}} · Votants en línia: {{online}}/{{total}} (quòrum {{min}})",
+      "summaryNoQuorum": "CLUSTER ELECTION · Sense quòrum · Votants en línia: {{online}}/{{total}} (quòrum {{min}})",
+      "notReadyBadge": "No llest"
     },
     "kernelAdvisor": {
       "warningTitle": "Assessor de Kernel: net.ipv4.ip_nonlocal_bind = 0",

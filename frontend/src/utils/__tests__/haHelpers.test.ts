@@ -10,6 +10,7 @@ import {
   shouldBlockAlwaysOnForOutput,
   shouldShowStandbyArmAction,
   slugifyHaStorageKey,
+  summarizeElectionQuorum,
   validateHaElectionParams,
   validateHaHysteresis,
 } from '../haHelpers';
@@ -156,5 +157,109 @@ describe('haHelpers', () => {
     expect(validateHaElectionParams(2, 5, 1).valid).toBe(false);
     expect(validateHaElectionParams(3, 8, 1).valid).toBe(false); // 8 < 3*3
     expect(validateHaElectionParams(2, 6, 6).valid).toBe(false); // ttl must exceed demote grace
+  });
+
+  it('summarizes election quorum state cleanly for human-facing UI', () => {
+    const baseTrigger = {
+      id: 1,
+      key: 'lab_election',
+      name: 'Lab',
+      trigger_type: 'cluster_election',
+      hold_off_seconds: 3,
+      demote_grace_seconds: 1,
+      flap_window_seconds: 300,
+      flap_threshold: 4,
+      health_enabled: true,
+      is_flapping: false,
+      flap_count_in_window: 0,
+      effective_hold_off: 3,
+    };
+
+    const active = summarizeElectionQuorum({
+      ...baseTrigger,
+      last_state: 'active',
+      runtime_state: 'active',
+      election: {
+        trigger_key: 'lab_election',
+        epoch: 3,
+        votes_granted: 3,
+        quorum_required: 2,
+        voters_total: 3,
+        leader_node_id: 'uuid-1',
+        leader_name: 'test1',
+        lease_remaining_seconds: 9,
+        peer_votes: [
+          { name: 'local', vote_granted: true, reason: 'LEASE_RENEWED' },
+          { name: 'test5', vote_granted: true, reason: 'LEASE_RENEWED' },
+          { name: 'z800', vote_granted: true, reason: 'LEASE_RENEWED' },
+        ],
+      },
+    });
+    expect(active.isActive).toBe(true);
+    expect(active.votesGranted).toBe(3);
+    expect(active.onlineVoters).toBe(3);
+    expect(active.leaderLabel).toBe('test1');
+
+    const standby = summarizeElectionQuorum({
+      ...baseTrigger,
+      last_state: 'standby',
+      runtime_state: 'standby',
+      election: {
+        trigger_key: 'lab_election',
+        epoch: 3,
+        votes_granted: 0,
+        quorum_required: 2,
+        voters_total: 3,
+        leader_node_id: 'uuid-1',
+        leader_name: 'test1',
+        lease_remaining_seconds: 0,
+        peer_votes: [
+          { name: 'local', vote_granted: false, reason: 'LEASE_HELD_BY_OTHER' },
+          { name: 'test1', vote_granted: false, reason: 'LEASE_HELD_BY_OTHER' },
+          { name: 'z800', vote_granted: false, reason: 'LEASE_HELD_BY_OTHER' },
+        ],
+      },
+    });
+    expect(standby.hasLeader).toBe(true);
+    expect(standby.onlineVoters).toBe(3);
+    expect(standby.leaderLabel).toBe('test1');
+
+    const noQuorum = summarizeElectionQuorum({
+      ...baseTrigger,
+      last_state: 'standby',
+      runtime_state: 'standby',
+      election: {
+        trigger_key: 'lab_election',
+        epoch: 3,
+        votes_granted: 0,
+        quorum_required: 2,
+        voters_total: 3,
+        leader_node_id: null,
+        lease_remaining_seconds: 0,
+        peer_votes: [
+          { name: 'local', vote_granted: true, reason: 'LEASE_ACQUIRED' },
+          { name: 'test5', vote_granted: false, reason: 'OFFLINE' },
+          { name: 'z800', vote_granted: false, reason: 'OFFLINE' },
+        ],
+      },
+    });
+    expect(noQuorum.hasLeader).toBe(false);
+    expect(noQuorum.onlineVoters).toBe(1);
+
+    const blocked = summarizeElectionQuorum({
+      ...baseTrigger,
+      last_state: 'standby',
+      runtime_state: 'standby',
+      election: {
+        trigger_key: 'lab_election',
+        epoch: 3,
+        votes_granted: 0,
+        quorum_required: 2,
+        voters_total: 3,
+        lease_remaining_seconds: 0,
+        readiness_blocked_reason: 'build not ready',
+      },
+    });
+    expect(blocked.blockedReason).toBe('build not ready');
   });
 });

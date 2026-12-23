@@ -66,6 +66,7 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [updatingHaId, setUpdatingHaId] = useState<number | null>(null);
   const [expandedPeerIds, setExpandedPeerIds] = useState<Record<number, boolean>>({});
+  const [urlDrafts, setUrlDrafts] = useState<Record<number, string>>({});
 
   const toggleExpanded = (id: number) =>
     setExpandedPeerIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -174,7 +175,7 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
 
   const handleUpdatePeerHa = async (
     peer: RemotePeerNode,
-    patch: Partial<Pick<RemotePeerNode, 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight' | 'node_role'>>
+    patch: Partial<Pick<RemotePeerNode, 'base_url' | 'allow_ha_replication' | 'ha_ssl_sync_enabled' | 'ha_group' | 'ha_weight' | 'node_role'>>
   ) => {
     setUpdatingHaId(peer.id);
     try {
@@ -186,10 +187,26 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
       if (res.ok) {
         await fetchPeers();
       }
+      return res.ok;
     } catch (err) {
       console.error('Error updating remote peer HA consent:', err);
+      return false;
     } finally {
       setUpdatingHaId(null);
+    }
+  };
+
+  const handleSavePeerUrl = async (peer: RemotePeerNode) => {
+    const draft = (urlDrafts[peer.id] ?? peer.base_url).trim().replace(/\/+$/, '');
+    if (!draft || draft === peer.base_url.replace(/\/+$/, '')) return;
+    const ok = await handleUpdatePeerHa(peer, { base_url: draft });
+    if (ok) {
+      setUrlDrafts((prev) => {
+        const next = { ...prev };
+        delete next[peer.id];
+        return next;
+      });
+      await handleSyncNode(peer.id);
     }
   };
 
@@ -504,6 +521,38 @@ export const RemotePeersCard: React.FC<RemotePeersCardProps> = ({ API }) => {
                               title={t('ha.peers.weightTitle', 'HA Peer Weight')}
                               className="w-20 bg-[var(--bg-card)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)]"
                             />
+                            <div className="flex items-center gap-1.5 ml-auto">
+                              <span className="text-[10px] text-text-secondary uppercase font-bold tracking-wider">
+                                {t('settings.peers.endpointUrlLabel', 'Endpoint URL')}
+                              </span>
+                              <input
+                                type="text"
+                                value={urlDrafts[peer.id] ?? peer.base_url}
+                                onChange={(e) =>
+                                  setUrlDrafts((prev) => ({ ...prev, [peer.id]: e.target.value }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSavePeerUrl(peer);
+                                  }
+                                }}
+                                className="w-56 bg-[var(--bg-card)] border border-[var(--glass-border)] rounded px-2 py-0.5 text-[10px] font-mono text-[var(--text-primary)]"
+                              />
+                              <button
+                                type="button"
+                                disabled={
+                                  isUpdatingHa ||
+                                  !(urlDrafts[peer.id] ?? peer.base_url).trim() ||
+                                  (urlDrafts[peer.id] ?? peer.base_url).trim().replace(/\/+$/, '') ===
+                                    peer.base_url.replace(/\/+$/, '')
+                                }
+                                onClick={() => void handleSavePeerUrl(peer)}
+                                className="px-2 py-0.5 bg-brand-blue/10 hover:bg-brand-blue/20 text-brand-blue border border-brand-blue/30 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                {t('settings.peers.saveEndpointBtn', 'Save URL')}
+                              </button>
+                            </div>
                           </div>
 
                           {peer.last_error && (

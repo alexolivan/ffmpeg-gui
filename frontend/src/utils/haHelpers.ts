@@ -24,9 +24,22 @@ export interface HaElectionRuntimeSummary {
   quorum_required: number;
   voters_total: number;
   leader_node_id?: string | null;
+  leader_name?: string | null;
+  readiness_blocked_reason?: string | null;
   lease_remaining_seconds: number;
   quorum_warning?: 'EVEN_QUORUM_NO_FAULT_TOLERANCE' | 'SOLO_ELECTION_NODE' | string | null;
   peer_votes?: HaElectionVotePeerSummary[];
+}
+
+export interface ElectionQuorumSummary {
+  isActive: boolean;
+  votesGranted: number;
+  quorumRequired: number;
+  votersTotal: number;
+  onlineVoters: number;
+  hasLeader: boolean;
+  leaderLabel: string;
+  blockedReason: string | null;
 }
 
 export interface HaTriggerStatus {
@@ -555,4 +568,33 @@ export function formatLockRemainingSeconds(seconds?: number | null): string {
   const mins = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+export function summarizeElectionQuorum(tr: HaTriggerStatus): ElectionQuorumSummary {
+  const runtime = String(tr.runtime_state || tr.last_state || 'standby').toLowerCase();
+  const isActive = runtime === 'active';
+  const el = tr.election;
+  const votersTotal = Math.max(1, el?.voters_total ?? 1);
+  const quorumRequired = Math.max(1, el?.quorum_required ?? 1);
+  const votesGranted = Math.max(0, el?.votes_granted ?? 0);
+  const peerVotes = Array.isArray(el?.peer_votes) ? el!.peer_votes! : [];
+  const onlineVoters =
+    peerVotes.length > 0
+      ? peerVotes.filter((v) => v.reason !== 'OFFLINE').length
+      : isActive
+        ? Math.max(votesGranted, 1)
+        : 0;
+  const rawLeaderId = (el?.leader_node_id || '').trim();
+  const rawLeaderName = (el?.leader_name || '').trim();
+  const shortId = rawLeaderId.length > 10 ? `${rawLeaderId.slice(0, 8)}…` : rawLeaderId;
+  return {
+    isActive,
+    votesGranted,
+    quorumRequired,
+    votersTotal,
+    onlineVoters,
+    hasLeader: Boolean(rawLeaderId),
+    leaderLabel: rawLeaderName || shortId,
+    blockedReason: el?.readiness_blocked_reason || null,
+  };
 }
