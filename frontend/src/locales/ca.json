@@ -3162,6 +3162,8 @@
       "triggerLabel": "Trigger HA",
       "selectTrigger": "Seleccionar trigger...",
       "noTriggersHint": "No hi ha triggers HA configurats. Crea'n un a Configuració -> Xarxa.",
+      "triggerMissingLocal": "no configurat en aquest node",
+      "triggerMissingLocalHint": "El trigger \"{{key}}\" no existeix en aquest node. Selecciona un trigger local vàlid abans de desar.",
       "policyLabel": "Política en Standby",
       "policyMasterOnly": "master_only (Executar NOMÉS al node ACTIVE)",
       "policyAlwaysOn": "always_on (Hot-Standby actiu a tots els nodes)",

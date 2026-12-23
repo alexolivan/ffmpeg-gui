@@ -3162,6 +3162,8 @@
       "triggerLabel": "HA Trigger",
       "selectTrigger": "Select trigger...",
       "noTriggersHint": "No HA triggers configured yet. Create one under Settings -> Network.",
+      "triggerMissingLocal": "not configured on this node",
+      "triggerMissingLocalHint": "Trigger \"{{key}}\" does not exist on this node. Select a valid local trigger before saving.",
       "policyLabel": "Standby Policy",
       "policyMasterOnly": "master_only (Run ONLY on ACTIVE node)",
       "policyAlwaysOn": "always_on (Hot-Standby ready on all nodes)",

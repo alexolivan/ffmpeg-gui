@@ -5160,6 +5160,10 @@ def _post_commit_ha_sync_and_unlock(
         peer_manager.push_ha_service_to_peers(db, service_id=svc.id)
     except Exception as push_err:
         logger.warning(f"Post-save HA service push error for service {svc.id}: {push_err}")
+    try:
+        ha_manager.schedule_service_reconcile(svc.id)
+    except Exception as rec_err:
+        logger.warning(f"Post-save HA lifecycle reconcile error for service {svc.id}: {rec_err}")
     if lock_token_held and svc.ha_uuid:
         try:
             peer_manager.release_ha_edit_lock(db, service_id=svc.id, lock_token=lock_token_held)

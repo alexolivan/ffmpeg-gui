@@ -3162,6 +3162,8 @@
       "triggerLabel": "Trigger HA",
       "selectTrigger": "Seleccionar trigger...",
       "noTriggersHint": "No hay triggers HA configurados. Crea uno en Ajustes -> Red.",
+      "triggerMissingLocal": "no configurado en este nodo",
+      "triggerMissingLocalHint": "El trigger \"{{key}}\" no existe en este nodo. Selecciona un trigger local válido antes de guardar.",
       "policyLabel": "Política en Standby",
       "policyMasterOnly": "master_only (Ejecutar SOLO en nodo ACTIVE)",
       "policyAlwaysOn": "always_on (Hot-Standby activo en todos los nodos)",

@@ -866,6 +866,70 @@ class TestHaRestApiRbacAndCli(unittest.TestCase):
             rc = cli_mod.main(["--url", "http://127.0.0.1:8000", "--db", self.db_path, "--json", "status"])
             self.assertEqual(rc, 0)
 
+    def test_reconcile_service_lifecycle_starts_on_active_and_stops_on_standby(self):
+        import asyncio
+        from core.ha_manager import TriggerRuntimeState
+
+        with self.TestSession() as db:
+            db.add(HATrigger(key="t_act", name="Active", trigger_type="cluster_election", last_state="active"))
+            db.add(HATrigger(key="t_stb", name="Standby", trigger_type="cluster_election", last_state="standby"))
+            db.add(
+                Service(
+                    id=401,
+                    name="ArmedOnActive",
+                    service_type="icecast_server",
+                    config={},
+                    status="stopped",
+                    ha_enabled=True,
+                    ha_trigger_key="t_act",
+                    ha_policy="master_only",
+                    ha_desired_running=True,
+                )
+            )
+            db.add(
+                Service(
+                    id=402,
+                    name="DisarmedOnActive",
+                    service_type="icecast_server",
+                    config={},
+                    status="stopped",
+                    ha_enabled=True,
+                    ha_trigger_key="t_act",
+                    ha_policy="master_only",
+                    ha_desired_running=False,
+                )
+            )
+            db.commit()
+
+        self.ha._runtime["t_act"] = TriggerRuntimeState(key="t_act", committed_state="active", runtime_state="active")
+        self.ha._runtime["t_stb"] = TriggerRuntimeState(key="t_stb", committed_state="standby", runtime_state="standby")
+
+        async def _run():
+            r_start = await self.ha.reconcile_service_lifecycle(401)
+            self.assertEqual(r_start, "started")
+            with self.TestSession() as db:
+                self.assertEqual(db.get(Service, 401).status, "running")
+
+            # Disarmed service MUST NOT start even on ACTIVE trigger
+            r_disarmed = await self.ha.reconcile_service_lifecycle(402)
+            self.assertEqual(r_disarmed, "noop")
+            with self.TestSession() as db:
+                self.assertEqual(db.get(Service, 402).status, "stopped")
+
+            # Moving running service to STANDBY trigger stops it with ha_demotion
+            with self.TestSession() as db:
+                s = db.get(Service, 401)
+                s.ha_trigger_key = "t_stb"
+                db.commit()
+            r_stop = await self.ha.reconcile_service_lifecycle(401)
+            self.assertEqual(r_stop, "stopped")
+            with self.TestSession() as db:
+                s = db.get(Service, 401)
+                self.assertEqual(s.status, "stopped")
+                self.assertTrue(s.ha_desired_running)
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

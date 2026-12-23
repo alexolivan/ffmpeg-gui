@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.15] - 2026-12-23
+
+### Fixed
+- **Immediate HA `master_only` Lifecycle Reconciliation (`backend/core/ha_manager.py`, `backend/main.py`, `backend/core/ha_replication.py`)**: Added `reconcile_service_lifecycle` / `schedule_service_reconcile` so saving or replicating a trigger reassignment immediately starts an armed `master_only` service if the target trigger is already `ACTIVE` (or stops it with `ha_demotion=True` if moved to `STANDBY`) without waiting for a future transition edge.
+- **Missing Local Trigger Dropdown Trap (`frontend/src/components/forms/ServiceHaSection.tsx`, `en`/`es`/`ca` locales)**: Displayed a disabled warning `<option>` and explanatory banner whenever a service references an `ha_trigger_key` that does not exist on the local node, preventing the browser from silently showing the first local trigger while submitting the stale key.
+
 ## [3.5.14] - 2026-12-23
 
 ### Fixed

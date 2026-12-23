@@ -98,6 +98,9 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
     });
   };
 
+  const isTriggerMissing =
+    Boolean(haTriggerKey) && !effectiveTriggers.some((tr) => tr.key === haTriggerKey);
+
   const showBuildGuidance =
     Boolean(haEnabled) &&
     !exemptFromBuildCheck &&
@@ -148,6 +151,11 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
                 onChange={(e) => onChange({ ha_trigger_key: e.target.value })}
                 className="w-full bg-[var(--input-bg)] border border-[var(--glass-border)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-primary)] font-mono focus:border-brand-orange outline-none"
               >
+                {isTriggerMissing && (
+                  <option value={haTriggerKey} disabled>
+                    ⚠ {haTriggerKey} — {t('ha.form.triggerMissingLocal', 'not configured on this node')}
+                  </option>
+                )}
                 {(!haTriggerKey || effectiveTriggers.length === 0) && (
                   <option value="" disabled={effectiveTriggers.length > 0}>
                     {t('ha.form.selectTrigger', 'Select trigger...')}
@@ -159,6 +167,15 @@ export const ServiceHaSection: React.FC<ServiceHaSectionProps> = ({
                   </option>
                 ))}
               </select>
+              {isTriggerMissing && (
+                <p className="text-[10px] text-amber-400 mt-1">
+                  {t(
+                    'ha.form.triggerMissingLocalHint',
+                    'Trigger "{{key}}" does not exist on this node. Select a valid local trigger before saving.',
+                    { key: haTriggerKey }
+                  )}
+                </p>
+              )}
               {effectiveTriggers.length === 0 && (
                 <p className="text-[10px] text-amber-400 mt-1">
                   {t(

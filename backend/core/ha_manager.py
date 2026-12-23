@@ -165,6 +165,7 @@ class HAManager:
         self._runtime: Dict[str, TriggerRuntimeState] = {}
         self._monitor_task: Optional[asyncio.Task] = None
         self._stop_event: Optional[asyncio.Event] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._transition_lock = asyncio.Lock()
 
     def configure(self, db_session_factory: Callable, process_manager: Any = None, election_coordinator: Any = None) -> None:
@@ -178,6 +179,7 @@ class HAManager:
 
     def reset_runtime_state(self) -> None:
         self._runtime.clear()
+        self._loop = None
 
     @staticmethod
     def _effective_hold_off(trigger_row: Any, is_flapping: bool) -> int:
@@ -514,6 +516,7 @@ class HAManager:
     async def start_monitor_loop(self) -> None:
         if self._monitor_task and not self._monitor_task.done():
             return
+        self._loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
         self._monitor_task = asyncio.create_task(self._monitor_loop())
         logger.info("HAManager trigger monitor loop started (interval=%.1fs).", _POLL_INTERVAL_SECONDS)
@@ -528,6 +531,7 @@ class HAManager:
             except asyncio.CancelledError:
                 pass
         self._monitor_task = None
+        self._loop = None
 
     async def _monitor_loop(self) -> None:
         while self._stop_event and not self._stop_event.is_set():
@@ -824,6 +828,98 @@ class HAManager:
                         await self.process_manager.stop_process(sid)
                     except Exception as exc:
                         logger.error("HAManager failed stopping master_only service %s on trigger %s -> STANDBY: %s", sid, key, exc)
+
+    async def reconcile_service_lifecycle(self, service_id: int) -> str:
+        """Align a single HA master_only service immediately with its trigger's current state."""
+        if not self.db_session_factory or not self.process_manager:
+            return "noop"
+
+        async with self._transition_lock:
+            try:
+                from database.models import Service
+            except ImportError:
+                from backend.database.models import Service
+
+            with self.db_session_factory() as db:
+                svc = db.query(Service).filter(Service.id == service_id).first()
+                if (
+                    not svc
+                    or not bool(getattr(svc, "ha_enabled", False))
+                    or str(getattr(svc, "ha_policy", "master_only") or "master_only").lower() != "master_only"
+                ):
+                    return "noop"
+                trig_key = getattr(svc, "ha_trigger_key", None)
+                desired_running = bool(getattr(svc, "ha_desired_running", True))
+                svc_name = svc.name
+                svc_status = svc.status
+                storage_ids = _extract_service_file_storage_ids(
+                    (svc.config or {}).get("output_config") or getattr(svc, "output_config", None)
+                )
+
+            trig_state = self.get_trigger_state(trig_key)
+            is_live = (
+                service_id in getattr(self.process_manager, "processes", {})
+                or service_id in getattr(self.process_manager, "reattached_pids", {})
+                or service_id in getattr(self.process_manager, "pending_restarts", {})
+                or svc_status in ("running", "restarting")
+            )
+
+            if trig_state == "active" and desired_running and not is_live:
+                if storage_ids:
+                    await self._rescan_storages_before_start(storage_ids, set())
+                try:
+                    await self.process_manager.start_process(service_id, is_restart=False)
+                    self._audit_event(
+                        action="HA_SERVICE_FAILOVER_START",
+                        target_type="service",
+                        target_id=str(service_id),
+                        target_name=svc_name,
+                        summary=f"Started HA master_only service '{svc_name}' to match ACTIVE trigger '{trig_key}'.",
+                    )
+                    return "started"
+                except Exception as exc:
+                    logger.error(
+                        "HAManager failed reconciling start for master_only service %s (trigger=%s): %s",
+                        service_id,
+                        trig_key,
+                        exc,
+                    )
+                    return "error"
+
+            if trig_state != "active" and is_live:
+                try:
+                    await self.process_manager.stop_process(service_id, ha_demotion=True)
+                    self._audit_event(
+                        action="HA_SERVICE_FAILOVER_STOP",
+                        target_type="service",
+                        target_id=str(service_id),
+                        target_name=svc_name,
+                        summary=f"Stopped HA master_only service '{svc_name}' to match STANDBY trigger '{trig_key}'.",
+                    )
+                    return "stopped"
+                except TypeError:
+                    await self.process_manager.stop_process(service_id)
+                    return "stopped"
+                except Exception as exc:
+                    logger.error(
+                        "HAManager failed reconciling stop for master_only service %s (trigger=%s): %s",
+                        service_id,
+                        trig_key,
+                        exc,
+                    )
+                    return "error"
+
+            return "noop"
+
+    def schedule_service_reconcile(self, service_id: int) -> None:
+        """Schedule non-blocking lifecycle reconciliation on the main asyncio loop."""
+        loop = self._loop
+        if loop is None or not loop.is_running() or self.process_manager is None:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self.reconcile_service_lifecycle(service_id), loop)
+        except Exception as exc:
+            logger.warning("Failed scheduling HA lifecycle reconcile for service %s: %s", service_id, exc)
 
     async def _rescan_storages_before_start(self, storage_ids: List[int], already_done: Set[int]) -> None:
         if not self.db_session_factory:

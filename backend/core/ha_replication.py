@@ -1426,6 +1426,15 @@ def apply_inbound_ha_service_sync(
 
     db.commit()
 
+    try:
+        try:
+            from core.ha_manager import ha_manager
+        except ImportError:
+            from backend.core.ha_manager import ha_manager
+        ha_manager.schedule_service_reconcile(svc.id)
+    except Exception:
+        pass
+
     audit_logger.log(
         action="HA_SERVICE_REPLICATED",
         target_type="service",
