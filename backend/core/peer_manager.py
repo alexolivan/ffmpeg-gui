@@ -59,9 +59,248 @@ class PeerManager:
         self._peer_parity_cache: Dict[int, Dict[str, Any]] = {}
         self._rpc_db_lock = threading.Lock()
         self._election_coordinator: Any = None
+        self._witness_beacon_last_probe: Dict[str, float] = {}
+        self._witness_probe_lock = threading.Lock()
 
     def set_election_coordinator(self, coordinator: Any) -> None:
         self._election_coordinator = coordinator
+
+    @staticmethod
+    def _build_witness_candidate_urls(
+        scheme: str,
+        port: int,
+        ips: List[str],
+        sender_ip: Optional[str] = None,
+    ) -> List[str]:
+        norm_scheme = "http" if str(scheme or "https").strip().lower() == "http" else "https"
+        try:
+            norm_port = int(port)
+        except (TypeError, ValueError):
+            return []
+        if norm_port < 1 or norm_port > 65535:
+            return []
+
+        import ipaddress
+        local_nets = []
+        try:
+            from core.discovery_beacon import get_advertisable_interfaces
+            for iface in get_advertisable_interfaces():
+                try:
+                    local_nets.append(ipaddress.IPv4Interface(f"{iface['ip']}/{iface['netmask']}").network)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        allow_loopback = bool(sender_ip and str(sender_ip).startswith("127."))
+        raw_candidates: List[str] = []
+        if sender_ip:
+            raw_candidates.append(str(sender_ip).strip())
+        for ip_item in ips or []:
+            if isinstance(ip_item, str) and ip_item.strip():
+                raw_candidates.append(ip_item.strip())
+
+        same_subnet: List[str] = []
+        other: List[str] = []
+        seen = set()
+        for ip_str in raw_candidates:
+            if ip_str in seen:
+                continue
+            try:
+                ip_obj = ipaddress.IPv4Address(ip_str)
+            except ValueError:
+                continue
+            if ip_obj.is_unspecified or ip_obj.is_multicast:
+                continue
+            if ip_obj.is_loopback and not allow_loopback:
+                continue
+            seen.add(ip_str)
+            url = f"{norm_scheme}://{ip_str}:{norm_port}"
+            if any(ip_obj in net for net in local_nets):
+                same_subnet.append(url)
+            else:
+                other.append(url)
+        return same_subnet + other
+
+    def _verify_and_update_witness_endpoint(
+        self,
+        db_session: Any,
+        node: Any,
+        candidate_urls: List[str],
+        source: str,
+        announced_node_id: Optional[str] = None,
+    ) -> Tuple[bool, Optional[str]]:
+        if str(getattr(node, "node_role", "member") or "member").strip().lower() != "voter_only":
+            return False, None
+
+        for url in candidate_urls:
+            t0 = time.time()
+            ok, res, _err = self._send_encrypted_rpc_direct(
+                url,
+                node.token_id,
+                node.secret_key,
+                {"action": "PING"},
+                timeout=3,
+            )
+            if not ok or not isinstance(res, dict):
+                continue
+            if res.get("status") != "OK":
+                continue
+            if str(res.get("node_role", "")).strip().lower() != "voter_only":
+                continue
+            if announced_node_id and str(res.get("ha_node_id") or "") != str(announced_node_id):
+                continue
+
+            latency_ms = int((time.time() - t0) * 1000)
+            old_url = node.base_url
+            changed = url != old_url
+            node.base_url = url
+            node.status = "online"
+            node.latency_ms = latency_ms
+            node.last_seen = datetime.datetime.utcnow()
+            node.last_error = None
+            node.cached_services_json = []
+            db_session.commit()
+
+            if changed:
+                logger.info(
+                    "Updated voter_only witness '%s' endpoint (%s): %s -> %s",
+                    node.name,
+                    source,
+                    old_url,
+                    url,
+                )
+                try:
+                    try:
+                        from core.audit_logger import audit_logger
+                    except ImportError:
+                        from backend.core.audit_logger import audit_logger
+                    audit_logger.log(
+                        action="HA_WITNESS_ENDPOINT_UPDATED",
+                        target_type="system",
+                        target_id=str(node.id),
+                        target_name=node.name,
+                        details=f"Witness '{node.name}' endpoint updated via {source}: {old_url} -> {url}",
+                        structured_diff={"source": source, "old_base_url": old_url, "new_base_url": url},
+                        channel="system",
+                        username="ha-monitor",
+                    )
+                except Exception as audit_err:
+                    logger.debug("Witness endpoint audit log failed softly: %s", audit_err)
+            return changed, url
+
+        return False, None
+
+    def handle_quorator_beacon(
+        self,
+        db_session: Any,
+        payload: Dict[str, Any],
+        sender_ip: str,
+        cooldown_seconds: float = 8.0,
+    ) -> List[Dict[str, Any]]:
+        """Process an inbound UDP beacon from ffmpeg-gui-quorator and verify matching voter_only peers via encrypted PING."""
+        if not isinstance(payload, dict) or payload.get("app") != "ffmpeg-gui-quorator":
+            return []
+        token_ids = payload.get("token_ids")
+        if not isinstance(token_ids, list) or not token_ids:
+            return []
+
+        clean_tokens = [str(t).strip() for t in token_ids if isinstance(t, str) and t.strip()]
+        if not clean_tokens:
+            return []
+
+        candidate_urls = self._build_witness_candidate_urls(
+            scheme=payload.get("scheme", "https"),
+            port=payload.get("port", 9443),
+            ips=payload.get("ips") if isinstance(payload.get("ips"), list) else [],
+            sender_ip=sender_ip,
+        )
+        if not candidate_urls:
+            return []
+
+        announced_node_id = str(payload.get("node_id") or "").strip() or None
+        nodes = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.node_role == "voter_only", PeerRemoteNode.token_id.in_(clean_tokens))
+            .all()
+        )
+        if not nodes:
+            return []
+
+        now = time.monotonic()
+        results: List[Dict[str, Any]] = []
+        for node in nodes:
+            if node.status == "online" and node.base_url in candidate_urls:
+                continue
+            with self._witness_probe_lock:
+                last_probe = self._witness_beacon_last_probe.get(node.token_id, 0.0)
+                if last_probe > 0.0 and (now - last_probe) < cooldown_seconds:
+                    continue
+                self._witness_beacon_last_probe[node.token_id] = now
+
+            updated, new_url = self._verify_and_update_witness_endpoint(
+                db_session=db_session,
+                node=node,
+                candidate_urls=candidate_urls,
+                source="udp_beacon",
+                announced_node_id=announced_node_id,
+            )
+            if new_url:
+                results.append({"node_id": node.id, "updated": updated, "base_url": new_url})
+        return results
+
+    def handle_witness_announce(
+        self,
+        db_session: Any,
+        token_id: Optional[str],
+        encrypted_pkg: Dict[str, Any],
+        client_ip: Optional[str] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        """Handle encrypted unicast HA_WITNESS_ANNOUNCE from a voter_only Quorator witness."""
+        clean_token_id = str(token_id or "").strip()
+        if not clean_token_id:
+            return 400, {"detail": "Missing X-Peer-Key-ID header"}
+
+        node = (
+            db_session.query(PeerRemoteNode)
+            .filter(PeerRemoteNode.token_id == clean_token_id, PeerRemoteNode.node_role == "voter_only")
+            .first()
+        )
+        if not node:
+            return 401, {"detail": "Unknown voter_only witness token"}
+
+        try:
+            req = PeerCrypto.decrypt_payload(encrypted_pkg, node.secret_key)
+        except Exception as exc:
+            return 401, {"detail": f"Decryption / Authentication failed: {exc}"}
+
+        if req.get("action") != "HA_WITNESS_ANNOUNCE":
+            return 403, {"detail": "Expected HA_WITNESS_ANNOUNCE action"}
+
+        candidate_urls = self._build_witness_candidate_urls(
+            scheme=req.get("scheme", "https"),
+            port=req.get("port", 9443),
+            ips=req.get("ips") if isinstance(req.get("ips"), list) else [],
+            sender_ip=client_ip,
+        )
+        if not candidate_urls:
+            return 400, {"detail": "No valid candidate witness endpoints"}
+
+        updated, verified_url = self._verify_and_update_witness_endpoint(
+            db_session=db_session,
+            node=node,
+            candidate_urls=candidate_urls,
+            source="unicast_announce",
+            announced_node_id=str(req.get("node_id") or "").strip() or None,
+        )
+        if not verified_url:
+            return 502, {"detail": "Failed to verify announced witness endpoint via encrypted PING"}
+
+        enc_res = PeerCrypto.encrypt_payload(
+            {"status": "OK", "updated": updated, "base_url": verified_url},
+            node.secret_key,
+        )
+        return 200, enc_res
 
     def get_active_remote_lease_count(self, service_id: int) -> int:
         self.purge_expired_leases()

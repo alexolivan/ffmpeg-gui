@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.13] - 2026-12-23
+
+### Added
+- **DHCP-Resilient Quorator Witness Discovery & Encrypted Announce (`discovery_beacon.py`, `peer_manager.py`, `main.py`)**:
+  - Extended `DiscoveryBeaconService` with an `on_quorator_beacon` callback for `app == "ffmpeg-gui-quorator"` UDP beacons on port `59990`, dispatching non-blockingly to `PeerManager.handle_quorator_beacon`.
+  - Added public encrypted endpoint `POST /api/peer-federation/v1/witness-announce` (`PeerManager.handle_witness_announce`) for routed VLAN/VPN witness announcements using existing `X-Peer-Key-ID` + `PeerCrypto` AES-256-GCM credentials.
+  - Enforced anti-spoofing verification via encrypted `PING` (`node_role == "voter_only"`, matching `ha_node_id`) before updating `PeerRemoteNode.base_url` and recording `HA_WITNESS_ENDPOINT_UPDATED` in `AuditLog` (`channel="system"`).
+  - Allowed updating `base_url` via `PUT /api/peers/remote-nodes/{node_id}`.
+
 ## [3.5.12] - 2026-12-22
 
 ### Fixed

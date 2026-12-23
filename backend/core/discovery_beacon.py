@@ -8,7 +8,7 @@ import socket
 import logging
 import ipaddress
 import threading
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Callable
 
 logger = logging.getLogger("DiscoveryBeacon")
 
@@ -254,17 +254,28 @@ class DiscoveryBeaconService:
     Broadcasts node identity and status across the local network so companion scanner
     utilities can discover the appliance without manual IP discovery.
     """
-    def __init__(self, db_session_factory=None, port: int = 59990, interval: float = 4.0):
+    def __init__(
+        self,
+        db_session_factory=None,
+        port: int = 59990,
+        interval: float = 4.0,
+        on_quorator_beacon: Optional[Callable[[Dict[str, Any], str], None]] = None,
+    ):
         self.db_session_factory = db_session_factory
         self.port = port
         self.interval = interval
         self.node_id = get_node_id()
+        self._on_quorator_beacon = on_quorator_beacon
 
         self._running = False
         self._stop_event = threading.Event()
         self._sock: Optional[socket.socket] = None
         self._broadcast_thread: Optional[threading.Thread] = None
         self._listener_thread: Optional[threading.Thread] = None
+
+    def set_quorator_beacon_handler(self, handler: Optional[Callable[[Dict[str, Any], str], None]]) -> None:
+        """Register or replace the callback invoked on inbound ffmpeg-gui-quorator UDP beacons."""
+        self._on_quorator_beacon = handler
 
     def is_running(self) -> bool:
         return self._running
@@ -490,10 +501,21 @@ class DiscoveryBeaconService:
                     continue
                 try:
                     msg = json.loads(data.decode("utf-8", errors="ignore"))
-                    if isinstance(msg, dict) and msg.get("cmd") == "DISCOVER_QUERY":
+                    if not isinstance(msg, dict):
+                        continue
+                    if msg.get("cmd") == "DISCOVER_QUERY":
                         if self.is_enabled():
                             logger.debug(f"Received DISCOVER_QUERY from {addr}, replying...")
                             self.send_beacon(target_addr=addr)
+                    elif msg.get("app") == "ffmpeg-gui-quorator" and self._on_quorator_beacon is not None:
+                        sender_ip = addr[0] if addr else ""
+                        cb = self._on_quorator_beacon
+                        threading.Thread(
+                            target=self._dispatch_quorator_beacon,
+                            args=(cb, msg, sender_ip),
+                            name="QuoratorBeacon-Dispatch",
+                            daemon=True,
+                        ).start()
                 except Exception:
                     pass
             except socket.timeout:
@@ -503,3 +525,14 @@ class DiscoveryBeaconService:
                     break
                 logger.debug(f"Discovery listener socket error: {e}")
                 time.sleep(0.5)
+
+    @staticmethod
+    def _dispatch_quorator_beacon(
+        cb: Callable[[Dict[str, Any], str], None],
+        payload: Dict[str, Any],
+        sender_ip: str,
+    ) -> None:
+        try:
+            cb(payload, sender_ip)
+        except Exception as exc:
+            logger.debug(f"Quorator beacon callback error: {exc}")

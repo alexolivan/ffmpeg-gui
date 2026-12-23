@@ -322,7 +322,7 @@ class AuthBarrierMiddleware(BaseHTTPMiddleware):
             or path in ("/api/auth/status", "/auth/status")
             or path in ("/login", "/api/auth/login")
             or path in ("/logout", "/api/auth/logout")
-            or path in ("/api/peers/rpc", "/api/peer-federation/v1/rpc")
+            or path in ("/api/peers/rpc", "/api/peer-federation/v1/rpc", "/api/peer-federation/v1/witness-announce")
             or path in ("/docs", "/openapi.json", "/redoc")
             or path in ("/metrics", "/api/metrics")
             or path.startswith("/api/ha/health/")
@@ -925,6 +925,7 @@ class PeerRemoteNodeCreate(BaseModel):
 
 class PeerRemoteNodeUpdate(BaseModel):
     name: Optional[str] = None
+    base_url: Optional[str] = None
     allow_ha_replication: Optional[bool] = None
     ha_ssl_sync_enabled: Optional[bool] = None
     ha_group: Optional[str] = None
@@ -1845,8 +1846,7 @@ def update_settings(settings_in: SettingsUpdate, request: Request, db: Session =
     if settings.discovery_beacon_enabled:
         if discovery_beacon_service is None or not discovery_beacon_service.is_running():
             try:
-                from core.discovery_beacon import DiscoveryBeaconService
-                discovery_beacon_service = DiscoveryBeaconService(db_session_factory=SessionLocal)
+                discovery_beacon_service = _create_discovery_beacon_service()
                 discovery_beacon_service.start()
             except Exception as e:
                 logger.warning(f"Failed to start discovery beacon: {e}")
@@ -2446,8 +2446,7 @@ def import_backup_json(payload: BackupImportPayload, db: Session = Depends(get_d
             if beacon_enabled:
                 if discovery_beacon_service is None or not discovery_beacon_service.is_running():
                     try:
-                        from core.discovery_beacon import DiscoveryBeaconService
-                        discovery_beacon_service = DiscoveryBeaconService(db_session_factory=SessionLocal)
+                        discovery_beacon_service = _create_discovery_beacon_service()
                         discovery_beacon_service.start()
                     except Exception as e:
                         logger.warning(f"Failed to start discovery beacon on backup import: {e}")
@@ -5890,7 +5889,7 @@ async def startup_event():
                 beacon_enabled = bool(sys_set.discovery_beacon_enabled)
                 
         if beacon_enabled:
-            discovery_beacon_service = DiscoveryBeaconService(db_session_factory=SessionLocal, port=beacon_port)
+            discovery_beacon_service = _create_discovery_beacon_service(port=beacon_port)
             discovery_beacon_service.start()
     except Exception as e:
         logger.warning(f"Failed to start discovery beacon on startup: {e}")
@@ -12599,6 +12598,50 @@ async def peer_federation_rpc(
         raise HTTPException(status_code=status_code, detail=res.get("detail", "Peer RPC error"))
     return res
 
+def _handle_inbound_quorator_beacon(payload: dict, sender_ip: str) -> None:
+    try:
+        with SessionLocal() as bdb:
+            peer_manager.handle_quorator_beacon(bdb, payload, sender_ip)
+    except Exception as exc:
+        logger.debug(f"Quorator beacon handling error: {exc}")
+
+
+def _create_discovery_beacon_service(port: int = 59990):
+    from core.discovery_beacon import DiscoveryBeaconService
+    return DiscoveryBeaconService(
+        db_session_factory=SessionLocal,
+        port=port,
+        on_quorator_beacon=_handle_inbound_quorator_beacon,
+    )
+
+
+@app.post("/api/peer-federation/v1/witness-announce")
+async def peer_witness_announce(
+    request: Request,
+    db: Session = Depends(get_db),
+    x_peer_key_id: Optional[str] = Header(None, alias="X-Peer-Key-ID"),
+):
+    if not x_peer_key_id:
+        raise HTTPException(status_code=400, detail="Missing X-Peer-Key-ID header")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Body must be a JSON object")
+
+    status_code, res = await asyncio.to_thread(
+        peer_manager.handle_witness_announce,
+        db,
+        x_peer_key_id,
+        body,
+        request.client.host if request.client else None,
+    )
+    if status_code != 200:
+        raise HTTPException(status_code=status_code, detail=res.get("detail", "Witness announce error"))
+    return res
+
+
 @app.get("/api/peers/candidate-endpoints")
 def get_peer_candidate_endpoints(
     request: Request,
@@ -12811,6 +12854,11 @@ def update_peer_remote_node(node_id: int, req: PeerRemoteNodeUpdate, db: Session
         if not req.name.strip():
             raise HTTPException(status_code=400, detail="Node name cannot be empty")
         node.name = req.name.strip()
+    if req.base_url is not None:
+        cleaned_url = req.base_url.strip().rstrip("/")
+        if not cleaned_url.lower().startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="base_url must start with http:// or https://")
+        node.base_url = cleaned_url
     if req.node_role is not None:
         node.node_role = _normalize_peer_node_role(req.node_role)
     eff_role = str(getattr(node, "node_role", "member") or "member").lower()
