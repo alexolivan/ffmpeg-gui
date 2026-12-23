@@ -1254,35 +1254,56 @@ def apply_inbound_ha_service_sync(
                 "incoming_revision": incoming_rev,
             }
         if local_rev == incoming_rev:
-            if (svc.ha_config_hash or "") == incoming_hash and (svc.ha_sync_state or "synced") == "synced":
+            stored_hash = svc.ha_config_hash or ""
+            if stored_hash == incoming_hash and (svc.ha_sync_state or "synced") == "synced":
                 return {
                     "status": "ALREADY_SYNCED",
                     "service_id": svc.id,
                     "ha_uuid": ha_uuid,
                     "ha_revision": local_rev,
                 }
-            if svc.ha_config_hash and svc.ha_config_hash != incoming_hash:
-                svc.ha_sync_state = "sync_conflict"
-                svc.ha_sync_error = (
-                    f"Split-brain conflict at revision v{incoming_rev} with '{source_peer_name}'."
-                )
+            fresh_local_hash = stored_hash
+            try:
+                fresh_local_hash = serialize_ha_service_payload(db, svc, strict=False)["ha_config_hash"]
+            except Exception:
+                pass
+            if fresh_local_hash == incoming_hash:
+                svc.ha_config_hash = fresh_local_hash
+                svc.ha_sync_state = "synced"
+                svc.ha_sync_error = None
                 db.commit()
-                audit_logger.log(
-                    action="HA_SERVICE_SYNC_CONFLICT",
-                    target_type="service",
-                    target_id=str(svc.id),
-                    target_name=svc.name,
-                    channel="system",
-                    username=source_peer_name,
-                    ip_address=source_ip,
-                    details=svc.ha_sync_error,
-                    structured_diff={
-                        "ha_uuid": ha_uuid,
-                        "ha_revision": incoming_rev,
-                        "local_hash": svc.ha_config_hash,
-                        "incoming_hash": incoming_hash,
-                    },
+                return {
+                    "status": "ALREADY_SYNCED",
+                    "service_id": svc.id,
+                    "ha_uuid": ha_uuid,
+                    "ha_revision": local_rev,
+                    "healed_hash": True,
+                }
+            if stored_hash and fresh_local_hash != incoming_hash:
+                err_msg = f"Split-brain conflict at revision v{incoming_rev} with '{source_peer_name}'."
+                already_conflicted = (
+                    svc.ha_sync_state == "sync_conflict" and svc.ha_sync_error == err_msg
                 )
+                svc.ha_sync_state = "sync_conflict"
+                svc.ha_sync_error = err_msg
+                db.commit()
+                if not already_conflicted:
+                    audit_logger.log(
+                        action="HA_SERVICE_SYNC_CONFLICT",
+                        target_type="service",
+                        target_id=str(svc.id),
+                        target_name=svc.name,
+                        channel="system",
+                        username=source_peer_name,
+                        ip_address=source_ip,
+                        details=svc.ha_sync_error,
+                        structured_diff={
+                            "ha_uuid": ha_uuid,
+                            "ha_revision": incoming_rev,
+                            "local_hash": fresh_local_hash,
+                            "incoming_hash": incoming_hash,
+                        },
+                    )
                 return {
                     "status": "SYNC_CONFLICT",
                     "service_id": svc.id,

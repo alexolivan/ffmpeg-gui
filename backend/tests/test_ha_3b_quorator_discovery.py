@@ -184,6 +184,42 @@ class Ha3bQuoratorDiscoverySuite(unittest.TestCase):
             self.assertEqual(r_put.status_code, 200, r_put.text)
             self.assertEqual(r_put.json()["base_url"], "https://quorator.local:9443")
 
+    def test_04_witness_online_offline_audit_transitions_only(self):
+        class _FakeResp:
+            def __init__(self, status_code, body):
+                self.status_code = status_code
+                self._body = body
+                self.text = str(body)
+
+            def json(self):
+                return self._body
+
+        ok_resp = _FakeResp(
+            200,
+            PeerCrypto.encrypt_payload({"status": "OK", "node_role": "voter_only"}, self.secret_key),
+        )
+        fail_resp = _FakeResp(503, {"detail": "down"})
+
+        with self.TestSession() as db, patch("core.audit_logger.audit_logger.log") as mock_audit:
+            # offline -> online logs HA_WITNESS_ONLINE
+            with patch("core.peer_manager.requests.post", return_value=ok_resp):
+                ok, _ = peer_manager.sync_remote_node(db, 1)
+                self.assertTrue(ok)
+                # online -> online does NOT emit duplicate log
+                ok, _ = peer_manager.sync_remote_node(db, 1)
+                self.assertTrue(ok)
+
+            # online -> offline logs HA_WITNESS_OFFLINE
+            with patch("core.peer_manager.requests.post", return_value=fail_resp):
+                ok, _ = peer_manager.sync_remote_node(db, 1)
+                self.assertFalse(ok)
+                # offline -> offline does NOT emit duplicate log
+                ok, _ = peer_manager.sync_remote_node(db, 1)
+                self.assertFalse(ok)
+
+            actions = [c.kwargs["action"] for c in mock_audit.call_args_list]
+            self.assertEqual(actions, ["HA_WITNESS_ONLINE", "HA_WITNESS_OFFLINE"])
+
 
 if __name__ == "__main__":
     unittest.main()

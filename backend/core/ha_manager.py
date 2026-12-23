@@ -617,11 +617,12 @@ class HAManager:
                 trow = tdb.query(HATrigger).filter(HATrigger.key == key).first()
                 if not trow:
                     return {"status": "NOT_FOUND"}
-                local_nid, _ = get_local_ha_node_info(tdb)
+                local_nid, local_nname = get_local_ha_node_info(tdb)
                 return coord.initiate_step_down(
                     tdb,
                     trow,
                     local_node_id=local_nid,
+                    local_node_name=local_nname,
                     peer_manager=peer_manager,
                     reason=reason,
                     actor=actor,
@@ -672,7 +673,7 @@ class HAManager:
             def _eval_elections() -> Dict[str, Tuple[bool, bool]]:
                 out: Dict[str, Tuple[bool, bool]] = {}
                 with self.db_session_factory() as edb:
-                    local_nid, _ = get_local_ha_node_info(edb)
+                    local_nid, local_nname = get_local_ha_node_info(edb)
                     local_w = get_local_ha_weight(edb)
                     for e_key, comm_s in election_items:
                         etrow = edb.query(HATrigger).filter(HATrigger.key == e_key).first()
@@ -681,6 +682,7 @@ class HAManager:
                                 edb,
                                 etrow,
                                 local_node_id=local_nid,
+                                local_node_name=local_nname,
                                 local_weight=local_w,
                                 committed_state=comm_s,
                                 peer_manager=peer_manager,
@@ -725,7 +727,9 @@ class HAManager:
             await self._on_trigger_transition(key, old_s, new_s)
 
         for pkey in preempt_keys:
-            await self.step_down_trigger(pkey, actor="ha-monitor", reason="preempt")
+            snap = self._get_election_coordinator().get_election_snapshot(pkey) or {}
+            sd_reason = "not_ready" if snap.get("readiness_blocked_reason") else "preempt"
+            await self.step_down_trigger(pkey, actor="ha-monitor", reason=sd_reason)
 
         return transitions
 

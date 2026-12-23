@@ -53,7 +53,51 @@ class ElectionRuntimeState:
     cold_start_yielded_once: bool = False
     preempt_requested_streak: int = 0
     was_active_leader: bool = False
+    readiness_blocked_reason: Optional[str] = None
     peer_votes: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def evaluate_trigger_local_readiness(db: Any, trigger_key: str) -> Tuple[bool, Optional[str]]:
+    """Verify local node readiness for all HA master_only services linked to trigger_key."""
+    if not hasattr(db, "query"):
+        return True, None
+    try:
+        from database.models import Service, SoftwareBuild
+        from core.ha_parity import resolve_service_build_id
+    except ImportError:
+        from backend.database.models import Service, SoftwareBuild
+        from backend.core.ha_parity import resolve_service_build_id
+
+    services = (
+        db.query(Service)
+        .filter(
+            Service.ha_enabled == True,
+            Service.ha_trigger_key == trigger_key,
+            Service.ha_policy == "master_only",
+        )
+        .all()
+    )
+    if not services:
+        return True, None
+
+    for svc in services:
+        if (getattr(svc, "ha_sync_state", None) or "synced") == "sync_error":
+            return False, f"HA service '{svc.name}' is in sync_error"
+        stype = (getattr(svc, "service_type", None) or "ffmpeg_stream").strip()
+        if stype != "desktop":
+            build_id = resolve_service_build_id(stype, None, getattr(svc, "config", None))
+            if build_id is not None:
+                build = db.query(SoftwareBuild).filter(SoftwareBuild.id == build_id).first()
+                if (
+                    not build
+                    or (build.status or "") != "ready"
+                    or (build.ha_sync_state or "synced") == "not_ready"
+                ):
+                    return (
+                        False,
+                        f"Required HA build '{build.name if build else build_id}' for service '{svc.name}' is not ready",
+                    )
+    return True, None
 
 
 class HAElectionCoordinator:
@@ -291,6 +335,7 @@ class HAElectionCoordinator:
                 "leader_node_id": rt.leader_node_id,
                 "lease_remaining_seconds": round(rt.lease_remaining_seconds, 2),
                 "quorum_warning": rt.quorum_warning,
+                "readiness_blocked_reason": rt.readiness_blocked_reason,
                 "peer_votes": list(rt.peer_votes),
             }
 
@@ -306,6 +351,7 @@ class HAElectionCoordinator:
         rpc_sender: Optional[Callable[[Dict[str, Any], Dict[str, Any], float], Tuple[bool, Optional[Dict[str, Any]], Optional[str]]]] = None,
         now_mono: Optional[float] = None,
         now_utc: Optional[datetime.datetime] = None,
+        local_node_name: Optional[str] = None,
     ) -> Tuple[bool, bool]:
         """
         Evaluate one tick for a cluster_election trigger.
@@ -348,6 +394,39 @@ class HAElectionCoordinator:
         eligible_peers = self.get_eligible_voter_peers(db, trig)
         voters_total = 1 + len(eligible_peers)
         quorum_req, quorum_warning = compute_quorum_meta(voters_total)
+
+        is_ready, blocked_reason = evaluate_trigger_local_readiness(db, key)
+        if not is_ready:
+            with self._lock:
+                self._prune_expired_leases_locked(now_m)
+                cur_local_lease = self._voter_leases.get(key)
+                if cur_local_lease and cur_local_lease.leader_node_id == local_node_id:
+                    self._voter_leases.pop(key, None)
+                    self._record_voter_event_locked("SELF_LEASE_RELEASED_NOT_READY", key, local_node_id, rt.epoch)
+                prev_reason = rt.readiness_blocked_reason
+                rt.last_round_mono = now_m
+                rt.voters_total = voters_total
+                rt.quorum_required = quorum_req
+                rt.quorum_warning = quorum_warning
+                rt.votes_granted = 0
+                rt.last_raw_active = False
+                rt.readiness_blocked_reason = blocked_reason
+                if not is_currently_active:
+                    rt.was_active_leader = False
+                should_log = prev_reason != blocked_reason
+            if should_log and audit_fn:
+                audit_fn(
+                    action="HA_ELECTION_CANDIDACY_BLOCKED",
+                    target_type="system",
+                    target_id=key,
+                    target_name=trig.name,
+                    summary=f"Node skipped candidacy for '{key}': {blocked_reason}.",
+                    changes={"reason": blocked_reason, "local_node_id": local_node_id},
+                )
+            return False, is_currently_active
+
+        with self._lock:
+            rt.readiness_blocked_reason = None
         try:
             safe_local_weight = max(1, int(local_weight if local_weight is not None else 100))
         except (TypeError, ValueError):
@@ -419,6 +498,8 @@ class HAElectionCoordinator:
             "lease_ttl_seconds": lease_ttl,
             "preempt": preempt,
         }
+        if local_node_name:
+            vote_req["candidate_name"] = local_node_name
 
         local_vote = self.handle_vote_request(vote_req, local_node_id=local_node_id, local_role="member", now_mono=now_m)
         votes_granted = 1 if local_vote.get("vote_granted") else 0
@@ -597,6 +678,7 @@ class HAElectionCoordinator:
         audit_fn: Optional[Callable[..., None]] = None,
         rpc_sender: Optional[Callable[[Dict[str, Any], Dict[str, Any], float], Tuple[bool, Optional[Dict[str, Any]], Optional[str]]]] = None,
         now_mono: Optional[float] = None,
+        local_node_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Broadcast HA_ELECTION_STEPDOWN and enter cooldown so a clean peer assumes leadership."""
         now_m = now_mono if now_mono is not None else time.monotonic()
@@ -618,6 +700,8 @@ class HAElectionCoordinator:
             "epoch": epoch,
             "reason": reason,
         }
+        if local_node_name:
+            stepdown_payload["node_name"] = local_node_name
         self.handle_stepdown_request(stepdown_payload, now_mono=now_m)
 
         eligible_peers = self.get_eligible_voter_peers(db, trig)

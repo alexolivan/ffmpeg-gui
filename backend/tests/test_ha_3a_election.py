@@ -971,6 +971,87 @@ class Ha3aElectionSuite(unittest.TestCase):
             self.assertEqual(coord_low.get_election_snapshot("lab_election")["votes_granted"], 2)
             self.assertEqual(coord_low.get_election_snapshot("lab_election")["leader_node_id"], id_low)
 
+    def test_readiness_gate_blocks_unready_build_candidacy_but_still_votes(self):
+        from database.models import SoftwareBuild
+
+        coord = HAElectionCoordinator()
+        with self.TestSession() as db:
+            trig = HATrigger(
+                key="ready_el",
+                name="Readiness Election",
+                trigger_type="cluster_election",
+                election_heartbeat_interval_seconds=1,
+                election_lease_ttl_seconds=10,
+            )
+            db.add(trig)
+            db.flush()
+
+            # Trigger with 0 linked services remains eligible
+            raw_empty, preempt_empty = coord.evaluate_trigger_election(
+                db, trig, "node-unready", 100, "standby", peer_manager, now_mono=10.0, local_node_name="test5"
+            )
+            self.assertTrue(raw_empty)
+            self.assertFalse(preempt_empty)
+
+            # Link a master_only service pointing to an unready SoftwareBuild
+            build = SoftwareBuild(
+                name="HA-Pending",
+                software_type="icecast2",
+                version_tag="2.4.4",
+                binary_path="",
+                status="pending",
+                ha_enabled=True,
+                ha_build_uuid="build-pending-uuid",
+                ha_revision=1,
+                ha_sync_state="not_ready",
+            )
+            db.add(build)
+            db.flush()
+            svc = Service(
+                name="Icecast-Unready",
+                service_type="icecast_server",
+                status="stopped",
+                config={"icecast_config": {"software_build_id": build.id}},
+                ha_enabled=True,
+                ha_policy="master_only",
+                ha_trigger_key="ready_el",
+                ha_uuid="icecast-unready-uuid",
+            )
+            db.add(svc)
+            db.commit()
+
+            audit_events = []
+            raw_blocked, want_sd = coord.evaluate_trigger_election(
+                db,
+                trig,
+                "node-unready",
+                100,
+                "active",
+                peer_manager,
+                audit_fn=lambda **kw: audit_events.append(kw),
+                now_mono=12.0,
+                local_node_name="test5",
+            )
+            self.assertFalse(raw_blocked)
+            self.assertTrue(want_sd)
+            self.assertEqual(len(audit_events), 1)
+            self.assertEqual(audit_events[0]["action"], "HA_ELECTION_CANDIDACY_BLOCKED")
+            self.assertIn("not ready", coord.get_election_snapshot("ready_el")["readiness_blocked_reason"])
+
+            # Still grants votes to a healthy peer
+            vote_resp = coord.handle_vote_request(
+                {
+                    "trigger_key": "ready_el",
+                    "candidate_node_id": "node-healthy",
+                    "candidate_weight": 100,
+                    "epoch": 2,
+                    "lease_ttl_seconds": 10,
+                },
+                local_node_id="node-unready",
+                now_mono=12.5,
+            )
+            self.assertTrue(vote_resp["vote_granted"])
+
 
 if __name__ == "__main__":
     unittest.main()

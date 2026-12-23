@@ -825,3 +825,58 @@ class TestHa2BReplication(unittest.TestCase):
                     self.assertEqual(r_rst.status_code, 200)
                     self.assertEqual(r_rst.json()["status"], "COMPLETED")
                     mock_rst.assert_awaited_once_with(svc_id)
+
+    def test_stale_hash_self_heals_and_genuine_conflict_logs_once(self):
+        with self.TestSession() as db:
+            build = db.query(SoftwareBuild).filter(SoftwareBuild.ha_enabled == True).first()
+            if not build:
+                build = SoftwareBuild(
+                    name="HA-Test-Build",
+                    software_type="ffmpeg",
+                    version_tag="7.0",
+                    binary_path="/bin/true",
+                    status="ready",
+                    ha_enabled=True,
+                    ha_build_uuid="build-heal-uuid",
+                    ha_revision=1,
+                    ha_sync_state="synced",
+                )
+                db.add(build)
+                db.flush()
+
+            svc = Service(
+                name="Heal-Svc",
+                service_type="ffmpeg_stream",
+                status="stopped",
+                config={"ffmpeg_build_id": build.id, "input_config": {"type": "testsrc"}, "output_config": {"type": "null"}},
+                ha_enabled=True,
+                ha_policy="master_only",
+                ha_uuid="heal-svc-uuid",
+                ha_revision=3,
+                ha_sync_state="sync_conflict",
+                ha_sync_error="stale error",
+                ha_config_hash="0000stalehash",
+            )
+            db.add(svc)
+            db.commit()
+
+            canonical_payload = serialize_ha_service_payload(db, svc, strict=False)
+            res = apply_inbound_ha_service_sync(db, canonical_payload, source_peer_name="test5")
+            self.assertEqual(res["status"], "ALREADY_SYNCED")
+            self.assertTrue(res.get("healed_hash"))
+
+            db.refresh(svc)
+            self.assertEqual(svc.ha_sync_state, "synced")
+            self.assertIsNone(svc.ha_sync_error)
+            self.assertEqual(svc.ha_config_hash, canonical_payload["ha_config_hash"])
+
+            # Genuine conflict logs HA_SERVICE_SYNC_CONFLICT only once across repeated polls
+            conflicting = dict(canonical_payload)
+            conflicting["name"] = "Heal-Svc-Diverged"
+            conflicting["ha_config_hash"] = compute_ha_service_config_hash(conflicting)
+            with patch("core.ha_replication.audit_logger.log") as mock_log:
+                r1 = apply_inbound_ha_service_sync(db, conflicting, source_peer_name="test5")
+                r2 = apply_inbound_ha_service_sync(db, conflicting, source_peer_name="test5")
+                self.assertEqual(r1["status"], "SYNC_CONFLICT")
+                self.assertEqual(r2["status"], "SYNC_CONFLICT")
+                self.assertEqual(mock_log.call_count, 1)

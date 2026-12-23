@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.14] - 2026-12-23
+
+### Fixed
+- **HA Service Hash Self-Healing & Conflict Deduplication (`backend/core/ha_replication.py`, `backend/core/peer_manager.py`)**: Recomputed the canonical `ha_config_hash` on equal-revision sync checks so stale DB hashes self-heal to `ALREADY_SYNCED` instead of triggering false-positive `sync_conflict` states, refreshed stale sender hashes on `HA_SYNC_PULL`/push catch-up, and stopped repeating `HA_SERVICE_SYNC_CONFLICT` audit entries on every 31s poll while an unresolved conflict persists.
+
+### Added
+- **Election Local Readiness Gate (`backend/core/ha_election.py`, `backend/core/ha_manager.py`)**: Blocked `cluster_election` candidacy (`HA_ELECTION_CANDIDACY_BLOCKED`) and surfaced `readiness_blocked_reason` when linked `master_only` services are in `sync_error` or require an HA Forge build that is missing/`not_ready`, while keeping the node voting for healthy peers; passed `candidate_name` / `node_name` in election RPC payloads so witnesses display human aliases.
+- **Witness Availability Audit Transitions (`backend/core/peer_manager.py`)**: Recorded `HA_WITNESS_OFFLINE` and `HA_WITNESS_ONLINE` in `AuditLog` (`channel="system"`) strictly on `voter_only` status transitions.
+
 ## [3.5.13] - 2026-12-23
 
 ### Added

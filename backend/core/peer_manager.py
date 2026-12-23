@@ -1016,16 +1016,30 @@ class PeerManager:
                     elif not svc:
                         res_payload = {"status": "NOT_FOUND", "ha_uuid": target_uuid}
                     else:
+                        pull_payload = serialize_ha_service_payload(db_session, svc, strict=False)
+                        if (svc.ha_sync_state or "synced") == "synced" and svc.ha_config_hash != pull_payload["ha_config_hash"]:
+                            svc.ha_config_hash = pull_payload["ha_config_hash"]
+                            db_session.commit()
                         res_payload = {
                             "status": "OK",
-                            "service": serialize_ha_service_payload(db_session, svc, strict=False),
+                            "service": pull_payload,
                         }
                 else:
                     all_ha = db_session.query(Service).filter(Service.ha_enabled == True).order_by(Service.id).all()
                     all_tombs = db_session.query(HADeletedTombstone).order_by(HADeletedTombstone.ha_uuid).all()
+                    serialized_list = []
+                    dirty_hash = False
+                    for s in all_ha:
+                        p = serialize_ha_service_payload(db_session, s, strict=False)
+                        if (s.ha_sync_state or "synced") == "synced" and s.ha_config_hash != p["ha_config_hash"]:
+                            s.ha_config_hash = p["ha_config_hash"]
+                            dirty_hash = True
+                        serialized_list.append(p)
+                    if dirty_hash:
+                        db_session.commit()
                     res_payload = {
                         "status": "OK",
-                        "services": [serialize_ha_service_payload(db_session, s, strict=False) for s in all_ha],
+                        "services": serialized_list,
                         "tombstones": [
                             {
                                 "ha_uuid": t.ha_uuid,
@@ -1344,6 +1358,7 @@ class PeerManager:
             return False, "Node not found"
 
         is_voter = str(getattr(node, "node_role", "member") or "member").strip().lower() == "voter_only"
+        prev_status = str(getattr(node, "status", "") or "").strip().lower()
         req_payload = (
             {"action": "PING"}
             if is_voter
@@ -1368,6 +1383,19 @@ class PeerManager:
                 node.status = "offline"
                 node.last_error = f"HTTP {resp.status_code}: {resp.text[:100]}"
                 db_session.commit()
+                if is_voter and prev_status == "online":
+                    try:
+                        from core.audit_logger import audit_logger
+                    except ImportError:
+                        from backend.core.audit_logger import audit_logger
+                    audit_logger.log(
+                        action="HA_WITNESS_OFFLINE",
+                        target_type="system",
+                        target_id=str(node.id),
+                        target_name=node.name,
+                        channel="system",
+                        details=f"Quorum witness '{node.name}' went offline ({node.last_error}).",
+                    )
                 return False, node.last_error
 
             dec_res = PeerCrypto.decrypt_payload(resp.json(), node.secret_key)
@@ -1379,6 +1407,19 @@ class PeerManager:
             if is_voter:
                 node.cached_services_json = []
                 db_session.commit()
+                if prev_status in ("offline", "error"):
+                    try:
+                        from core.audit_logger import audit_logger
+                    except ImportError:
+                        from backend.core.audit_logger import audit_logger
+                    audit_logger.log(
+                        action="HA_WITNESS_ONLINE",
+                        target_type="system",
+                        target_id=str(node.id),
+                        target_name=node.name,
+                        channel="system",
+                        details=f"Quorum witness '{node.name}' is back online ({node.base_url}, {latency_ms}ms).",
+                    )
                 return True, None
 
             if dec_res.get("status") == "CHANGED":
@@ -1420,6 +1461,19 @@ class PeerManager:
             node.status = "offline"
             node.last_error = str(e)
             db_session.commit()
+            if is_voter and prev_status == "online":
+                try:
+                    from core.audit_logger import audit_logger
+                except ImportError:
+                    from backend.core.audit_logger import audit_logger
+                audit_logger.log(
+                    action="HA_WITNESS_OFFLINE",
+                    target_type="system",
+                    target_id=str(node.id),
+                    target_name=node.name,
+                    channel="system",
+                    details=f"Quorum witness '{node.name}' went offline ({node.last_error}).",
+                )
             return False, str(e)
 
     def sync_all_remote_nodes(self, db_session) -> None:
@@ -1960,12 +2014,29 @@ class PeerManager:
                 continue
             local_svc = local_services.get(suuid)
             local_rev = int(local_svc.ha_revision or 0) if local_svc else 0
-            should_pull = (local_svc is None) or (r_rev > local_rev) or (
-                r_rev == local_rev
-                and rmeta.get("ha_config_hash")
+            remote_hash = rmeta.get("ha_config_hash")
+            same_rev_diff = (
+                local_svc is not None
+                and r_rev == local_rev
+                and remote_hash
                 and local_svc.ha_config_hash
-                and rmeta.get("ha_config_hash") != local_svc.ha_config_hash
+                and remote_hash != local_svc.ha_config_hash
             )
+            if same_rev_diff:
+                fresh_local_hash = local_svc.ha_config_hash
+                try:
+                    fresh_local_hash = serialize_ha_service_payload(db_session, local_svc, strict=False)["ha_config_hash"]
+                except Exception:
+                    pass
+                if fresh_local_hash == remote_hash:
+                    local_svc.ha_config_hash = fresh_local_hash
+                    local_svc.ha_sync_state = "synced"
+                    local_svc.ha_sync_error = None
+                    db_session.commit()
+                    continue
+                if local_svc.ha_sync_state == "sync_conflict":
+                    continue
+            should_pull = (local_svc is None) or (r_rev > local_rev) or same_rev_diff
             if should_pull:
                 ok, pull_res, _ = self._send_rpc_to_node(
                     db_session,
@@ -1992,6 +2063,9 @@ class PeerManager:
                 except Exception as ser_err:
                     logger.warning(f"Skipping HA push catch-up for service {lsvc.id}: {ser_err}")
                     continue
+                if (lsvc.ha_sync_state or "synced") == "synced" and lsvc.ha_config_hash != payload["ha_config_hash"]:
+                    lsvc.ha_config_hash = payload["ha_config_hash"]
+                    db_session.commit()
                 self._send_rpc_to_node(
                     db_session,
                     node.id,
