@@ -246,6 +246,7 @@ sudo fail2ban-client reload
 
 ### 📡 21. LAN Discovery Beacon & Desktop Companion
 - **Multi-NIC / Multi-Subnet UDP Beacon**: Background presence service enumerating all active physical/VLAN/bridge LAN IPv4 interfaces (`"ips"`), broadcasting JSON appliance heartbeats on port `59990/udp` to both `255.255.255.255` and per-subnet directed broadcast addresses with a hardware-backed node identity.
+- **HA-3 Quorator Auto-Recovery**: Port `59990/udp` also listens for `ffmpeg-gui-quorator` LAN witness beacons to track DHCP IP changes automatically; if a host firewall is enabled, allow `59990/udp` inbound (see [INSTALL.md](INSTALL.md#9-network--firewall-ports-discovery-ha-3--quorator)).
 - **Web GUI Kill-Switch**: Fully configurable and toggleable from Web GUI Settings (`Network & SSL`) or REST API.
 - **Desktop Companion App**: Pair with [ffmpeg-gui-scanner](https://github.com/alexolivan/ffmpeg-gui-scanner) on Windows, macOS, or Linux for zero-configuration LAN discovery, live vitality tracking, and 1-click dashboard access.
 

@@ -220,3 +220,25 @@ chmod +x uninstall.sh
 - **Security**: Disabled by default. Can be enabled in Settings (`Network -> Prometheus & OpenMetrics Exporter`) with Bearer token authentication and CIDR IP whitelisting.
 - **Storage Impact**: Zero disk writes. All metrics are collected dynamically from process execution state and volatile in-memory RRD buffers, making it suitable for SATADom or flash-memory installations.
 - **Templates**: Example `prometheus.yml` scrape config and ready-to-import Grafana dashboard JSON are located under [`packaging/prometheus/`](packaging/prometheus/).
+
+---
+
+## 9. Network & Firewall Ports (Discovery, HA-3 & Quorator)
+
+If a host firewall (`ufw`, `nftables`, `firewalld`) is active on `ffmpeg-gui` nodes, allow the required discovery and cluster ports:
+
+| Port | Protocol | Direction | Purpose |
+| :--- | :--- | :--- | :--- |
+| `8000` / `8443` *(or configured port)* | `TCP` | Inbound on `ffmpeg-gui` | Web UI, REST API, Peer Federation RPC, and encrypted `witness-announce` from `ffmpeg-gui-quorator` (`contenders`) |
+| `59990` *(configurable)* | `UDP` | Inbound broadcast on `ffmpeg-gui` | LAN discovery beacon for `ffmpeg-gui-scanner` and DHCP-resilient auto-recovery from `ffmpeg-gui-quorator` |
+| `9443` *(default)* | `TCP` | Outbound to `ffmpeg-gui-quorator` | Encrypted `voter_only` quorum witness RPC for HA-3 `cluster_election` |
+
+Example `ufw` rules on an `ffmpeg-gui` node:
+
+```bash
+# Allow LAN discovery beacon & Quorator witness auto-discovery
+sudo ufw allow 59990/udp
+
+# Allow Web UI / Peer RPC on the configured port (adjust if using 80/443 or custom port)
+sudo ufw allow 8000/tcp
+```
